@@ -2,17 +2,14 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Fused QSA prepare kernel for Qwen4Exp on MUSA.
 
-Started as a copy of ``nvidia/ops/qsa_prepare.py`` so the MUSA path can keep
-the single-launch contract while diverging where MUSA's Triton needs it. The
-only intentional divergence is the raw-state source select: the NVIDIA kernel
-selects one pointer with ``tl.where`` and then loads it, which MUSA's Triton
-does not accept reliably; this copy issues two masked loads instead (the same
-choice the AMD copy makes).
+One launch covers the indexer Q/K norm and RoPE, the compression-group
+pooling, the raw and compressed cache row writes, and the main-attention
+QK-norm/RoPE/gate/KV write. The raw-state source select uses two masked loads
+instead of a ``tl.where``-selected pointer, which MUSA's Triton does not
+accept reliably.
 """
 
-
 import torch
-
 from vllm.triton_utils import tl, triton
 
 
@@ -48,9 +45,15 @@ def _norm_rope(
         # variable ("unsupported tensor index"), so unroll the three axes.
         base = cos_sin_ptr + pairs[None, :]
         cos = (
-            tl.load(base + pos_t[:, None] * cos_sin_stride, mask=t_mask[None, :], other=0)
-            + tl.load(base + pos_h[:, None] * cos_sin_stride, mask=h_mask[None, :], other=0)
-            + tl.load(base + pos_w[:, None] * cos_sin_stride, mask=w_mask[None, :], other=0)
+            tl.load(
+                base + pos_t[:, None] * cos_sin_stride, mask=t_mask[None, :], other=0
+            )
+            + tl.load(
+                base + pos_h[:, None] * cos_sin_stride, mask=h_mask[None, :], other=0
+            )
+            + tl.load(
+                base + pos_w[:, None] * cos_sin_stride, mask=w_mask[None, :], other=0
+            )
         )
         sin = (
             tl.load(
@@ -683,9 +686,6 @@ def qsa_prepare(
     return main_q_out, main_gate_out
 
 
-__all__ = ["qsa_prepare"]
-
-
 def warmup_qsa_prepare(
     *,
     indexer,
@@ -700,21 +700,24 @@ def warmup_qsa_prepare(
     lazy Triton JIT there would run Python work on the capturing stream. All
     slot mappings are ``-1`` so the dummy launch writes no cache rows.
     """
-    import torch
-
     device = indexer.q_layernorm.weight.device
+    index_dtype = indexer.indexer_dtype
     dtype = indexer.rotary_emb.cos_sin_cache.dtype
     index_heads = int(indexer.index_n_heads)
     index_head_dim = int(indexer.index_head_dim)
     compress_ratio = int(indexer.compress_ratio)
 
-    q = torch.zeros(num_tokens, index_heads * index_head_dim, device=device, dtype=dtype)
-    k = torch.zeros(num_tokens, index_head_dim, device=device, dtype=dtype)
+    q = torch.zeros(
+        num_tokens, index_heads * index_head_dim, device=device, dtype=index_dtype
+    )
+    k = torch.zeros(num_tokens, index_head_dim, device=device, dtype=index_dtype)
     if is_2d_positions:
         positions = torch.zeros(3, num_tokens, device=device, dtype=torch.int64)
     else:
         positions = torch.zeros(num_tokens, device=device, dtype=torch.int64)
-    q_out = torch.empty(num_tokens, index_heads, index_head_dim, device=device, dtype=dtype)
+    q_out = torch.empty(
+        num_tokens, index_heads, index_head_dim, device=device, dtype=dtype
+    )
     state_cache = indexer.raw_key_cache.key_cache
     state_slots = torch.full((num_tokens,), -1, device=device, dtype=torch.int32)
     state_block_table = torch.zeros(1, 1, device=device, dtype=torch.int32)

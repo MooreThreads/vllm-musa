@@ -1,9 +1,9 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Wed, 25 Nov 2026 13:32:59 +0000
+Date: Thu, 26 Nov 2026 03:02:06 +0000
 Subject: [PATCH] MUSA: port the fused QSA prepare to MUSA
 
-MUSA-100048. Run the QSA indexer prepare without the unfused chain: one Triton kernel per QSA layer now covers the indexer Q/K norm and RoPE, the compression-group pooling, the raw and compressed cache row writes, and the main-attention QK-norm/RoPE/gate/KV write.
+Run the QSA indexer prepare without the unfused chain: one Triton kernel per QSA layer now covers the indexer Q/K norm and RoPE, the compression-group pooling, the raw and compressed cache row writes, and the main-attention QK-norm/RoPE/gate/KV write.
 
 Measured on MTT S5000 x8 (Qwen3.8-Flash-Next, TP8+EP8, 1024-in/128-out): TPOT 40.72 -> 36.78 ms, output throughput +9.5%, TTFT -4.5%.
 
