@@ -15,10 +15,8 @@ same deployment shape:
 
 ## Model source
 
-The MoE FP8 weights are not published; build them from the
-[DeepSeek-V4.1-Flash-1017 ModelScope model](https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1017)
-with `inference/convert.py --expert-dtype fp8`. Any other `--expert-dtype`
-leaves FP4 experts that the commands below load under FP8 weight names.
+The MUSA-converted FP8 checkpoint is available from
+[ModelScope](https://modelscope.cn/models/MooreThreads/DeepSeek-V4.1-Flash-1017-FP8-mt).
 
 ## At a glance
 
