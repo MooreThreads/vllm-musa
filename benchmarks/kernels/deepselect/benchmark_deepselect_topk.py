@@ -273,12 +273,23 @@ def provenance(dtype: str) -> dict:
             str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources
         },
         "command": sys.argv,
-        "status": "exploratory: user-provided container; node exclusivity not established",
-        "timing": "mate MUSA events, round-interleaved, 8000 MiB flush before every timed call",
+        "status": (
+            "exploratory: user-provided container; node exclusivity not established"
+        ),
+        "timing": (
+            "mate MUSA events, round-interleaved, "
+            "8000 MiB flush before every timed call"
+        ),
         "flush_bytes": 8000 * 1024 * 1024,
-        "kernel_timing": "mate bench_kineto: 2N-1 active calls, 8000000000-byte flush per call",
-        "bandwidth": "logical input bytes plus int32 output bytes; not measured DRAM traffic",
-        "torch_reference": "extra values/int64 output; reference only, not the production baseline",
+        "kernel_timing": (
+            "mate bench_kineto: 2N-1 active calls, 8000000000-byte flush per call"
+        ),
+        "bandwidth": (
+            "logical input bytes plus int32 output bytes; not measured DRAM traffic"
+        ),
+        "torch_reference": (
+            "extra values/int64 output; reference only, not the production baseline"
+        ),
     }
 
 
@@ -324,7 +335,8 @@ def main() -> None:
         for batch, width in shapes
     ):
         parser.error(
-            f"Positive batches, widths >= topk and {alignment}-byte aligned input rows are required"
+            f"Positive batches, widths >= topk and {alignment}-byte aligned "
+            "input rows are required"
         )
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     vllm_musa.register_out_of_tree()
@@ -336,7 +348,8 @@ def main() -> None:
         report["results"].append(result)
         args.output.write_text(json.dumps(report, indent=2) + "\n")
         LOGGER.info(
-            "dtype=%s B=%d N=%d radix=%.3fus deepselect=%.3fus speedup=%.3fx correctness=PASS",
+            "dtype=%s B=%d N=%d radix=%.3fus deepselect=%.3fus "
+            "speedup=%.3fx correctness=PASS",
             args.dtype,
             batch,
             width,

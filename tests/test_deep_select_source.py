@@ -451,9 +451,18 @@ def test_window_support_keeps_legacy_gates_without_capture_sync(
 def test_prefill_deep_select_guards_leave_nonzero_windows_on_legacy_paths() -> None:
     added = _added_lines(INDEXER_PATCH.read_text(encoding="utf-8"))
     guards = [
-        "_musa_indexer_windows_start_at_zero(\n            starts, topk, topk_backend\n",
-        "_musa_indexer_windows_start_at_zero(\n            lo.squeeze(1), width, topk_backend\n",
-        "_musa_indexer_windows_start_at_zero(\n        chunk.cu_seqlen_ks, topk_tokens, topk_backend\n",
+        (
+            "_musa_indexer_windows_start_at_zero(\n"
+            "            starts, topk, topk_backend\n"
+        ),
+        (
+            "_musa_indexer_windows_start_at_zero(\n"
+            "            lo.squeeze(1), width, topk_backend\n"
+        ),
+        (
+            "_musa_indexer_windows_start_at_zero(\n"
+            "        chunk.cu_seqlen_ks, topk_tokens, topk_backend\n"
+        ),
     ]
     for guard in guards:
         assert guard in added
