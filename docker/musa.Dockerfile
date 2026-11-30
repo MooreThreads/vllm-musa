@@ -412,13 +412,14 @@ RUN mkdir -p /tmp/vllm-rs-artifacts && \
 # Turn the patched, compiled source tree into one self-contained wheel. The
 # Rust artifacts are copied into the vendored vLLM package before the wheel is
 # built, so the runtime stage does not need the source checkout. The source
-# stage has already built the four native extension modules. The build hook
+# stage has already built the five native extension modules. The build hook
 # reuses those files instead of compiling them a second time.
 FROM vllm_rs_build AS vllm_wheel
 
 RUN mkdir -p /tmp/vllm-wheel && \
     mkdir -p /vllm-workspace/third_party/vllm/vllm /vllm-workspace/vllm_musa && \
     test -n "$(find /vllm-workspace/third_party/vllm/vllm -maxdepth 1 -name '_C*.so' -print -quit)" && \
+    test -n "$(find /vllm-workspace/third_party/vllm/vllm -maxdepth 1 -name '_deepselect_C*.so' -print -quit)" && \
     test -n "$(find /vllm-workspace/vllm_musa -maxdepth 1 -name '_C*.so' -print -quit)" && \
     if [[ "${BUILD_VLLM_RS}" == "1" ]]; then \
         install -Dm755 /tmp/vllm-rs-artifacts/vllm-rs \

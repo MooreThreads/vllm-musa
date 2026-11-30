@@ -128,7 +128,7 @@ extend-exclude = [
 # `use_ue8m0=` / `ue8m0`: the UE8M0 scale format, not the word "use".
 extend-ignore-identifiers-re = [".*[Uu][Ee][0-9][Mm][0-9].*"]
 # git format-patch truncated "backend" in this filename.
-extend-ignore-re = ['0218-MUSA-register-an-out-of-tree-DeepSelect-top-k-backen\.patch']
+extend-ignore-re = ['top-k-backen\.patch']
 
 [tool.typos.default.extend-identifiers]
 cudaDevAttrMaxSharedMemoryPerBlockOptin = "cudaDevAttrMaxSharedMemoryPerBlockOptin"
