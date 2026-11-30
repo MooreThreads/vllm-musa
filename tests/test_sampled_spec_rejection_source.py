@@ -42,7 +42,7 @@ def test_rejection_sampler_keeps_musa_random_kernel_compatibility() -> None:
     source = REJECTION_PATCH.read_text()
 
     assert ").to(torch.int32)" in source
-    assert "if synthetic_conditional_rates is None:" in source
+    assert "if synthetic_conditional_rates is None:" not in source
     assert "if is_greedy == 0:" in source
     assert "if is_greedy != 0:" in source
     assert "rejection_random_sample_kernel" in source
