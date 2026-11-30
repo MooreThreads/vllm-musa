@@ -485,6 +485,58 @@ def _sparse_width(num_candidates: int, block_size: int, dense_width: int) -> int
     return width if width < dense_width else 0
 
 
+def _try_deepgemm_dense_logits(
+    query: torch.Tensor,
+    cache: torch.Tensor,
+    weights: torch.Tensor,
+    block_table: torch.Tensor,
+    requests: torch.Tensor | None,
+    lengths: torch.Tensor,
+    width: int,
+    request_repeat: int,
+    request_row_offset: int,
+    schedule_metadata: torch.Tensor | None,
+) -> torch.Tensor | None:
+    rows = query.shape[0]
+    if (
+        requests is not None
+        or schedule_metadata is None
+        or cache.shape[1] != 64
+        or width <= 0
+        or rows <= 0
+        or request_row_offset != 0
+        or request_repeat <= 0
+        or rows % request_repeat != 0
+    ):
+        return None
+    batch_size = rows // request_repeat
+    if block_table.shape[0] < batch_size:
+        return None
+    try:
+        from mate import deep_gemm as musa_deep_gemm
+
+        logits = musa_deep_gemm.fp8_paged_mqa_logits(
+            query.reshape(batch_size, request_repeat, *query.shape[1:]).contiguous(),
+            cache.unsqueeze(-2),
+            weights[:rows].contiguous(),
+            lengths[:rows]
+            .reshape(batch_size, request_repeat)
+            .to(torch.int32)
+            .contiguous(),
+            block_table[:batch_size].contiguous(),
+            schedule_metadata,
+            width,
+            False,
+        )
+    except (ImportError, AttributeError, RuntimeError, ValueError, NotImplementedError):
+        return None
+    if logits.ndim != 2 or logits.shape[0] < rows or logits.shape[1] < width:
+        return None
+    if logits.shape == (rows, width):
+        return logits
+    return logits[:rows, :width]
+
+
 def _try_grouped_dense_mqa(
     query: torch.Tensor,
     cache: torch.Tensor,
@@ -507,7 +559,9 @@ def _try_grouped_dense_mqa(
         and 0 < per_req_decode_lens.shape[0] < rows
     ):
         num_reqs = per_req_decode_lens.shape[0]
-        table_expanded = block_table.shape[0] >= rows and block_table.shape[0] != num_reqs
+        table_expanded = (
+            block_table.shape[0] >= rows and block_table.shape[0] != num_reqs
+        )
         if not table_expanded and block_table.shape[0] < num_reqs:
             return None
         row_starts = (
@@ -597,6 +651,7 @@ def _score_and_select_rows(
     candidates_identity_when_full: bool = False,
     topk_backend: str = "auto",
     *,
+    schedule_metadata: torch.Tensor | None = None,
     per_req_decode_lens: torch.Tensor | None = None,
     max_decode_len: int = 1,
 ) -> None:
@@ -642,7 +697,7 @@ def _score_and_select_rows(
             )
     logits = None
     if not sparse:
-        logits = _try_grouped_dense_mqa(
+        logits = _try_deepgemm_dense_logits(
             query,
             cache,
             weights,
@@ -652,9 +707,22 @@ def _score_and_select_rows(
             width,
             request_repeat,
             request_row_offset,
-            per_req_decode_lens,
-            max_decode_len,
+            schedule_metadata,
         )
+        if logits is None:
+            logits = _try_grouped_dense_mqa(
+                query,
+                cache,
+                weights,
+                block_table,
+                requests,
+                lengths,
+                width,
+                request_repeat,
+                request_row_offset,
+                per_req_decode_lens,
+                max_decode_len,
+            )
     if logits is None:
         row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
         logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
@@ -749,6 +817,7 @@ def _score_and_select(
     candidates_identity_when_full: bool = False,
     topk_backend: str = "auto",
     *,
+    schedule_metadata: torch.Tensor | None = None,
     per_req_decode_lens: torch.Tensor | None = None,
     max_decode_len: int = 1,
 ) -> None:
@@ -775,6 +844,7 @@ def _score_and_select(
             start,
             candidates_identity_when_full,
             topk_backend,
+            schedule_metadata=schedule_metadata if single_tile else None,
             per_req_decode_lens=per_req_decode_lens if single_tile else None,
             max_decode_len=max_decode_len if single_tile else 1,
         )
@@ -859,9 +929,12 @@ def try_candidate_indexer(
         rows = metadata.num_decode_tokens
         decode = metadata.decode
         repeat = decode.seq_lens.shape[-1] if decode.seq_lens.ndim == 2 else 1
+        schedule_metadata = getattr(decode, "schedule_metadata", None)
         per_req_decode_lens = getattr(decode, "per_req_decode_lens", None)
         max_decode_len = int(getattr(decode, "write_max_decode_len", 1) or 1)
         score_kwargs = {}
+        if schedule_metadata is not None:
+            score_kwargs["schedule_metadata"] = schedule_metadata
         if per_req_decode_lens is not None and max_decode_len > 1:
             score_kwargs["per_req_decode_lens"] = per_req_decode_lens
             score_kwargs["max_decode_len"] = max_decode_len

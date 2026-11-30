@@ -156,8 +156,22 @@ class _FakeTensor:
             device=self.device,
         )
 
+    def unsqueeze(self, axis: int) -> _FakeTensor:
+        if axis < 0:
+            axis += self.ndim + 1
+        shape = (*self.shape[:axis], 1, *self.shape[axis:])
+        return _FakeTensor(shape, self.dtype, values=self._values, device=self.device)
 
-def _cumsum(tensor: _FakeTensor, dim: int = 0, *, dtype: str | None = None) -> _FakeTensor:
+    def expand(self, *sizes: int) -> _FakeTensor:
+        resolved = tuple(
+            cur if size == -1 else size for cur, size in zip(self.shape, sizes)
+        )
+        return _FakeTensor(resolved, self.dtype, device=self.device)
+
+
+def _cumsum(
+    tensor: _FakeTensor, dim: int = 0, *, dtype: str | None = None
+) -> _FakeTensor:
     assert dim == 0 and tensor.ndim == 1
     running = 0
     out = []
@@ -192,6 +206,7 @@ def _searchsorted(
 def _host_functions() -> dict:
     names = {
         "_sparse_width",
+        "_try_deepgemm_dense_logits",
         "_try_grouped_dense_mqa",
         "_try_fused_topk_remap",
         "_score_and_select",
@@ -898,6 +913,36 @@ def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
     assert candidate_call.score.call_args.kwargs["topk_backend"] == "deep_select"
 
 
+@pytest.mark.parametrize("cache_block", [64, 128])
+def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
+    scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cache_block: int
+) -> None:
+    deep_logits = _tensor((2, 256), "fp32")
+    paged_mqa = Mock(return_value=deep_logits)
+    fake_deep_gemm = SimpleNamespace(
+        fp8_paged_mqa_logits=paged_mqa,
+        get_paged_mqa_logits_metadata=Mock(return_value=_tensor((9, 2), "int32")),
+        get_num_mps=lambda: 8,
+    )
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(deep_gemm=fake_deep_gemm))
+    monkeypatch.setitem(sys.modules, "mate.deep_gemm", fake_deep_gemm)
+
+    scoring_calls.inputs["candidate_write"] = True
+    scoring_calls.inputs["cache"] = _tensor((8, cache_block, 132), "uint8")
+    schedule_meta = _tensor((9, 2), "int32")
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        schedule_metadata=schedule_meta,
+    )
+    if cache_block != 64:
+        paged_mqa.assert_not_called()
+        scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_called_once()
+        return
+    paged_mqa.assert_called_once()
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+    assert scoring_calls.namespace["_topk"].call_args.args[0] is deep_logits
+
+
 def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
     scoring_calls: SimpleNamespace,
 ) -> None:
@@ -917,9 +962,9 @@ def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
         per_req_decode_lens=per_req_lens,
         max_decode_len=5,
     )
-    scoring_calls.namespace["_paged_grouped_mqa_kernel"].__getitem__.assert_called_once_with(
-        (2, 4)
-    )
+    scoring_calls.namespace[
+        "_paged_grouped_mqa_kernel"
+    ].__getitem__.assert_called_once_with((2, 4))
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
@@ -931,9 +976,9 @@ def test_fused_c_topk_remap_skips_columns_allocation_and_triton_remap(
     scoring_calls.namespace["torch"].ops = SimpleNamespace(
         _C_musa_ops=SimpleNamespace(deepseek_v4_sparse_indexer_topk_remap_decode=fused)
     )
-    scoring_calls.namespace["musa_ops"].deepseek_v4_sparse_indexer_topk_remap_decode = (
-        fused
-    )
+    scoring_calls.namespace[
+        "musa_ops"
+    ].deepseek_v4_sparse_indexer_topk_remap_decode = fused
     scoring_calls.inputs["dense_width"] = 256 if sparse_consumer else 64
     scoring_calls.namespace["_score_and_select_rows"](
         **scoring_calls.inputs,
@@ -951,7 +996,9 @@ def test_unsupported_fused_remap_uses_unfused_topk(scoring_calls):
     scoring_calls.namespace["torch"].ops = SimpleNamespace(
         _C_musa_ops=SimpleNamespace(deepseek_v4_sparse_indexer_topk_remap_decode=fused)
     )
-    scoring_calls.namespace["musa_ops"].deepseek_v4_sparse_indexer_topk_remap_decode = fused
+    scoring_calls.namespace[
+        "musa_ops"
+    ].deepseek_v4_sparse_indexer_topk_remap_decode = fused
     scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
     fused.assert_called_once()
     scoring_calls.namespace["_topk"].assert_called_once()
@@ -1753,8 +1800,15 @@ def test_grouped_dense_logits_match_per_row_fp8_cache(musa, group_lens):
     ragged = group_lens[0] != group_lens[1]
     pages = table[request_ids] if ragged else table
     logits = module._try_grouped_dense_mqa(
-        query.to("musa"), cache, weights.to("musa"), pages.to("musa"), None,
-        lengths.to("musa"), 192, 1 if ragged else 2, 0,
+        query.to("musa"),
+        cache,
+        weights.to("musa"),
+        pages.to("musa"),
+        None,
+        lengths.to("musa"),
+        192,
+        1 if ragged else 2,
+        0,
         torch.tensor(group_lens, device="musa", dtype=torch.int32) if ragged else None,
         max(group_lens),
     )
