@@ -78,6 +78,7 @@ def _make_common_metadata(
         block_table_tensor=torch.zeros((num_reqs, 1), dtype=torch.int32),
         slot_mapping=torch.zeros(num_actual_tokens, dtype=torch.int64),
         causal=causal,
+        is_prefilling=None,
     )
 
 

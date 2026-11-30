@@ -13,7 +13,9 @@ custom_ar = pytest.importorskip(
 
 def _processor(org_vocab_size: int):
     processor = object.__new__(logits_processor.LogitsProcessor)
+    torch.nn.Module.__init__(processor)
     processor.org_vocab_size = org_vocab_size
+    processor.vocab_size = org_vocab_size
     processor.scale = 1.0
     processor.soft_cap = None
     processor.use_all_gather = True

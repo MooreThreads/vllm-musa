@@ -22,6 +22,9 @@ def _impl() -> custom_ar._MusaJitCustomAllreduceImpl:
     impl.meta_ptrs = [101, 102]
     impl.buffer_ptrs = [201, 202]
     impl._IS_CAPTURING = False
+    impl._use_graph_collective_fallback = False
+    impl._use_graph_staging_arena = False
+    impl._graph_capture_requires_standard_collective = lambda: False
     impl._is_communicator_tensor = lambda input_tensor: True
     impl._is_default_stream = lambda input_tensor: True
     return impl

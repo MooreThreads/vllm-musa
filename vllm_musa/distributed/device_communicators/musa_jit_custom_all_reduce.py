@@ -1137,8 +1137,11 @@ class _MusaJitCustomAllreduceImpl:
         if self.disabled:
             return False
         if (
-            self._IS_CAPTURING
-            and (self._use_graph_collective_fallback or self._use_graph_staging_arena)
+            getattr(self, "_IS_CAPTURING", False)
+            and (
+                getattr(self, "_use_graph_collective_fallback", False)
+                or getattr(self, "_use_graph_staging_arena", False)
+            )
             and self._graph_capture_requires_standard_collective()
         ):
             return False
@@ -1171,8 +1174,11 @@ class _MusaJitCustomAllreduceImpl:
         if self.disabled or self.world_size not in (2, 4, 8) or inp.ndim != 2:
             return False
         if (
-            self._IS_CAPTURING
-            and (self._use_graph_collective_fallback or self._use_graph_staging_arena)
+            getattr(self, "_IS_CAPTURING", False)
+            and (
+                getattr(self, "_use_graph_collective_fallback", False)
+                or getattr(self, "_use_graph_staging_arena", False)
+            )
             and self._graph_capture_requires_standard_collective()
         ):
             return False
