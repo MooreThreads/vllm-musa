@@ -182,6 +182,7 @@ def test_fp8_qkvz_bf16_ba_proj_captures_dual_stream_under_compile(
     monkeypatch: Any,
 ) -> None:
     import vllm_musa.model_executor.kernels.linear.scaled_mm.deep_gemm as dg_mod
+    from vllm.config import VllmConfig, set_current_vllm_config
     from vllm.model_executor.kernels.linear import FP8ScaledMMLinearLayerConfig
     from vllm.model_executor.layers.linear import (
         MergedColumnParallelLinear,
@@ -213,15 +214,16 @@ def test_fp8_qkvz_bf16_ba_proj_captures_dual_stream_under_compile(
         scale=ScaleDesc(torch.float32, False, GroupShape(128, 128)),
         symmetric=True,
     )
-    fp8_kern = dg_mod.MUSADeepGemmFp8BlockScaledMMKernel(
-        FP8ScaledMMLinearLayerConfig(
-            weight_quant_key=w_qkey,
-            activation_quant_key=kFp8Dynamic128Sym,
-            weight_shape=(1536, 512),
-            input_dtype=torch.bfloat16,
-            out_dtype=torch.bfloat16,
+    with set_current_vllm_config(VllmConfig()):
+        fp8_kern = dg_mod.MUSADeepGemmFp8BlockScaledMMKernel(
+            FP8ScaledMMLinearLayerConfig(
+                weight_quant_key=w_qkey,
+                activation_quant_key=kFp8Dynamic128Sym,
+                weight_shape=(1536, 512),
+                input_dtype=torch.bfloat16,
+                out_dtype=torch.bfloat16,
+            )
         )
-    )
     fp8_kern.use_deep_gemm_e8m0 = False
     ref_qkvz_layer = torch.nn.Module()
     ref_qkvz_layer.weight = torch.nn.Parameter(wq_dg, requires_grad=False)

@@ -297,45 +297,51 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
     )
 
     torch.manual_seed(0)
-    for sym in (True, False):
-        i8_kern = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
-            Int8ScaledMMLinearLayerConfig(
-                is_channelwise=True,
-                is_static_input_scheme=False,
-                input_symmetric=sym,
-            ),
-            layer_param_names=[
-                "weight",
-                "weight_scale",
-                "input_scale",
-                "input_zero_point",
-                "azp_adj",
-            ],
-        )
-        layer = torch.nn.Module()
-        layer.logical_widths = [16]
-        w_f = torch.randn((16, 64), dtype=torch.float32) * 2.0
-        w_s = (w_f.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-5)
-        w_q = (w_f / w_s).round().clamp(-128, 127).to(torch.int8)
-        w_deq = w_q.float() * w_s
-        layer.weight = torch.nn.Parameter(w_q, requires_grad=False)
-        layer.weight_scale = torch.nn.Parameter(w_s, requires_grad=False)
-        layer.input_scale = None
-        layer.input_zero_point = None
-        i8_kern.process_weights_after_loading(layer)
+    int8_devices = ["cpu"]
+    if hasattr(torch.version, "musa") and torch.version.musa is not None:
+        int8_devices.append("musa")
+    for dev in int8_devices:
+        for sym in (True, False):
+            i8_kern = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
+                Int8ScaledMMLinearLayerConfig(
+                    is_channelwise=True,
+                    is_static_input_scheme=False,
+                    input_symmetric=sym,
+                ),
+                layer_param_names=[
+                    "weight",
+                    "weight_scale",
+                    "input_scale",
+                    "input_zero_point",
+                    "azp_adj",
+                ],
+            )
+            layer = torch.nn.Module()
+            layer.logical_widths = [16]
+            w_f = torch.randn((16, 64), dtype=torch.float32, device=dev) * 2.0
+            w_s = (w_f.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-5)
+            w_q = (w_f / w_s).round().clamp(-128, 127).to(torch.int8)
+            w_deq = w_q.float() * w_s
+            layer.weight = torch.nn.Parameter(w_q, requires_grad=False)
+            layer.weight_scale = torch.nn.Parameter(w_s, requires_grad=False)
+            layer.input_scale = None
+            layer.input_zero_point = None
+            i8_kern.process_weights_after_loading(layer)
 
-        # Use float16 with large magnitudes so unscaled int8 dot > 65504 tests
-        # BF16 carrier non-overflow!
-        x_fp16 = torch.linspace(8.0, 12.0, 2 * 3 * 64, dtype=torch.float16).reshape(
-            2, 3, 64
-        )
-        bias_fp16 = torch.full((16,), 0.5, dtype=torch.float16)
-        y_i8 = i8_kern.apply_weights(layer, x_fp16, bias=bias_fp16)
-        y_w_deq_ref = (x_fp16.float() @ w_deq.t() + bias_fp16.float()).to(torch.float16)
-        y_ref = (x_fp16.float() @ w_f.t() + bias_fp16.float()).to(torch.float16)
-        assert y_i8.shape == (2, 3, 16) and y_i8.dtype == torch.float16
-        assert torch.isfinite(y_i8).all()
-        torch.testing.assert_close(
-            y_i8.float(), y_w_deq_ref.float(), rtol=0.02, atol=0.25
-        )
-        torch.testing.assert_close(y_i8.float(), y_ref.float(), rtol=0.08, atol=1.0)
+            # Use float16 with large magnitudes so unscaled int8 dot > 65504 tests
+            # FP32 carrier non-overflow!
+            x_fp16 = torch.linspace(
+                8.0, 12.0, 2 * 3 * 64, dtype=torch.float16, device=dev
+            ).reshape(2, 3, 64)
+            bias_fp16 = torch.full((16,), 0.5, dtype=torch.float16, device=dev)
+            y_i8 = i8_kern.apply_weights(layer, x_fp16, bias=bias_fp16)
+            y_w_deq_ref = (x_fp16.float() @ w_deq.t() + bias_fp16.float()).to(
+                torch.float16
+            )
+            y_ref = (x_fp16.float() @ w_f.t() + bias_fp16.float()).to(torch.float16)
+            assert y_i8.shape == (2, 3, 16) and y_i8.dtype == torch.float16
+            assert torch.isfinite(y_i8).all()
+            torch.testing.assert_close(
+                y_i8.float(), y_w_deq_ref.float(), rtol=0.02, atol=0.25
+            )
+            torch.testing.assert_close(y_i8.float(), y_ref.float(), rtol=0.08, atol=1.0)

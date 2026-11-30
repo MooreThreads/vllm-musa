@@ -149,15 +149,14 @@ class MUSAChannelWiseTorchFP8ScaledMMLinearKernel(
 
 
 class MUSATorchInt8ScaledMMLinearKernel(TritonInt8ScaledMMLinearKernel):
-    """MUSA W8A8 INT8 linear kernel backed by native ``scaled_int8_quant`` + mublasLt.
+    """MUSA W8A8 INT8 linear kernel backed by native ``scaled_int8_quant`` + mublas.
 
     ``triton_musa`` (Triton 3.2) lacks ``int8 x int8 -> int32`` SQMMA lowering
-    and ``muDNN`` rejects ``torch._int_mm``. Because every ``int8`` integer in
-    ``[-128, 127]`` is bit-exact in ``bfloat16`` (7-bit significand + exponent
-    range ``3.4e38`` avoiding FP16 accumulator overflow before dequant scaling),
-    this kernel keeps weights stored as compact ``[K, N]`` ``int8`` in VRAM and
-    executes the unscaled integer dot product on S5000's BF16 SQMMA Tensor Cores
-    via ``torch.mm`` with FP32 accumulation, zero-point correction, and scaling.
+    and ``muDNN`` rejects ``torch._int_mm``. Every ``int8`` integer in
+    ``[-128, 127]`` is bit-exact in ``float32`` (and TF32's 10-bit significand),
+    and ``float32`` output avoids ``bfloat16`` 7-bit output truncation before
+    asymmetric zero-point subtraction and dequant scaling while keeping weights
+    stored as compact ``[K, N]`` ``int8`` in VRAM.
     """
 
     @classmethod
@@ -181,12 +180,10 @@ class MUSATorchInt8ScaledMMLinearKernel(TritonInt8ScaledMMLinearKernel):
         symmetric = azp_adj is None
         x_q, x_s, x_zp = ops.scaled_int8_quant(x_2d, i_s, i_zp, symmetric=symmetric)
 
-        # Every int8 value [-128, 127] is bit-exact in bfloat16, and bfloat16's
-        # exponent range prevents unscaled integer dot sums from overflowing
-        # float16 (65504) when x.dtype == torch.float16.
-        mm_out = torch.mm(x_q.to(torch.bfloat16), w_q.to(torch.bfloat16)).to(
-            torch.float32
-        )
+        # Every int8 value [-128, 127] is bit-exact in float32/TF32, and float32
+        # output preserves exact integer dot sums without 7-bit bfloat16 output
+        # truncation before zero-point correction and scaling.
+        mm_out = torch.mm(x_q.to(torch.float32), w_q.to(torch.float32))
 
         if azp_adj is not None:
             static = i_zp is not None
