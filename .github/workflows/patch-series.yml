@@ -87,6 +87,8 @@ jobs:
           python -m pytest -q tests/test_dsv4_moe_shared_fold.py -k test_biased_dsv4_gates
       - name: Check v1 worker import order and registration contracts
         run: python -m pytest -q tests/test_v1_worker_import_order.py tests/test_registration_architecture.py
+      - name: Check DeepSelect benchmark on CPU
+        run: python -m pytest -q tests/test_deep_select_benchmark.py
       - name: Prepare pristine upstream checkout
         shell: bash
         run: |

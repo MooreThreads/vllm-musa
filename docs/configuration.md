@@ -63,10 +63,8 @@ ccache --show-stats
 
 ## Third-party source clones
 
-`setup.py` materializes the pinned upstream vLLM and FlashInfer revisions from
-github.com before it builds the MUSA extensions. It fetches only the pinned
-commit (`git fetch --depth 1`), not the repository history, and routes that
-fetch through a GitHub mirror:
+`setup.py` fetches the pinned vLLM and FlashInfer commits with
+`git fetch --depth 1`. The following settings control those fetches.
 
 | Variable | Purpose |
 |---|---|
@@ -109,9 +107,11 @@ the direct fetch runs, while a steady slow transfer is left alone — a total
 timeout cannot tell those apart. The direct fetch keeps no guard, like any plain
 `git fetch`.
 
-Because only the pinned commit is transferred, the build no longer downloads the
-upstream history. That transfer, not the mirror, is the dominant cost of a
-source install on a restricted network.
+During the MUSA build, vLLM's CMake `FetchContent` clones
+`MooreThreads/DeepSelect` at `b5b043b44b5f4ef51a24b4278e9f5c4dfe3b6f32`
+and initializes its `csrc/3rdparty/mutlass` submodule. This clone uses the
+configured GitHub mirror and has no depth limit. To use a local checkout, set
+`DEEPSELECT_SRC_DIR` to its path after initializing the submodule.
 
 ## Scheduler and graph settings
 
