@@ -313,6 +313,9 @@ def _rope_kernel_rotary_dims(model: torch.nn.Module) -> set[int | None]:
     calls_replaced = _rotary_calls_replaced(_vllm_config(model))
     dims: set[int | None] = set()
     for module in model.modules():
+        module_native = use_native or bool(
+            getattr(module, "_musa_quant_piecewise_native", False)
+        )
         if isinstance(module, MusaRotaryEmbedding):
             # CustomOp dispatches forward_oot only while the op is enabled; that
             # path reaches the kernel directly or through the Qwen2 RoPE+KV
@@ -321,13 +324,13 @@ def _rope_kernel_rotary_dims(model: torch.nn.Module) -> set[int | None]:
             dispatches_oot = (
                 getattr(forward, "__func__", None) is MusaRotaryEmbedding.forward_oot
             )
-            if calls_replaced or use_native or not dispatches_oot:
+            if calls_replaced or module_native or not dispatches_oot:
                 continue
             # The kernel takes the width from the cache, which partial-rotary
             # models size to head_dim * partial_rotary_factor.
             shape = getattr(getattr(module, "cos_sin_cache", None), "shape", None)
             dims.add(int(shape[-1]) if shape else None)
-        elif isinstance(module, MusaVisionApplyRotaryEmb) and not use_native:
+        elif isinstance(module, MusaVisionApplyRotaryEmb) and not module_native:
             # The adapter concatenates cos and sin into the kernel's cache.
             geometry = module.required_bf16_neox_shape
             dims.add(2 * int(geometry[1]) if geometry is not None else None)

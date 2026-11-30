@@ -554,16 +554,17 @@ class MUSAPlatformBase(Platform):
             "MUSA custom-op native-routing: quantized_piecewise=%s", route_native
         )
         # Keep the FP8 piecewise safety route scoped to vllm_config (bound onto
-        # RMSNorm / SiluAndMul / QuantFP8 layers at construction) instead of
-        # mutating VLLM_MUSA_CUSTOM_OP_USE_NATIVE in os.environ, which would
-        # disable MUSA rotary-embedding kernels on FP8 models and leak across
-        # subsequent BF16 engines in the same process.
+        # RMSNorm / SiluAndMul / QuantFP8 / RotaryEmbedding layers at
+        # construction) instead of mutating VLLM_MUSA_CUSTOM_OP_USE_NATIVE in
+        # os.environ, which would leak across subsequent BF16 engines in the
+        # same process while keeping q_norm + k_norm + RoPE Inductor-fused on
+        # FP8 piecewise models.
         if route_native and not musa_envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.is_set():
             logger.info_once(
-                "Routing MUSA RMSNorm/SiluAndMul/QuantFP8 to the native "
-                "(Inductor-fused) path for this config: the custom-op kernels "
-                "corrupt FP8 output under piecewise CUDAGraph capture. Set "
-                "VLLM_MUSA_CUSTOM_OP_USE_NATIVE=0 to force the kernels."
+                "Routing MUSA RMSNorm/SiluAndMul/QuantFP8/RotaryEmbedding to "
+                "the native (Inductor-fused) path for this config: the custom-op "
+                "kernels corrupt FP8 output under piecewise CUDAGraph capture. "
+                "Set VLLM_MUSA_CUSTOM_OP_USE_NATIVE=0 to force the kernels."
             )
 
         parallel_config = vllm_config.parallel_config
