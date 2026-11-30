@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Sun, 22 Nov 2026 23:26:01 +0800
-Subject: [PATCH] MUSA: register an out-of-tree DeepSelect top-k backend
+Subject: [PATCH] MUSA: register oot DeepSelect top-k backend
 
 ---
  vllm/model_executor/layers/indexer_topk.py | 41 +++++++++++++++-------
