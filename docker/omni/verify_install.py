@@ -3,7 +3,8 @@
 
 import argparse
 import json
-from importlib import metadata, util
+import shutil
+from importlib import machinery, metadata, util
 from pathlib import Path
 from sysconfig import get_path
 
@@ -27,13 +28,43 @@ def installed_versions() -> dict[str, str]:
     return versions
 
 
+def sync_shim(source_root: Path, purelib_dir: Path | None = None) -> tuple[Path, Path]:
+    src_pkg = source_root / "vllm_musa" / "omni_compat"
+    src_pth = source_root / "vllm_musa_omni_compat_pth.py"
+    for path in (src_pkg, src_pth):
+        if not path.exists():
+            raise SystemExit(f"missing shim source: {path}")
+    spec = machinery.PathFinder.find_spec("vllm_musa")
+    locations = list(spec.submodule_search_locations or []) if spec else []
+    if not locations:
+        raise SystemExit("vllm_musa is not installed in this interpreter")
+    dst_pkg = Path(locations[0]) / "omni_compat"
+    if src_pkg.resolve() != dst_pkg.resolve():
+        shutil.rmtree(dst_pkg, ignore_errors=True)
+        shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    purelib = purelib_dir if purelib_dir is not None else Path(get_path("purelib"))
+    purelib.mkdir(parents=True, exist_ok=True)
+    for cached in (purelib / "__pycache__").glob("vllm_musa_omni_compat_pth.*.pyc"):
+        cached.unlink()
+    dst_pth = purelib / src_pth.name
+    if src_pth.resolve() != dst_pth.resolve():
+        shutil.copy2(src_pth, dst_pth)
+    return dst_pkg, dst_pth
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--snapshot", type=Path)
     modes.add_argument("--write-version", action="store_true")
+    modes.add_argument("--sync-shim", type=Path)
     modes.add_argument("--mode", choices=("wheel", "editable"))
     args = parser.parse_args()
+
+    if args.sync_shim:
+        dst_pkg, dst_pth = sync_shim(args.sync_shim)
+        print(f"synced {dst_pkg} and {dst_pth}")
+        return
 
     if args.write_version:
         import vllm

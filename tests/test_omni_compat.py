@@ -674,6 +674,10 @@ def test_v034_imports_are_bridged_on_the_pin(pin_site):
         except ValueError as exc:
             result["duplicate_error"] = str(exc)
         try:
+            register_speculative_method("eagle", HiggsAudioSpeculatorConfig)
+        except ValueError as exc:
+            result["builtin_error"] = str(exc)
+        try:
             register_speculative_method("bad_method", object)  # type: ignore[arg-type]
         except TypeError as exc:
             result["type_error"] = str(exc)
@@ -721,6 +725,7 @@ def test_v034_imports_are_bridged_on_the_pin(pin_site):
     assert "vLLM >= 0.34" in result["draft_error"]
     assert result["registered"] == ["higgs_audio_int8"]
     assert "already registered" in result["duplicate_error"]
+    assert result["builtin_error"] == "'eagle' is a built-in speculative method."
     assert "SpeculatorConfig subclass" in result["type_error"]
     assert "vLLM >= 0.34" in result["spec_error"]
     assert result["fixed_blocks"] == 64
@@ -2152,3 +2157,37 @@ def test_a_copied_mm_prefix_marker_does_not_read_as_adapted():
     assert getattr(replacement, adapter.ADAPTED, None) is bridge
     module.compute_mm_prefix_ranges = replacement
     assert adapter.is_applied(module) == []
+
+
+def test_sync_shim_replaces_stale_base_wheel_shim(tmp_path, monkeypatch):
+    """Building on a pre-existing base wheel must pick up this checkout's shim."""
+    spec = importlib.util.spec_from_file_location(
+        "_omni_verify_install",
+        ROOT / "docker" / "omni" / "verify_install.py",
+    )
+    verify_install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify_install)
+
+    site_dir = tmp_path / "site"
+    stale_pkg = site_dir / "vllm_musa" / "omni_compat"
+    _write(site_dir / "vllm_musa" / "__init__.py", "raise RuntimeError('imported')\n")
+    _write(stale_pkg / "table.py", "ENTRIES = ()\n")
+    _write(stale_pkg / "obsolete.py", "DEAD = True\n")
+    _write(stale_pkg / "__pycache__" / "table.cpython-312.pyc", "stale")
+    _write(site_dir / "vllm_musa_omni_compat_pth.py", "# old bootstrap\n")
+    _write(
+        site_dir / "__pycache__" / "vllm_musa_omni_compat_pth.cpython-312.pyc",
+        "stale",
+    )
+
+    monkeypatch.syspath_prepend(str(site_dir))
+    importlib.invalidate_caches()
+    dst_pkg, dst_pth = verify_install.sync_shim(ROOT, purelib_dir=site_dir)
+
+    assert dst_pkg == stale_pkg
+    assert dst_pth == site_dir / "vllm_musa_omni_compat_pth.py"
+    assert not (stale_pkg / "obsolete.py").exists()
+    assert not (stale_pkg / "__pycache__").exists()
+    assert "speculator_config" in (stale_pkg / "table.py").read_text()
+    assert dst_pth.read_text() == (ROOT / "vllm_musa_omni_compat_pth.py").read_text()
+    assert not list((site_dir / "__pycache__").glob("vllm_musa_omni_compat_pth.*.pyc"))

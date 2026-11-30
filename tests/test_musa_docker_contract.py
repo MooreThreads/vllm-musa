@@ -19,6 +19,10 @@ def test_omni_image_installs_with_the_foundation_and_headless_wheels():
     )[0]
 
     assert "--snapshot /opt/vllm-omni-foundation.txt" in dockerfile
+    assert "--sync-shim /tmp/omni-compat-src" in dockerfile
+    assert dockerfile.index("--sync-shim /tmp/omni-compat-src") < dockerfile.index(
+        "python -m vllm_musa.omni_compat install-pth"
+    )
     assert "pip download --require-hashes" in dockerfile
     assert "build_headless_wheels.py" in dockerfile
     assert "FROM omni-base AS omni-wheel" in dockerfile
@@ -65,19 +69,18 @@ def test_omni_build_script_accepts_remote_refs(monkeypatch, tmp_path):
         "--dry-run",
     ]
 
-    for args, expected in (
-        ([], "origin/main"),
-        (["--omni-ref", "some-branch"], "some-branch"),
+    for args, expected, expected_tag in (
+        ([], "origin/main", "vllm-omni-musa:origin-main"),
+        (["--omni-ref", "some-branch"], "some-branch", "vllm-omni-musa:some-branch"),
     ):
         result = subprocess.run(
             command + args, cwd=tmp_path, check=True, capture_output=True, text=True
         )
-        ref = next(
-            line
-            for line in result.stdout.splitlines()
-            if line.startswith("vllm-omni ref")
-        )
+        lines = result.stdout.splitlines()
+        ref = next(line for line in lines if line.startswith("vllm-omni ref"))
+        tag = next(line for line in lines if line.startswith("tag"))
         assert ref.split()[-1] == expected
+        assert tag.split()[-1] == expected_tag
 
 
 def test_production_image_installs_a_bundled_wheel_before_runtime_split():

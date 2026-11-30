@@ -83,9 +83,10 @@ bash docker/build_omni_image.sh \
 The script accepts a branch, tag, or commit and defaults to `origin/main`.
 It records the resolved Omni commit in the image. The production target
 installs the Omni wheel, and `--target test` installs Omni in editable mode.
-Both targets activate the shim from the base wheel and run the installed
-compatibility audit and driverless shim verification. The resulting image
-inherits `VLLM_WORKER_MULTIPROC_METHOD=spawn` from the vLLM-MUSA base.
+Both targets sync this checkout's compatibility shim into the base wheel,
+activate it with `install-pth`, and run the installed compatibility audit and
+driverless shim verification. The resulting image inherits
+`VLLM_WORKER_MULTIPROC_METHOD=spawn` from the vLLM-MUSA base.
 
 Set `OMNI_IMAGE` to the built image tag and check the serving options with
 `docker run --rm "$OMNI_IMAGE" vllm serve --omni --help`. For device selection,
