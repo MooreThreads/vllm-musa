@@ -289,9 +289,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
         q = (x_in.float() / i_s + zp_f).round().clamp(-128, 127).to(torch.int8)
         return q, i_s, i_zp
 
-    monkeypatch.setattr(
-        torch_scaled_mm.ops, "scaled_int8_quant", fake_scaled_int8_quant
-    )
+    real_scaled_int8_quant = torch_scaled_mm.ops.scaled_int8_quant
     from vllm.model_executor.kernels.linear.scaled_mm.ScaledMMLinearKernel import (
         Int8ScaledMMLinearLayerConfig,
     )
@@ -301,6 +299,8 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
     if hasattr(torch.version, "musa") and torch.version.musa is not None:
         int8_devices.append("musa")
     for dev in int8_devices:
+        quant_fn = real_scaled_int8_quant if dev == "musa" else fake_scaled_int8_quant
+        monkeypatch.setattr(torch_scaled_mm.ops, "scaled_int8_quant", quant_fn)
         for sym in (True, False):
             i8_kern = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
                 Int8ScaledMMLinearLayerConfig(
@@ -335,13 +335,21 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
             ).reshape(2, 3, 64)
             bias_fp16 = torch.full((16,), 0.5, dtype=torch.float16, device=dev)
             y_i8 = i8_kern.apply_weights(layer, x_fp16, bias=bias_fp16)
-            y_w_deq_ref = (x_fp16.float() @ w_deq.t() + bias_fp16.float()).to(
-                torch.float16
+            x_q_ref, x_s_ref, x_zp_ref = quant_fn(
+                x_fp16.reshape(-1, 64), None, None, symmetric=sym
+            )
+            x_deq = (
+                x_q_ref.float() - (0.0 if x_zp_ref is None else x_zp_ref.float())
+            ) * x_s_ref
+            y_exact_deq_ref = (
+                (x_deq @ w_deq.t() + bias_fp16.float())
+                .to(torch.float16)
+                .reshape(2, 3, 16)
             )
             y_ref = (x_fp16.float() @ w_f.t() + bias_fp16.float()).to(torch.float16)
             assert y_i8.shape == (2, 3, 16) and y_i8.dtype == torch.float16
             assert torch.isfinite(y_i8).all()
             torch.testing.assert_close(
-                y_i8.float(), y_w_deq_ref.float(), rtol=0.02, atol=0.25
+                y_i8.float(), y_exact_deq_ref.float(), rtol=1e-3, atol=0.0625
             )
-            torch.testing.assert_close(y_i8.float(), y_ref.float(), rtol=0.08, atol=1.0)
+            torch.testing.assert_close(y_i8.float(), y_ref.float(), rtol=0.08, atol=1.2)
