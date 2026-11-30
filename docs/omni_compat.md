@@ -91,7 +91,7 @@ Omni main against the 0.32 pin:
 | Class | What drifted | Count | Mechanism | Found by |
 |---|---|---|---|---|
 | **A** | module relocated, symbols unchanged | 6 symbols | alias module (`RELOCATION`) | import audit |
-| **B** | symbol absent, signature also changed | 2 symbols | reimplementation (`BACKPORT`) | import audit |
+| **B** | symbol absent, signature also changed | 7 symbols | reimplementation (`BACKPORT`) | import audit |
 | **C** | symbol absent from an existing module, read as an attribute | 1 symbol | patch the pinned module (`ADAPTER`) | **module-attribute audit** |
 | **D** | symbol present, Omni passes a newer argument | 1 symbol | patch the pinned function (`ADAPTER`) | **signature diff** |
 | **E** | same name, same arity, changed meaning | 2 symbols | declare unsupported (`CAPABILITY`) | **signature diff** |
@@ -245,6 +245,7 @@ per row against `vllm_musa/patches/series/` on `v0.32.0-dev`:
 | `vllm/v1/attention/backends/utils.py` (adapter's host) | patched by `0164`, which adds `get_kv_cache_layout`/`set_kv_cache_layout` -- different names, and the adapter only adds one |
 | `vllm/config/vllm.py` (capability row) | patched by `0110` and `0172`, neither of which touches `adjust_dcp_kv_cache_interleave_size` |
 | `vllm/v1/worker/gpu/dp_utils.py` (capability row) | untouched |
+| `vllm/v1/worker/gpu/warmup.py` (adapter's host) | untouched |
 
 Worth re-running when the series grows, which is why it is a table and not a
 sentence. The series edits sources before the build, so a collision there would
@@ -410,8 +411,9 @@ bash docker/build_omni_image.sh --base <pinned-vllm-musa-image> --omni-ref <bran
 bash docker/build_omni_image.sh --base <pinned-vllm-musa-image> --target test
 ```
 
-Both targets use the shim already shipped by the base wheel and activate it
-with `install-pth`. The production target installs a MUSA-targeted Omni wheel
+Both targets sync this checkout's compatibility shim into the base wheel and
+activate it with `install-pth`. The production target installs a MUSA-targeted
+Omni wheel
 and copies the selected revision's examples and benchmarks into
 `examples/` and `benchmarks/` under `/vllm-workspace/omni`. Run those assets
 from that directory to preserve their upstream import paths.

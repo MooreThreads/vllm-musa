@@ -61,7 +61,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 FROM omni-base AS omni-install
 COPY docker/omni/verify_shim.py tools/check_omni_compat.py /opt/omni-compat/
-RUN python -m vllm_musa.omni_compat install-pth
+COPY vllm_musa/omni_compat /tmp/omni-compat-src/vllm_musa/omni_compat
+COPY vllm_musa_omni_compat_pth.py /tmp/omni-compat-src/vllm_musa_omni_compat_pth.py
+RUN python /opt/omni-compat/verify_install.py --sync-shim /tmp/omni-compat-src && \
+    rm -rf /tmp/omni-compat-src && \
+    python -m vllm_musa.omni_compat install-pth
 
 ARG OMNI_REF=origin/main
 ARG VLLM_MUSA_COMMIT

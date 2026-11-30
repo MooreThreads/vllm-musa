@@ -119,10 +119,12 @@ elif [[ ! "${OMNI_REF}" =~ ^[0-9a-f]{40}$ ]]; then
 fi
 
 # Keep concurrent builds isolated and send only the required source files.
-mkdir -p "${STAGE}/docker" "${STAGE}/tools"
+mkdir -p "${STAGE}/docker" "${STAGE}/tools" "${STAGE}/vllm_musa"
 cp docker/omni.Dockerfile "${STAGE}/docker/"
 cp -r docker/omni "${STAGE}/docker/"
 cp tools/check_omni_compat.py "${STAGE}/tools/"
+cp -r vllm_musa/omni_compat "${STAGE}/vllm_musa/"
+cp vllm_musa_omni_compat_pth.py "${STAGE}/"
 
 DOCKER_BUILDKIT=1 docker build \
     --network host \
