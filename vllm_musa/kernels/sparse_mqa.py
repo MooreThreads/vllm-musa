@@ -346,6 +346,93 @@ def _paged_candidate_mqa_kernel(
 
 
 @triton.jit
+def _paged_grouped_mqa_kernel(
+    query,
+    cache,
+    weights,
+    block_table,
+    row_starts,
+    per_req_lens,
+    lengths,
+    logits,
+    stride_q_row,
+    stride_q_head,
+    stride_cache,
+    stride_weight,
+    stride_weight_head,
+    stride_table,
+    stride_length,
+    stride_logits_row,
+    REQUEST_REPEAT: tl.constexpr,
+    HAS_VARLEN: tl.constexpr,
+    TABLE_IS_EXPANDED: tl.constexpr,
+    MAX_GROUP: tl.constexpr,
+    NUM_PAGES: tl.constexpr,
+    TABLE_WIDTH: tl.constexpr,
+    WIDTH: tl.constexpr,
+    CACHE_BLOCK: tl.constexpr,
+    NUM_HEADS: tl.constexpr,
+    TILE: tl.constexpr,
+):
+    req = tl.program_id(0)
+    if HAS_VARLEN:
+        first_row = tl.load(row_starts + req)
+        group_len = tl.load(per_req_lens + req)
+    else:
+        first_row = req * REQUEST_REPEAT
+        group_len = REQUEST_REPEAT
+    if group_len <= 0:
+        return
+    max_len = tl.zeros((), dtype=tl.int32)
+    for g in tl.static_range(MAX_GROUP):
+        if g < group_len:
+            r_len = tl.load(lengths + (first_row + g) * stride_length)
+            max_len = tl.maximum(max_len, r_len)
+    max_len = tl.minimum(max_len, WIDTH)
+    if tl.program_id(1) * TILE >= max_len:
+        return
+    cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
+    valid = (cols < max_len) & (cols // CACHE_BLOCK < TABLE_WIDTH)
+    table_row = first_row if TABLE_IS_EXPANDED else req
+    page = tl.load(
+        block_table + table_row * stride_table + cols // CACHE_BLOCK,
+        valid,
+        other=-1,
+    )
+    valid = valid & (page >= 0) & (page < NUM_PAGES)
+    base = cache + tl.where(valid, page, 0).to(tl.int64) * stride_cache
+    offset = cols % CACHE_BLOCK
+    dimensions = tl.arange(0, 128)
+    heads = tl.arange(0, NUM_HEADS)
+    keys = tl.load(
+        base[:, None] + offset[:, None] * 128 + dimensions[None, :],
+        valid[:, None],
+        other=0,
+    ).to(tl.float8e4nv, bitcast=True)
+    scales = tl.load(
+        (base + CACHE_BLOCK * 128 + offset * 4).to(tl.pointer_type(tl.float32)),
+        valid,
+        other=0.0,
+    )
+    for g in tl.static_range(MAX_GROUP):
+        if g < group_len:
+            row = first_row + g
+            row_len = tl.minimum(tl.load(lengths + row * stride_length), WIDTH)
+            row_valid = valid & (cols < row_len)
+            queries = tl.load(
+                query
+                + row * stride_q_row
+                + dimensions[:, None]
+                + heads[None, :] * stride_q_head,
+            )
+            score = tl.dot(keys, queries)
+            weight = tl.load(weights + row * stride_weight + heads * stride_weight_head)
+            result = tl.sum(tl.maximum(score, 0.0) * weight[None, :], 1) * scales
+            result = tl.where(row_valid, result, -float("inf"))
+            tl.store(logits + row * stride_logits_row + cols, result, cols < WIDTH)
+
+
+@triton.jit
 def _remap_candidate_topk_kernel(
     candidates,
     logits,
@@ -398,6 +485,100 @@ def _sparse_width(num_candidates: int, block_size: int, dense_width: int) -> int
     return width if width < dense_width else 0
 
 
+def _try_grouped_dense_mqa(
+    query: torch.Tensor,
+    cache: torch.Tensor,
+    weights: torch.Tensor,
+    block_table: torch.Tensor,
+    requests: torch.Tensor | None,
+    lengths: torch.Tensor,
+    width: int,
+    request_repeat: int,
+    request_row_offset: int,
+    per_req_decode_lens: torch.Tensor | None,
+    max_decode_len: int,
+) -> torch.Tensor | None:
+    rows = query.shape[0]
+    if requests is not None or request_row_offset != 0 or rows <= 1 or width <= 0:
+        return None
+    if (
+        per_req_decode_lens is not None
+        and 1 < max_decode_len <= 8
+        and 0 < per_req_decode_lens.shape[0] < rows
+    ):
+        num_reqs = per_req_decode_lens.shape[0]
+        table_expanded = block_table.shape[0] >= rows and block_table.shape[0] != num_reqs
+        if not table_expanded and block_table.shape[0] < num_reqs:
+            return None
+        row_starts = (
+            torch.cumsum(per_req_decode_lens, dim=0, dtype=torch.int32)
+            - per_req_decode_lens
+        )
+        logits = torch.empty((rows, width), device=query.device, dtype=torch.float32)
+        _paged_grouped_mqa_kernel[(num_reqs, triton.cdiv(width, 64))](
+            query,
+            cache,
+            weights,
+            block_table,
+            row_starts,
+            per_req_decode_lens,
+            lengths,
+            logits,
+            query.stride(0),
+            query.stride(1),
+            cache.stride(0),
+            *weights.stride(),
+            block_table.stride(0),
+            lengths.stride(0),
+            logits.stride(0),
+            1,
+            True,
+            table_expanded,
+            max_decode_len,
+            cache.shape[0],
+            block_table.shape[1],
+            width,
+            cache.shape[1],
+            query.shape[1],
+            64,
+        )
+        return logits
+    if 1 < request_repeat <= 8 and rows % request_repeat == 0:
+        num_reqs = rows // request_repeat
+        if block_table.shape[0] < num_reqs:
+            return None
+        logits = torch.empty((rows, width), device=query.device, dtype=torch.float32)
+        _paged_grouped_mqa_kernel[(num_reqs, triton.cdiv(width, 64))](
+            query,
+            cache,
+            weights,
+            block_table,
+            None,
+            None,
+            lengths,
+            logits,
+            query.stride(0),
+            query.stride(1),
+            cache.stride(0),
+            *weights.stride(),
+            block_table.stride(0),
+            lengths.stride(0),
+            logits.stride(0),
+            request_repeat,
+            False,
+            False,
+            request_repeat,
+            cache.shape[0],
+            block_table.shape[1],
+            width,
+            cache.shape[1],
+            query.shape[1],
+            64,
+        )
+        return logits
+    return None
+
+
 def _score_and_select_rows(
     query: torch.Tensor,
     cache: torch.Tensor,
@@ -415,6 +596,9 @@ def _score_and_select_rows(
     request_row_offset: int = 0,
     candidates_identity_when_full: bool = False,
     topk_backend: str = "auto",
+    *,
+    per_req_decode_lens: torch.Tensor | None = None,
+    max_decode_len: int = 1,
 ) -> None:
     from vllm.model_executor.kernels.attention.dsa.candidate_blocks import (
         apply_candidate_mask,
@@ -456,41 +640,56 @@ def _score_and_select_rows(
                 candidate_block_size,
                 triton.next_power_of_2(candidates.shape[1]),
             )
-    row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
-    logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
-    logits = logits[:, :width]
-    _paged_candidate_mqa_kernel[(rows, triton.cdiv(width, 64))](
-        query,
-        cache,
-        weights,
-        block_table,
-        requests,
-        lengths,
-        blocks,
-        ends,
-        logits,
-        query.stride(0),
-        query.stride(1),
-        cache.stride(0),
-        *weights.stride(),
-        block_table.stride(0),
-        lengths.stride(0),
-        ends.stride(0),
-        logits.stride(0),
-        request_row_offset,
-        request_repeat,
-        requests is not None,
-        cache.shape[0],
-        block_table.shape[1],
-        width,
-        cache.shape[1],
-        candidate_block_size,
-        candidates.shape[1],
-        sparse,
-        candidates_sorted_unique,
-        64,
-        candidates_identity_when_full,
-    )
+    logits = None
+    if not sparse:
+        logits = _try_grouped_dense_mqa(
+            query,
+            cache,
+            weights,
+            block_table,
+            requests,
+            lengths,
+            width,
+            request_repeat,
+            request_row_offset,
+            per_req_decode_lens,
+            max_decode_len,
+        )
+    if logits is None:
+        row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
+        logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
+        logits = logits[:, :width]
+        _paged_candidate_mqa_kernel[(rows, triton.cdiv(width, 64))](
+            query,
+            cache,
+            weights,
+            block_table,
+            requests,
+            lengths,
+            blocks,
+            ends,
+            logits,
+            query.stride(0),
+            query.stride(1),
+            cache.stride(0),
+            *weights.stride(),
+            block_table.stride(0),
+            lengths.stride(0),
+            ends.stride(0),
+            request_row_offset,
+            request_repeat,
+            requests is not None,
+            cache.shape[0],
+            block_table.shape[1],
+            width,
+            cache.shape[1],
+            candidate_block_size,
+            candidates.shape[1],
+            sparse,
+            candidates_sorted_unique,
+            64,
+            candidates_identity_when_full,
+        )
     if candidate_write:
         select_candidate_blocks(
             logits,
@@ -549,10 +748,14 @@ def _score_and_select(
     request_repeat: int = 1,
     candidates_identity_when_full: bool = False,
     topk_backend: str = "auto",
+    *,
+    per_req_decode_lens: torch.Tensor | None = None,
+    max_decode_len: int = 1,
 ) -> None:
     sparse_width = _sparse_width(candidates.shape[1], candidate_block_size, dense_width)
     width = sparse_width if not candidate_write and sparse_width > 0 else dense_width
     tile_rows = max(1, (256 << 20) // max(width * _LOGITS_BYTES, 1))
+    single_tile = query.shape[0] <= tile_rows
     for start in range(0, query.shape[0], tile_rows):
         stop = min(start + tile_rows, query.shape[0])
         _score_and_select_rows(
@@ -572,6 +775,8 @@ def _score_and_select(
             start,
             candidates_identity_when_full,
             topk_backend,
+            per_req_decode_lens=per_req_decode_lens if single_tile else None,
+            max_decode_len=max_decode_len if single_tile else 1,
         )
 
 
@@ -654,6 +859,12 @@ def try_candidate_indexer(
         rows = metadata.num_decode_tokens
         decode = metadata.decode
         repeat = decode.seq_lens.shape[-1] if decode.seq_lens.ndim == 2 else 1
+        per_req_decode_lens = getattr(decode, "per_req_decode_lens", None)
+        max_decode_len = int(getattr(decode, "write_max_decode_len", 1) or 1)
+        score_kwargs = {}
+        if per_req_decode_lens is not None and max_decode_len > 1:
+            score_kwargs["per_req_decode_lens"] = per_req_decode_lens
+            score_kwargs["max_decode_len"] = max_decode_len
         _score_and_select(
             query[:rows],
             cache,
@@ -670,5 +881,6 @@ def try_candidate_indexer(
             request_repeat=repeat,
             candidates_identity_when_full=True,
             topk_backend=topk_backend,
+            **score_kwargs,
         )
     return True

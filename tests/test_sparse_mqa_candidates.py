@@ -157,6 +157,21 @@ class _FakeTensor:
         )
 
 
+def _cumsum(tensor: _FakeTensor, dim: int = 0, *, dtype: str | None = None) -> _FakeTensor:
+    assert dim == 0 and tensor.ndim == 1
+    running = 0
+    out = []
+    for item in tensor.tolist():
+        running += item
+        out.append(running)
+    return _FakeTensor(
+        tensor.shape,
+        dtype or tensor.dtype,
+        values=tuple(out),
+        device=tensor.device,
+    )
+
+
 def _arange(stop: int, *, device: str, dtype: str) -> _FakeTensor:
     return _FakeTensor((stop,), dtype, values=tuple(range(stop)), device=device)
 
@@ -177,6 +192,7 @@ def _searchsorted(
 def _host_functions() -> dict:
     names = {
         "_sparse_width",
+        "_try_grouped_dense_mqa",
         "_try_fused_topk_remap",
         "_score_and_select",
         "_score_and_select_rows",
@@ -201,6 +217,7 @@ def _host_functions() -> dict:
             int32="int32",
             int64="int64",
             arange=_arange,
+            cumsum=_cumsum,
             empty=lambda shape, *, device, dtype: _tensor(shape, dtype, device=device),
             empty_like=lambda tensor: _tensor(
                 tensor.shape, tensor.dtype, device=tensor.device
@@ -240,6 +257,7 @@ def scoring_calls(monkeypatch):
         "_store_candidate_blocks_kernel",
         "_compact_candidate_blocks_kernel",
         "_paged_candidate_mqa_kernel",
+        "_paged_grouped_mqa_kernel",
         "_remap_candidate_topk_kernel",
     ):
         kernel = MagicMock()
@@ -878,6 +896,31 @@ def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
     candidate_call.inputs["topk_backend"] = "deep_select"
     assert candidate_call.run(**candidate_call.inputs) is True
     assert candidate_call.score.call_args.kwargs["topk_backend"] == "deep_select"
+
+
+def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
+    scoring_calls: SimpleNamespace,
+) -> None:
+    scoring_calls.inputs.update(
+        query=_tensor((6, 32, 128), "fp8"),
+        weights=_tensor((6, 32), "fp32"),
+        block_table=_tensor((6, 4), "int32"),
+        lengths=_tensor((6,), "int32", values=(70, 71, 72, 73, 74, 90)),
+        candidates=_tensor((6, 16), "int32"),
+        output=_tensor((6, 16), "int32"),
+        dense_width=256,
+        candidate_write=True,
+    )
+    per_req_lens = _tensor((2,), "int32", values=(5, 1))
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        per_req_decode_lens=per_req_lens,
+        max_decode_len=5,
+    )
+    scoring_calls.namespace["_paged_grouped_mqa_kernel"].__getitem__.assert_called_once_with(
+        (2, 4)
+    )
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
 @pytest.mark.parametrize("sparse_consumer", [False, True])
@@ -1699,3 +1742,28 @@ def test_deep_select_backend_replays_the_candidate_path_in_a_graph(musa):
         for length, selected in zip(updated, captured.tolist()):
             if length == 0:
                 assert selected == [-1] * 16
+
+
+@pytest.mark.parametrize("group_lens", [(2, 2), (3, 1)])
+def test_grouped_dense_logits_match_per_row_fp8_cache(musa, group_lens):
+    torch, module = musa
+    keys, scales, query, weights, table, cache = _paged_inputs(torch, 64)
+    lengths = torch.tensor([63, 64, 65, 130], dtype=torch.int32)
+    request_ids = [r for r, count in enumerate(group_lens) for _ in range(count)]
+    ragged = group_lens[0] != group_lens[1]
+    pages = table[request_ids] if ragged else table
+    logits = module._try_grouped_dense_mqa(
+        query.to("musa"), cache, weights.to("musa"), pages.to("musa"), None,
+        lengths.to("musa"), 192, 1 if ragged else 2, 0,
+        torch.tensor(group_lens, device="musa", dtype=torch.int32) if ragged else None,
+        max(group_lens),
+    )
+    assert logits is not None
+    for row, (length, request) in enumerate(zip(lengths.tolist(), request_ids)):
+        page_ids = table[request].long()
+        k = keys.float()[page_ids].reshape(-1, 128)[:length]
+        scale = scales[page_ids].reshape(-1)[:length]
+        expected = ((k @ query[row].float().T).relu() * weights[row]).sum(1) * scale
+        torch.testing.assert_close(
+            logits[row, :length].cpu(), expected, atol=1e-3, rtol=1e-3
+        )
