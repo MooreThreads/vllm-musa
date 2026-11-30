@@ -213,6 +213,12 @@ class TestMUSAPlatformBase:
         assert not _should_route_quantized_piecewise_ops_native(config)
         config.quant_config = object()
         assert _should_route_quantized_piecewise_ops_native(config)
+        for non_fp8 in ("awq", "awq_marlin", "gptq", "gptq_marlin", "w8a8_int8"):
+            config.quant_config = SimpleNamespace(get_name=lambda n=non_fp8: n)
+            assert not _should_route_quantized_piecewise_ops_native(config)
+        for fp8_like in ("fp8", "compressed-tensors", "modelopt", "quark"):
+            config.quant_config = SimpleNamespace(get_name=lambda n=fp8_like: n)
+            assert _should_route_quantized_piecewise_ops_native(config)
         config.compilation_config.cudagraph_mode = CUDAGraphMode.FULL
         assert not _should_route_quantized_piecewise_ops_native(config)
 
