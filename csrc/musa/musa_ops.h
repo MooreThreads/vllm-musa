@@ -216,6 +216,10 @@ void deepseek_v4_sparse_indexer_topk_decode(const torch::Tensor &logits,
                                             const torch::Tensor &seq_lens,
                                             torch::Tensor &topk_indices,
                                             int64_t topk);
+bool deepseek_v4_sparse_indexer_topk_remap_decode(
+    const torch::Tensor &logits, const torch::Tensor &seq_lens,
+    const c10::optional<torch::Tensor> &candidate_blocks,
+    int64_t candidate_block_size, torch::Tensor &topk_indices, int64_t topk);
 void sparse_indexer_fill_all(const torch::Tensor &lengths,
                              torch::Tensor &topk_indices, int64_t topk);
 void sparse_indexer_topk(const torch::Tensor &logits,

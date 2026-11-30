@@ -86,6 +86,22 @@ def _topk(
     musa_ops.deepseek_v4_sparse_indexer_topk_decode(logits, ends, output, topk)
 
 
+def _try_fused_topk_remap(
+    logits: torch.Tensor,
+    ends: torch.Tensor,
+    candidates: torch.Tensor | None,
+    candidate_block_size: int,
+    output: torch.Tensor,
+    topk: int,
+) -> bool:
+    ops = getattr(getattr(torch, "ops", None), "_C_musa_ops", None)
+    if ops is None or not hasattr(ops, "deepseek_v4_sparse_indexer_topk_remap_decode"):
+        return False
+    return musa_ops.deepseek_v4_sparse_indexer_topk_remap_decode(
+        logits, ends, candidates, candidate_block_size, output, topk
+    )
+
+
 @triton.jit
 def _store_candidate_blocks_kernel(
     scores,
@@ -488,6 +504,15 @@ def _score_and_select_rows(
         apply_candidate_mask(logits, None, lengths, candidates, candidate_block_size)
     if candidate_write:
         _topk(logits, lengths, output, output.shape[1], topk_backend)
+        return
+    if _try_fused_topk_remap(
+        logits,
+        ends,
+        blocks if sparse else None,
+        candidate_block_size,
+        output,
+        output.shape[1],
+    ):
         return
     columns = torch.empty_like(output)
     _topk(logits, ends, columns, output.shape[1], topk_backend)

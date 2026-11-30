@@ -177,6 +177,7 @@ def _searchsorted(
 def _host_functions() -> dict:
     names = {
         "_sparse_width",
+        "_try_fused_topk_remap",
         "_score_and_select",
         "_score_and_select_rows",
         "select_candidate_blocks",
@@ -191,6 +192,7 @@ def _host_functions() -> dict:
 
     namespace = {
         "os": os,
+        "musa_ops": SimpleNamespace(),
         "torch": SimpleNamespace(
             float8_e4m3fn="fp8",
             uint8="uint8",
@@ -876,6 +878,41 @@ def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
     candidate_call.inputs["topk_backend"] = "deep_select"
     assert candidate_call.run(**candidate_call.inputs) is True
     assert candidate_call.score.call_args.kwargs["topk_backend"] == "deep_select"
+
+
+@pytest.mark.parametrize("sparse_consumer", [False, True])
+def test_fused_c_topk_remap_skips_columns_allocation_and_triton_remap(
+    scoring_calls: SimpleNamespace, sparse_consumer: bool
+) -> None:
+    fused = Mock(return_value=True)
+    scoring_calls.namespace["torch"].ops = SimpleNamespace(
+        _C_musa_ops=SimpleNamespace(deepseek_v4_sparse_indexer_topk_remap_decode=fused)
+    )
+    scoring_calls.namespace["musa_ops"].deepseek_v4_sparse_indexer_topk_remap_decode = (
+        fused
+    )
+    scoring_calls.inputs["dense_width"] = 256 if sparse_consumer else 64
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        candidates_sorted_unique=True,
+    )
+    fused.assert_called_once()
+    assert (fused.call_args.args[2] is not None) is sparse_consumer
+    assert fused.call_args.args[4] is scoring_calls.inputs["output"]
+    scoring_calls.namespace["_topk"].assert_not_called()
+    scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_not_called()
+
+
+def test_unsupported_fused_remap_uses_unfused_topk(scoring_calls):
+    fused = Mock(return_value=False)
+    scoring_calls.namespace["torch"].ops = SimpleNamespace(
+        _C_musa_ops=SimpleNamespace(deepseek_v4_sparse_indexer_topk_remap_decode=fused)
+    )
+    scoring_calls.namespace["musa_ops"].deepseek_v4_sparse_indexer_topk_remap_decode = fused
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    fused.assert_called_once()
+    scoring_calls.namespace["_topk"].assert_called_once()
+    scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_called_once()
 
 
 @pytest.fixture
