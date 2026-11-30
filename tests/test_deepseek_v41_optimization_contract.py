@@ -313,7 +313,14 @@ def test_dense_block128_is_preferred_by_loader_policy_for_both_models(
 
 
 @pytest.mark.parametrize("factory", [_v41_flash_config, _v41_w4afp8_config])
-@pytest.mark.parametrize("method", ["dspark", "mtp", "eagle"])
+def test_dense_block128_is_preferred_for_dspark_speculation(factory) -> None:
+    contract = resolve_optimization_contract(factory(speculative_method="dspark"))
+    assert contract.supports(BLOCK128)
+    assert contract.prefers(BLOCK128)
+
+
+@pytest.mark.parametrize("factory", [_v41_flash_config, _v41_w4afp8_config])
+@pytest.mark.parametrize("method", ["mtp", "eagle"])
 def test_dense_block128_excludes_unvalidated_speculative_paths(factory, method) -> None:
     assert not resolve_optimization_contract(
         factory(speculative_method=method)
