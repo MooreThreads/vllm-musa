@@ -5,7 +5,6 @@
 
 import copy
 from dataclasses import dataclass, replace
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any, ClassVar
 
 import numpy as np
@@ -45,9 +44,6 @@ from vllm.v1.attention.ops.dcp_alltoall import dcp_a2a_lse_reduce
 from vllm.v1.attention.ops.merge_attn_states import merge_attn_states
 from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheSpec
 
-from vllm_musa.jit_kernel.fa3_metadata import (
-    SUPPORTED_FA3_SCHEDULER_MATE_VERSIONS as _SUPPORTED_FA3_SCHEDULER_MATE_VERSIONS,
-)
 from vllm_musa.jit_kernel.fa3_metadata import (
     SUPPORTED_S5000_SM_COUNTS as _SUPPORTED_S5000_FA3_SM_COUNTS,
 )
@@ -164,23 +160,6 @@ def _is_qwen_family_scheduler_lookup_base_config(
 def _is_qwen_family_scheduler_lookup_config(vllm_config: VllmConfig) -> bool:
     """Gate the direct FA3 scheduler path before runtime shape checks."""
     return _is_qwen_family_scheduler_lookup_base_config(vllm_config)
-
-
-def _has_supported_fa3_scheduler_layout() -> bool:
-    """The direct builder mirrors the validated MATE 0.2.4 / 0.2.8.x layout."""
-    try:
-        mate_version = version("mate")
-        flash_attn_version = version("flash_attn_3")
-    except PackageNotFoundError:
-        return False
-    return (
-        mate_version in _SUPPORTED_FA3_SCHEDULER_MATE_VERSIONS
-        and flash_attn_version
-        in {
-            mate_version,
-            f"{mate_version}+musa",
-        }
-    )
 
 
 def _torch_reduce_scatter_dim(
@@ -565,7 +544,6 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         self._cu_seqlens_k_buffer: torch.Tensor | None = None
         self._use_qwen_single_request_scheduler_lookup = (
             _is_qwen_family_scheduler_lookup_config(vllm_config)
-            and _has_supported_fa3_scheduler_layout()
         )
         # ========================== END ==========================
 

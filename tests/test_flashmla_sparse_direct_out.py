@@ -31,7 +31,7 @@ class _FakeAdapter:
     def __init__(
         self,
         *,
-        result_idx: tuple[int, ...] = (8, 9, 10),
+        result_idx: tuple[int, ...] = (3, 4, 5),
         launch_error: Exception | None = None,
     ) -> None:
         self.result_idx = list(result_idx)
@@ -42,7 +42,7 @@ class _FakeAdapter:
         self.calls += 1
         if self.launch_error is not None:
             raise self.launch_error
-        out, max_logits, lse = args[-3:]
+        out, max_logits, lse = args[3], args[4], args[5]
         out.fill_(6)
         max_logits.fill_(7)
         lse.fill_(8)
@@ -52,7 +52,7 @@ def _fake_kernel(
     adapter: _FakeAdapter,
     *,
     backend: str = "tvm_ffi",
-    param_names: tuple[str, ...] = flashmla._MATE_SPARSE_DIRECT_OUT_PARAM_NAMES,
+    param_names: tuple[str, ...] = flashmla._MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES,
 ):
     return SimpleNamespace(
         execution_backend=backend,
@@ -77,8 +77,8 @@ def _direct_out_patches(
     adapter: _FakeAdapter,
     *,
     kernel_backend: str = "tvm_ffi",
-    param_names: tuple[str, ...] = flashmla._MATE_SPARSE_DIRECT_OUT_PARAM_NAMES,
-    raise_complete_if_dry_run=lambda: None,
+    param_names: tuple[str, ...] = flashmla._MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES,
+    skip_dry_run=lambda: False,
     is_musa_tensor=lambda tensor: True,
     is_capturing=lambda: False,
 ):
@@ -90,17 +90,18 @@ def _direct_out_patches(
     return patch.multiple(
         flashmla,
         _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR=None,
-        _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED=True,
-        _mate_raise_complete_if_dry_run=raise_complete_if_dry_run,
-        _mate_resolve_num_mps=lambda device, requested: 1,
-        _mate_sparse_model1_kernel=lambda *args, **kwargs: kernel,
-        _mate_optional_prefill_attn_sink=lambda sink, heads, device: (
-            torch.empty((0,), dtype=torch.float32),
-            sink is not None,
+        _mate_skip_kernel_launch_if_dry_run=skip_dry_run,
+        _mate_resolve_num_mps=lambda device, requested: 60,
+        _mate_sparse_model1_kernel=object(),
+        _mate_prep_strided_tensor=(
+            lambda name, tensor, multiple: (tensor, tuple(tensor.shape))
         ),
-        _mate_require_token_lengths=(
-            lambda lengths, seq_len, topk, device, name: lengths
+        _mate_validate_prefill_attn_sink=lambda sink, heads: sink,
+        _mate_validate_token_lengths=lambda lengths, seq_len, name: lengths,
+        _mate_jit_for_tensor_addressing=(
+            lambda fn, q_t, kv_t, idx_t: lambda *a, **kw: kernel
         ),
+        _mate_tensor_byte_span=lambda tensor: 8192,
         _is_musa_tensor=is_musa_tensor,
         _is_current_stream_capturing=is_capturing,
     )
@@ -112,17 +113,19 @@ def _call(
     allow_direct_out: bool,
     heads: int = 64,
     out_alias_q: bool = False,
+    with_sink: bool = True,
 ):
     q, kv, indices, topk_length, attn_sink, out = _inputs(heads)
     if out_alias_q:
         out = q
+    sink_arg = attn_sink if with_sink else None
     with patch.object(flashmla, "_flash_mla", fake):
         result = flashmla.flash_mla_sparse_fwd(
             q,
             kv,
             indices,
             1.0,
-            attn_sink=attn_sink,
+            attn_sink=sink_arg,
             topk_length=topk_length,
             out=out,
             allow_dsv4_tp8_mtp_direct_out=allow_direct_out,
@@ -130,12 +133,20 @@ def _call(
     return result, out
 
 
-def test_dsv4_tp8_sparse_prefill_writes_directly_to_out() -> None:
+@pytest.mark.parametrize("with_sink", [True, False])
+def test_dsv4_tp8_sparse_prefill_writes_directly_to_out(with_sink: bool) -> None:
     fake = _FakeFlashMLA()
     adapter = _FakeAdapter()
+    param_names = (
+        flashmla._MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES
+        if with_sink
+        else flashmla._MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES
+    )
 
-    with _direct_out_patches(adapter):
-        (result, max_logits, lse), out = _call(fake, allow_direct_out=True)
+    with _direct_out_patches(adapter, param_names=param_names):
+        (result, max_logits, lse), out = _call(
+            fake, allow_direct_out=True, with_sink=with_sink
+        )
 
     assert fake.public_calls == 0
     assert adapter.calls == 1
@@ -143,55 +154,6 @@ def test_dsv4_tp8_sparse_prefill_writes_directly_to_out() -> None:
     assert torch.all(out == 6)
     assert torch.all(max_logits == 7)
     assert torch.all(lse == 8)
-
-
-@pytest.mark.parametrize(("num_mps", "expected"), [(60, 20), (56, 18), (2, 1)])
-def test_dsv4_long_sparse_prefill_partitions_mps(
-    num_mps: int,
-    expected: int,
-) -> None:
-    q = SimpleNamespace(shape=(8192, 64, 512), device="musa")
-    with (
-        patch.object(
-            flashmla,
-            "_mate_resolve_num_mps",
-            lambda device, requested: num_mps,
-        ),
-        patch.object(
-            flashmla,
-            "_has_mate_sparse_direct_out_v024_helpers",
-            lambda: True,
-        ),
-    ):
-        assert flashmla._dsv4_sparse_prefill_persistent_blocks(q) == expected
-
-
-@pytest.mark.parametrize("num_mps", [64, 60, 56, 48])
-def test_dsv4_long_sparse_prefill_v028_keeps_all_mps(num_mps: int) -> None:
-    q = SimpleNamespace(shape=(8192, 64, 512), device="musa")
-    with (
-        patch.object(
-            flashmla,
-            "_mate_resolve_num_mps",
-            lambda device, requested: num_mps,
-        ),
-        patch.object(
-            flashmla,
-            "_has_mate_sparse_direct_out_v024_helpers",
-            lambda: False,
-        ),
-    ):
-        assert flashmla._dsv4_sparse_prefill_persistent_blocks(q) == num_mps
-
-
-def test_dsv4_short_sparse_prefill_keeps_all_mps() -> None:
-    q = SimpleNamespace(shape=(1024, 64, 512), device="musa")
-    with patch.object(
-        flashmla,
-        "_mate_resolve_num_mps",
-        lambda device, requested: 60,
-    ):
-        assert flashmla._dsv4_sparse_prefill_persistent_blocks(q) == 60
 
 
 @pytest.mark.parametrize(
@@ -240,7 +202,6 @@ def test_sparse_prefill_preserves_public_fallback_on_optional_import_failure() -
     with patch.multiple(
         flashmla,
         _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR=OSError("missing TileLang runtime"),
-        _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED=False,
     ):
         _call(fake, allow_direct_out=True)
 
@@ -272,9 +233,9 @@ def test_sparse_prefill_preserves_public_fallback_when_out_aliases_input() -> No
 @pytest.mark.parametrize(
     ("kernel_backend", "param_names", "result_idx"),
     [
-        ("python", flashmla._MATE_SPARSE_DIRECT_OUT_PARAM_NAMES, (8, 9, 10)),
-        ("tvm_ffi", ("wrong",), (8, 9, 10)),
-        ("tvm_ffi", flashmla._MATE_SPARSE_DIRECT_OUT_PARAM_NAMES, (3, 4, 5)),
+        ("python", flashmla._MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES, (3, 4, 5)),
+        ("tvm_ffi", ("wrong",), (3, 4, 5)),
+        ("tvm_ffi", flashmla._MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES, (8, 9, 10)),
     ],
 )
 def test_sparse_prefill_preserves_public_fallback_on_private_abi_mismatch(
@@ -296,27 +257,18 @@ def test_sparse_prefill_preserves_public_fallback_on_private_abi_mismatch(
     assert adapter.calls == 0
 
 
-def test_sparse_prefill_dry_run_completes_before_private_launch() -> None:
-    class _DryRunComplete(RuntimeError):
-        pass
-
+def test_sparse_prefill_dry_run_skips_private_launch() -> None:
     fake = _FakeFlashMLA()
     adapter = _FakeAdapter()
 
-    def _raise_dry_run() -> None:
-        raise _DryRunComplete
-
-    with (
-        _direct_out_patches(
-            adapter,
-            raise_complete_if_dry_run=_raise_dry_run,
-        ),
-        pytest.raises(_DryRunComplete),
-    ):
-        _call(fake, allow_direct_out=True)
+    with _direct_out_patches(adapter, skip_dry_run=lambda: True):
+        (result, max_logits, lse), out = _call(fake, allow_direct_out=True)
 
     assert fake.public_calls == 0
     assert adapter.calls == 0
+    assert result is out
+    assert max_logits.shape == (8, 64)
+    assert lse.shape == (8, 64)
 
 
 def test_sparse_prefill_does_not_retry_after_private_launch_failure() -> None:
@@ -331,79 +283,6 @@ def test_sparse_prefill_does_not_retry_after_private_launch_failure() -> None:
 
     assert fake.public_calls == 0
     assert adapter.calls == 1
-
-
-@pytest.mark.parametrize("with_sink", [True, False])
-def test_dsv4_tp8_sparse_prefill_v028_abi_writes_directly_to_out(
-    with_sink: bool,
-) -> None:
-    fake = _FakeFlashMLA()
-    captured_args: list[tuple] = []
-
-    class _V028Adapter:
-        result_idx = [3, 4, 5]
-
-        def executable(self, *args):
-            captured_args.append(args)
-            out_t, max_t, lse_t = args[3], args[4], args[5]
-            out_t.fill_(9)
-            max_t.fill_(10)
-            lse_t.fill_(11)
-
-    param_names = (
-        flashmla._MATE_SPARSE_DIRECT_OUT_V028_SINK_PARAM_NAMES
-        if with_sink
-        else flashmla._MATE_SPARSE_DIRECT_OUT_V028_NOSINK_PARAM_NAMES
-    )
-    kernel = _fake_kernel(
-        _V028Adapter(),  # type: ignore[arg-type]
-        backend="tvm_ffi",
-        param_names=param_names,
-    )
-    q, kv, indices, topk_length, attn_sink, out = _inputs(64)
-    sink_arg = attn_sink if with_sink else None
-    with (
-        patch.multiple(
-            flashmla,
-            _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR=None,
-            _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED=True,
-            _mate_raise_complete_if_dry_run=None,
-            _mate_optional_prefill_attn_sink=None,
-            _mate_require_token_lengths=None,
-            _mate_skip_kernel_launch_if_dry_run=lambda: False,
-            _mate_resolve_num_mps=lambda device, requested: 60,
-            _mate_sparse_model1_kernel=object(),
-            _mate_prep_strided_tensor=(
-                lambda name, tensor, multiple: (tensor, tuple(tensor.shape))
-            ),
-            _mate_validate_prefill_attn_sink=(lambda sink, heads: sink),
-            _mate_validate_token_lengths=(lambda lengths, seq_len, name: lengths),
-            _mate_jit_for_tensor_addressing=(
-                lambda fn, q_t, kv_t, idx_t: lambda *a, **kw: kernel
-            ),
-            _mate_tensor_byte_span=lambda tensor: 8192,
-            _is_musa_tensor=lambda tensor: True,
-            _is_current_stream_capturing=lambda: False,
-        ),
-        patch.object(flashmla, "_flash_mla", fake),
-    ):
-        result, max_logits, lse = flashmla.flash_mla_sparse_fwd(
-            q,
-            kv,
-            indices,
-            0.5,
-            attn_sink=sink_arg,
-            topk_length=topk_length,
-            out=out,
-            allow_dsv4_tp8_mtp_direct_out=True,
-        )
-
-    assert fake.public_calls == 0
-    assert len(captured_args) == 1
-    assert result is out
-    assert torch.all(out == 9)
-    assert torch.all(max_logits == 10)
-    assert torch.all(lse == 11)
 
 
 @pytest.mark.skipif(not _HAS_MUSA, reason="requires MUSA hardware")

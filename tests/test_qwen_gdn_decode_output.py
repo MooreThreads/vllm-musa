@@ -79,37 +79,12 @@ def test_mate_decode_writes_caller_output_and_ignores_decoy(monkeypatch) -> None
         return torch.full_like(kwargs["output"], 99), None
 
     monkeypatch.setattr(gdn, "gated_delta_rule_decode", fake_decode)
-    monkeypatch.setattr(gdn, "_MATE_GDN_DECODE_HAS_OUTPUT", True)
     assert attention._try_mate_decode(mixed_qkv, b, a, core_attn_out, metadata)
 
     assert captured["output"].shape == (num_tokens, 1, 2, 2)
     assert captured["output"].data_ptr() == core_attn_out.data_ptr()
     assert torch.equal(core_attn_out, torch.full_like(core_attn_out, 7))
     assert not torch.any(core_attn_out == 99)
-
-
-def test_mate_decode_legacy_api_copies_returned_output(monkeypatch) -> None:
-    attention = _fake_attention()
-    num_tokens = 2
-    mixed_qkv = torch.randn(num_tokens, 12)
-    a = torch.ones(num_tokens, 2)
-    b = torch.ones(num_tokens, 2)
-    core_attn_out = torch.zeros(num_tokens, 2, 2)
-    metadata = _metadata(num_tokens, [0, 1])
-    captured = {}
-
-    _patch_decode_prerequisites(monkeypatch)
-
-    def fake_decode(**kwargs):
-        captured.update(kwargs)
-        return torch.full((num_tokens, 1, 2, 2), 9.0), None
-
-    monkeypatch.setattr(gdn, "gated_delta_rule_decode", fake_decode)
-    monkeypatch.setattr(gdn, "_MATE_GDN_DECODE_HAS_OUTPUT", False)
-    assert attention._try_mate_decode(mixed_qkv, b, a, core_attn_out, metadata)
-
-    assert "output" not in captured
-    assert torch.equal(core_attn_out, torch.full_like(core_attn_out, 9))
 
 
 def test_mate_decode_gather_scatter_reuses_output_and_updates_active_state(
@@ -131,7 +106,6 @@ def test_mate_decode_gather_scatter_reuses_output_and_updates_active_state(
         return kwargs["output"], torch.full_like(kwargs["state"], 5)
 
     monkeypatch.setattr(gdn, "gated_delta_rule_decode", fake_decode)
-    monkeypatch.setattr(gdn, "_MATE_GDN_DECODE_HAS_OUTPUT", True)
     assert attention._try_mate_decode(mixed_qkv, b, a, core_attn_out, metadata)
 
     assert torch.equal(core_attn_out, torch.full_like(core_attn_out, 7))
@@ -156,7 +130,6 @@ def test_mate_decode_output_reuse_only_writes_decode_prefix(monkeypatch) -> None
         return kwargs["output"], None
 
     monkeypatch.setattr(gdn, "gated_delta_rule_decode", fake_decode)
-    monkeypatch.setattr(gdn, "_MATE_GDN_DECODE_HAS_OUTPUT", True)
     assert attention._try_mate_decode(mixed_qkv, b, a, core_attn_out, metadata)
 
     assert torch.equal(core_attn_out[:num_decode_tokens], torch.full((2, 2, 2), 7.0))

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import bisect
-import inspect
 import os
 from typing import Any
 
@@ -36,16 +35,6 @@ logger = init_logger(__name__)
 
 _GDN_DUAL_STREAM_TOKEN_THRESHOLD = 1024
 _GDN_INPUT_PROJECTION_STREAMS: dict[int, Any] = {}
-
-_MATE_GDN_PREFILL_HAS_OUTPUT = (
-    "output" in inspect.signature(chunk_gated_delta_rule).parameters
-)
-_MATE_GDN_PREFILL_HAS_IS_LOG_SPACE = (
-    "is_log_space" in inspect.signature(chunk_gated_delta_rule).parameters
-)
-_MATE_GDN_DECODE_HAS_OUTPUT = (
-    "output" in inspect.signature(gated_delta_rule_decode).parameters
-)
 
 
 def _mate_state_pool_zero_copy(state: torch.Tensor) -> bool:
@@ -572,10 +561,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                         "b": b.view(num_decode_tokens, 1, -1),
                         "disable_state_update": False,
                         "use_qk_l2norm": True,
+                        "output": _out_view,
                     }
-                    if _MATE_GDN_DECODE_HAS_OUTPUT:
-                        mate_kwargs["output"] = _out_view
-                    output, _ = gated_delta_rule_decode(**mate_kwargs)
+                    gated_delta_rule_decode(**mate_kwargs)
                     _log_once(
                         "info",
                         "Using MATE GDN decode kernel (zero-copy state pool).",
@@ -595,17 +583,10 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                         "b": b.view(num_decode_tokens, 1, -1),
                         "disable_state_update": False,
                         "use_qk_l2norm": True,
+                        "output": _out_view,
                     }
-                    if _MATE_GDN_DECODE_HAS_OUTPUT:
-                        mate_kwargs["output"] = _out_view
-                    output, updated_state = gated_delta_rule_decode(**mate_kwargs)
+                    _, updated_state = gated_delta_rule_decode(**mate_kwargs)
                     ssm_state[state_indices] = updated_state
-                if not _MATE_GDN_DECODE_HAS_OUTPUT:
-                    core_attn_out[:num_decode_tokens] = output.view(
-                        num_decode_tokens,
-                        self.num_v_heads // self.tp_size,
-                        self.head_v_dim,
-                    )
                 return True
             except Exception as e:
                 _log_once(
@@ -666,10 +647,6 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             from vllm_musa.jit_kernel.fused_gdn_gating import fused_gdn_gating
 
             g, beta = fused_gdn_gating(self.A_log, a_non_spec, b_non_spec, self.dt_bias)
-            if not _MATE_GDN_PREFILL_HAS_IS_LOG_SPACE:
-                # Exp-space fallback for pre-is_log_space mate; clamp away from
-                # exact zero to avoid MATE NaNs on long prefills.
-                g = torch.exp(g).clamp_min(1e-30)
 
             state_indices = non_spec_state_indices_tensor.to(torch.int64)
             pool_direct = _mate_state_pool_zero_copy(ssm_state)
@@ -687,6 +664,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 "output_final_state": True,
                 "cu_seqlens": cu_seqlens,
                 "use_qk_l2norm_in_kernel": True,
+                "is_log_space": True,
             }
             if pool_direct:
                 # MUSA: hand mate the state pool + slot mapping so the prefill
@@ -705,12 +683,10 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 if has_initial_state is not None:
                     initial_state[~has_initial_state, ...] = 0
                 mate_kwargs["initial_state"] = initial_state
-            if _MATE_GDN_PREFILL_HAS_IS_LOG_SPACE:
-                mate_kwargs["is_log_space"] = True
 
             # Let mate write straight into the caller's buffer instead of
             # producing a temporary that is then copied into it.
-            if out is not None and _MATE_GDN_PREFILL_HAS_OUTPUT:
+            if out is not None:
                 mate_kwargs["output"] = out
 
             output, final_state = chunk_gated_delta_rule(**mate_kwargs)
@@ -862,9 +838,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         # With no spec-decode branch the mate output IS the destination, so hand the
         # buffer down and let the kernel write it.
         mate_out = (
-            core_attn_out[:num_actual_tokens]
-            if (core_attn_out_spec is None and _MATE_GDN_PREFILL_HAS_OUTPUT)
-            else None
+            core_attn_out[:num_actual_tokens] if core_attn_out_spec is None else None
         )
         core_attn_out_non_spec = self._try_mate_prefill(
             mixed_qkv_non_spec,

@@ -10,8 +10,6 @@ from functools import cache, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from packaging.version import Version
-
 # isort: off
 import torchada  # noqa: F401
 import torch
@@ -39,10 +37,6 @@ from vllm_musa.tuning import FUSED_ADD_RMSNORM_MIN_ROWS
 logger = init_logger(__name__)
 
 _QWEN3_VL_ARCHITECTURES = {"Qwen3VLForConditionalGeneration"}
-
-
-def _is_torch_211_or_newer() -> bool:
-    return Version(torch.__version__.split("+", 1)[0]) >= Version("2.11")
 
 
 @cache
@@ -412,10 +406,9 @@ class MUSAPlatformBase(Platform):
         if all(s not in compilation_config.custom_ops for s in ("all", "none")):
             compilation_config.custom_ops.append("all")
 
-        # torch 2.11's Inductor tiling heuristic turns Qwen3-VL's decode-time
-        # clone/index-select/split kernel into a slower 2D grid on MUSA. The
-        # torch 2.9 1D grid is restored by limiting this model's pointwise
-        # kernels to one tile dimension. Preserve an explicit user override.
+        # Inductor's tiling heuristic turns Qwen3-VL's decode-time
+        # clone/index-select/split kernel into a slower 2D grid on MUSA. Limit
+        # this model's pointwise kernels to one tile dimension unless overridden.
         architectures = set(
             getattr(
                 getattr(vllm_config.model_config, "hf_config", None),
@@ -426,13 +419,12 @@ class MUSAPlatformBase(Platform):
         )
         inductor_config = compilation_config.inductor_compile_config
         if (
-            _is_torch_211_or_newer()
-            and architectures & _QWEN3_VL_ARCHITECTURES
+            architectures & _QWEN3_VL_ARCHITECTURES
             and "triton.max_tiles" not in inductor_config
         ):
             inductor_config["triton.max_tiles"] = 1
             logger.info(
-                "Using triton.max_tiles=1 for Qwen3-VL on torch >= 2.11 "
+                "Using triton.max_tiles=1 for Qwen3-VL "
                 "to preserve the MUSA decode pointwise layout"
             )
 

@@ -4,16 +4,11 @@
 
 from __future__ import annotations
 
-import functools
-from importlib.metadata import PackageNotFoundError, version
-
 import torch
 from vllm.triton_utils import tl, triton
 
 _BLOCK_SIZE = 256
 _SINGLE_REQUEST_SCHEDULER_SIZE = 16
-SUPPORTED_FA3_SCHEDULER_MATE_VERSIONS = frozenset({"0.2.4", "0.2.8", "0.2.8.post1"})
-_WAVE_CAPACITY_MATE_VERSIONS = SUPPORTED_FA3_SCHEDULER_MATE_VERSIONS - {"0.2.4"}
 SUPPORTED_S5000_SM_COUNTS = frozenset({48, 56, 60, 64})
 _SUPPORTED_S5000_SM_COUNTS = SUPPORTED_S5000_SM_COUNTS
 _SUPPORTED_QWEN_GEOMETRIES = frozenset(
@@ -32,15 +27,6 @@ _SUPPORTED_QWEN_GEOMETRIES = frozenset(
 )
 
 
-@functools.cache
-def _use_fa3_wave_capacity() -> bool:
-    """Admitted MATE >= 0.2.8 releases scale blocks_per_mp by split_waves."""
-    try:
-        return version("mate").split("+", 1)[0] in _WAVE_CAPACITY_MATE_VERSIONS
-    except PackageNotFoundError:
-        return False
-
-
 @triton.jit
 def _build_qwen_single_request_fa3_metadata_kernel(
     seq_lens_ptr,
@@ -57,7 +43,7 @@ def _build_qwen_single_request_fa3_metadata_kernel(
     seq_len = tl.load(seq_lens_ptr)
     safe_seq_len = tl.where(seq_len > 0, seq_len, 1)
 
-    # Batch-one specialization of the MATE 0.2.4 / 0.2.8.x metadata scheduler.
+    # Batch-one specialization of the MATE FA3 metadata scheduler.
     # Runtime gates fix BF16, causal decode, TileN/page size 64, pack-GQA and
     # validated S5000 full-card MP counts (48/56/60/64). In this envelope
     # num_m_blocks is one and global split-budget reduction is a no-op.
@@ -195,11 +181,7 @@ def try_build_qwen_single_request_fa3_metadata(
     ):
         return False
 
-    split_waves = (
-        max((num_heads_kv * max_num_splits + sm_count - 1) // sm_count, 1)
-        if _use_fa3_wave_capacity()
-        else 1
-    )
+    split_waves = max((num_heads_kv * max_num_splits + sm_count - 1) // sm_count, 1)
     wave_capacity = sm_count * split_waves
     grid = (triton.cdiv(scheduler_dst.numel(), _BLOCK_SIZE),)
     _build_qwen_single_request_fa3_metadata_kernel[grid](
@@ -217,7 +199,6 @@ def try_build_qwen_single_request_fa3_metadata(
 
 
 __all__ = [
-    "SUPPORTED_FA3_SCHEDULER_MATE_VERSIONS",
     "SUPPORTED_S5000_SM_COUNTS",
     "supports_qwen_single_request_fa3_scheduler_lookup",
     "try_build_qwen_single_request_fa3_metadata",

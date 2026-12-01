@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError, version
 from types import SimpleNamespace
 
 import pytest
@@ -10,17 +9,6 @@ import torch
 
 from tests.qwen_contract_test_utils import qwen_sampler
 from vllm_musa.jit_kernel import fa3_metadata
-
-
-def _mate_scheduler_golden_is_current() -> bool:
-    try:
-        return version("mate").split("+", 1)[0] in {
-            "0.2.4",
-            "0.2.8",
-            "0.2.8.post1",
-        }
-    except PackageNotFoundError:
-        return False
 
 
 def _make_builder(flash_attn):
@@ -437,31 +425,12 @@ def test_qwen_single_request_fa3_scheduler_lookup_launches_once(monkeypatch):
     cu_seqlens_k = torch.zeros(2, dtype=torch.int32)
     scheduler_dst = torch.zeros(513, dtype=torch.int32)
 
-    monkeypatch.setattr(fa3_metadata, "_use_fa3_wave_capacity", lambda: True)
     assert fa3_metadata.try_build_qwen_single_request_fa3_metadata(
         seq_lens, cu_seqlens_k, scheduler_dst, 128, 16, 8, 128, 8, sm_count=60
     )
     assert len(launches) == 1
     assert launches[0][0] == (3,)
     assert launches[0][2]["WAVE_CAPACITY"] == 120
-
-    monkeypatch.setattr(fa3_metadata, "_use_fa3_wave_capacity", lambda: False)
-    assert fa3_metadata.try_build_qwen_single_request_fa3_metadata(
-        seq_lens, cu_seqlens_k, scheduler_dst, 128, 16, 8, 128, 8, sm_count=60
-    )
-    assert launches[1][2]["WAVE_CAPACITY"] == 60
-
-
-def test_fa3_wave_capacity_fails_closed_when_mate_metadata_missing(monkeypatch):
-    def _raise_missing(_pkg: str) -> str:
-        raise PackageNotFoundError("mate")
-
-    fa3_metadata._use_fa3_wave_capacity.cache_clear()
-    try:
-        monkeypatch.setattr(fa3_metadata, "version", _raise_missing)
-        assert fa3_metadata._use_fa3_wave_capacity() is False
-    finally:
-        fa3_metadata._use_fa3_wave_capacity.cache_clear()
 
 
 @pytest.mark.skipif(
@@ -484,13 +453,6 @@ def test_fa3_wave_capacity_fails_closed_when_mate_metadata_missing(monkeypatch):
     ],
 )
 @pytest.mark.parametrize("seq_len", [1, 64, 65, 384, 385, 4096])
-@pytest.mark.skipif(
-    not _mate_scheduler_golden_is_current(),
-    reason=(
-        "FA3 scheduler golden values require an admitted MATE version "
-        "(0.2.4 / 0.2.8 / 0.2.8.post1) and calibrated S5000 MP bin"
-    ),
-)
 def test_qwen_single_request_fa3_scheduler_lookup_values(
     seq_len,
     num_heads_q,

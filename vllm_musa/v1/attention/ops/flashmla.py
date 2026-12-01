@@ -3,7 +3,6 @@
 
 import contextlib
 from collections.abc import Callable, Iterator
-from importlib.metadata import version
 from typing import Any
 
 import torch
@@ -39,10 +38,7 @@ def _identity_decorator[F: Callable[..., Any]](func: F) -> F:
 
 
 _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR: Exception | None = None
-_mate_raise_complete_if_dry_run = None
 _mate_skip_kernel_launch_if_dry_run = None
-_mate_optional_prefill_attn_sink = None
-_mate_require_token_lengths = None
 _mate_prep_strided_tensor = None
 _mate_validate_prefill_attn_sink = None
 _mate_validate_token_lengths = None
@@ -50,40 +46,28 @@ _mate_jit_for_tensor_addressing = None
 _mate_tensor_byte_span = None
 try:
     from mate.api_logging import mate_api as _mate_api
+    from mate.execution_context import (
+        skip_kernel_launch_if_dry_run as _mate_skip_kernel_launch_if_dry_run,
+    )
     from mate.mate_runtime import resolve_num_mps as _mate_resolve_num_mps
+    from mate.sparse_mla.tilelang.sparse_mla_index_type import (
+        jit_for_tensor_addressing as _mate_jit_for_tensor_addressing,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_index_type import (
+        tensor_byte_span as _mate_tensor_byte_span,
+    )
     from mate.sparse_mla.tilelang.sparse_mla_model1_fwd_pipelined import (
         sparse_attention_fwd_kernel_model1 as _mate_sparse_model1_kernel,
     )
-
-    try:
-        from mate.execution_context import (
-            skip_kernel_launch_if_dry_run as _mate_skip_kernel_launch_if_dry_run,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_index_type import (
-            jit_for_tensor_addressing as _mate_jit_for_tensor_addressing,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_index_type import (
-            tensor_byte_span as _mate_tensor_byte_span,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-            prepare_sparse_mla_strided_tensor as _mate_prep_strided_tensor,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-            validate_prefill_attn_sink as _mate_validate_prefill_attn_sink,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-            validate_token_lengths as _mate_validate_token_lengths,
-        )
-    except ImportError:
-        from mate.execution_context import (
-            raise_complete_if_dry_run as _mate_raise_complete_if_dry_run,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-            optional_prefill_attn_sink as _mate_optional_prefill_attn_sink,
-        )
-        from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-            require_token_lengths as _mate_require_token_lengths,
-        )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
+        prepare_sparse_mla_strided_tensor as _mate_prep_strided_tensor,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
+        validate_prefill_attn_sink as _mate_validate_prefill_attn_sink,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
+        validate_token_lengths as _mate_validate_token_lengths,
+    )
 except Exception as exc:
     # This is an optional private fast path. Missing symbols, shared libraries,
     # or incompatible TileLang/MATE imports must leave the public path usable.
@@ -99,36 +83,9 @@ try:
 except Exception:
     _mate_decode_common = None
 
-_VALIDATED_MATE_SPARSE_DIRECT_OUT_VERSIONS = frozenset(
-    {"0.2.4", "0.2.8", "0.2.8.post1"}
-)
-try:
-    _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED = (
-        version("mate").split("+", 1)[0] in _VALIDATED_MATE_SPARSE_DIRECT_OUT_VERSIONS
-    )
-except Exception:
-    _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED = False
-
-_DSV4_SPARSE_PREFILL_OVERLAP_TOKEN_THRESHOLD = 1024
-_DSV4_SPARSE_PREFILL_OVERLAP_BRANCHES = 3
 _MATE_SPARSE_PREFILL_LOG2E = 1.44269504
 
-_MATE_SPARSE_DIRECT_OUT_PARAM_NAMES = (
-    "q_handle",
-    "kv_handle",
-    "indices_handle",
-    "topk_length_handle",
-    "extra_kv_handle",
-    "extra_indices_handle",
-    "extra_topk_length_handle",
-    "attn_sink_handle",
-    "output_handle",
-    "max_logits_out_handle",
-    "lse_handle",
-)
-_MATE_SPARSE_DIRECT_OUT_RESULT_INDICES = (8, 9, 10)
-
-_MATE_SPARSE_DIRECT_OUT_V028_SINK_PARAM_NAMES = (
+_MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES = (
     "q_handle",
     "kv_handle",
     "indices_handle",
@@ -141,7 +98,7 @@ _MATE_SPARSE_DIRECT_OUT_V028_SINK_PARAM_NAMES = (
     "persistent_blocks",
     "kv_span_bytes",
 )
-_MATE_SPARSE_DIRECT_OUT_V028_NOSINK_PARAM_NAMES = (
+_MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES = (
     "q_handle",
     "kv_handle",
     "indices_handle",
@@ -153,7 +110,7 @@ _MATE_SPARSE_DIRECT_OUT_V028_NOSINK_PARAM_NAMES = (
     "persistent_blocks",
     "kv_span_bytes",
 )
-_MATE_SPARSE_DIRECT_OUT_V028_RESULT_INDICES = (3, 4, 5)
+_MATE_SPARSE_DIRECT_OUT_RESULT_INDICES = (3, 4, 5)
 
 
 class _UnavailableFlashMLASchedMeta:
@@ -321,15 +278,7 @@ def _out_overlaps_inputs(
     )
 
 
-def _has_mate_sparse_direct_out_v024_helpers() -> bool:
-    return (
-        _mate_raise_complete_if_dry_run is not None
-        and _mate_optional_prefill_attn_sink is not None
-        and _mate_require_token_lengths is not None
-    )
-
-
-def _has_mate_sparse_direct_out_v028_helpers() -> bool:
+def _has_mate_sparse_direct_out_helpers() -> bool:
     return (
         _mate_skip_kernel_launch_if_dry_run is not None
         and _mate_prep_strided_tensor is not None
@@ -353,13 +302,9 @@ def _can_use_dsv4_tp8_sparse_direct_out(
     return (
         allow_dsv4_tp8_mtp_direct_out
         and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is None
-        and _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED
         and _mate_resolve_num_mps is not None
         and _mate_sparse_model1_kernel is not None
-        and (
-            _has_mate_sparse_direct_out_v028_helpers()
-            or _has_mate_sparse_direct_out_v024_helpers()
-        )
+        and _has_mate_sparse_direct_out_helpers()
         and out is not None
         and topk_length is not None
         and _is_musa_tensor(q)
@@ -423,34 +368,16 @@ def _has_expected_mate_sparse_direct_out_abi(
         getattr(adapter, "executable", None)
     ):
         return False
-    if (
-        param_names == _MATE_SPARSE_DIRECT_OUT_PARAM_NAMES
-        and result_indices == _MATE_SPARSE_DIRECT_OUT_RESULT_INDICES
-    ):
-        return True
-    if result_indices == _MATE_SPARSE_DIRECT_OUT_V028_RESULT_INDICES:
-        if has_attn_sink is True:
-            return param_names == _MATE_SPARSE_DIRECT_OUT_V028_SINK_PARAM_NAMES
-        if has_attn_sink is False:
-            return param_names == _MATE_SPARSE_DIRECT_OUT_V028_NOSINK_PARAM_NAMES
-        return param_names in (
-            _MATE_SPARSE_DIRECT_OUT_V028_SINK_PARAM_NAMES,
-            _MATE_SPARSE_DIRECT_OUT_V028_NOSINK_PARAM_NAMES,
-        )
-    return False
-
-
-def _dsv4_sparse_prefill_persistent_blocks(q: torch.Tensor) -> int:
-    assert _mate_resolve_num_mps is not None
-    num_mps = _mate_resolve_num_mps(q.device, None)
-    if (
-        not _has_mate_sparse_direct_out_v024_helpers()
-        or q.shape[0] <= _DSV4_SPARSE_PREFILL_OVERLAP_TOKEN_THRESHOLD
-    ):
-        return num_mps
-    # Legacy MATE 0.2.4 long DSV4 prefill partitions MPs across the 3 overlap
-    # branches so q projection and KV compression always make forward progress.
-    return max(num_mps // _DSV4_SPARSE_PREFILL_OVERLAP_BRANCHES, 1)
+    if result_indices != _MATE_SPARSE_DIRECT_OUT_RESULT_INDICES:
+        return False
+    if has_attn_sink is True:
+        return param_names == _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES
+    if has_attn_sink is False:
+        return param_names == _MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES
+    return param_names in (
+        _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES,
+        _MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES,
+    )
 
 
 @_mate_api
@@ -465,73 +392,15 @@ def _flash_mla_sparse_fwd_direct_out(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
     assert _mate_resolve_num_mps is not None
     assert _mate_sparse_model1_kernel is not None
-
-    seq_len, heads, dim = q.shape
-    persistent_blocks = _dsv4_sparse_prefill_persistent_blocks(q)
-
-    # Prefer v0.2.4 path when explicitly mocked in unit tests or running 0.2.4.
-    if _has_mate_sparse_direct_out_v024_helpers():
-        assert _mate_raise_complete_if_dry_run is not None
-        assert _mate_optional_prefill_attn_sink is not None
-        assert _mate_require_token_lengths is not None
-        normalized_topk_length = _mate_require_token_lengths(
-            topk_length,
-            seq_len,
-            indices.shape[-1],
-            q.device,
-            "topk_length",
-        )
-        kernel = _mate_sparse_model1_kernel(
-            heads,
-            dim,
-            has_extra=False,
-            kv_group=kv.shape[1],
-            sm_scale=sm_scale,
-            has_attn_sink=attn_sink is not None,
-            is_persistence=True,
-            persistent_blocks=persistent_blocks,
-        )
-        if not _has_expected_mate_sparse_direct_out_abi(
-            kernel, has_attn_sink=attn_sink is not None
-        ):
-            logger.warning_once(
-                "MATE sparse-prefill private ABI does not match the validated "
-                "0.2.4/0.2.8 layout; using the public FlashMLA path."
-            )
-            return None
-
-        _mate_raise_complete_if_dry_run()
-        attn_sink_arg, _ = _mate_optional_prefill_attn_sink(
-            attn_sink,
-            heads,
-            q.device,
-        )
-        max_logits = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
-        lse = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
-        kernel.adapter.executable(
-            q,
-            kv,
-            indices,
-            normalized_topk_length,
-            kv,
-            indices[:, :, :0],
-            normalized_topk_length,
-            attn_sink_arg,
-            out,
-            max_logits,
-            lse,
-        )
-        logger.info_once(
-            "Using caller-owned output for DeepSeek-V4 TP8 MATE sparse prefill."
-        )
-        return out, max_logits, lse
-
     assert _mate_skip_kernel_launch_if_dry_run is not None
     assert _mate_prep_strided_tensor is not None
     assert _mate_validate_prefill_attn_sink is not None
     assert _mate_validate_token_lengths is not None
     assert _mate_jit_for_tensor_addressing is not None
     assert _mate_tensor_byte_span is not None
+
+    seq_len, heads, dim = q.shape
+    persistent_blocks = _mate_resolve_num_mps(q.device, None)
 
     q_norm, _ = _mate_prep_strided_tensor("q", q, multiple=8)
     kv_norm, _ = _mate_prep_strided_tensor("kv", kv, multiple=8)
@@ -563,8 +432,8 @@ def _flash_mla_sparse_fwd_direct_out(
         kernel, has_attn_sink=has_attn_sink
     ):
         logger.warning_once(
-            "MATE sparse-prefill private ABI does not match the validated "
-            "0.2.4/0.2.8 layout; using the public FlashMLA path."
+            "MATE sparse-prefill private ABI does not match expected layout; "
+            "using the public FlashMLA path."
         )
         return None
 
@@ -612,18 +481,15 @@ def flash_mla_sparse_fwd(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flash_mla = _require_flashmla()
 
-    if allow_dsv4_tp8_mtp_direct_out:
-        if _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None:
-            logger.warning_once(
-                "MATE sparse direct-out is unavailable (%s); using the "
-                "public FlashMLA path.",
-                _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR,
-            )
-        elif not _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED:
-            logger.warning_once(
-                "MATE sparse direct-out requires the validated 0.2.4/0.2.8 ABI; "
-                "using the public FlashMLA path."
-            )
+    if (
+        allow_dsv4_tp8_mtp_direct_out
+        and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None
+    ):
+        logger.warning_once(
+            "MATE sparse direct-out is unavailable (%s); using the "
+            "public FlashMLA path.",
+            _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR,
+        )
 
     can_use_direct_out = _can_use_dsv4_tp8_sparse_direct_out(
         q,
