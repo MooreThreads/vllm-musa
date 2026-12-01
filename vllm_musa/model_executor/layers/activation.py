@@ -22,9 +22,7 @@ class MusaSiluAndMul(SiluAndMul):
         if should_use_native_quantized_piecewise_op(self):
             return self.forward_native(x)
 
-        # ==================== MUSA ADAPTATION ====================
         return torch.ops.vllm.musa_swish_glu_op(x)
-        # ========================== END ==========================
 
 
 @SiluAndMulWithClamp.register_oot

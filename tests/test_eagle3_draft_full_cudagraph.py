@@ -362,8 +362,9 @@ def test_initialize_cudagraph_keys_passes_full_mode_for_wrapped_eagle3() -> None
     recorded: list[tuple[_FakeCUDAGraphMode, int]] = []
     dispatcher = SimpleNamespace(
         uniform_decode_query_len=4,
-        initialize_cudagraph_keys=lambda mode,
-        uniform_decode_query_len=1: recorded.append((mode, uniform_decode_query_len)),
+        initialize_cudagraph_keys=lambda mode, uniform_decode_query_len=1: (
+            recorded.append((mode, uniform_decode_query_len))
+        ),
     )
 
     # Wrapped Eagle3 passes FULL_AND_PIECEWISE through with target_qdl=4

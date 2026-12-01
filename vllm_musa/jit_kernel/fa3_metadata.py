@@ -38,7 +38,7 @@ def _use_fa3_wave_capacity() -> bool:
     try:
         return version("mate").split("+", 1)[0] in _WAVE_CAPACITY_MATE_VERSIONS
     except PackageNotFoundError:
-        return True
+        return False
 
 
 @triton.jit

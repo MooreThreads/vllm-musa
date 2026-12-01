@@ -452,6 +452,18 @@ def test_qwen_single_request_fa3_scheduler_lookup_launches_once(monkeypatch):
     assert launches[1][2]["WAVE_CAPACITY"] == 60
 
 
+def test_fa3_wave_capacity_fails_closed_when_mate_metadata_missing(monkeypatch):
+    def _raise_missing(_pkg: str) -> str:
+        raise PackageNotFoundError("mate")
+
+    fa3_metadata._use_fa3_wave_capacity.cache_clear()
+    try:
+        monkeypatch.setattr(fa3_metadata, "version", _raise_missing)
+        assert fa3_metadata._use_fa3_wave_capacity() is False
+    finally:
+        fa3_metadata._use_fa3_wave_capacity.cache_clear()
+
+
 @pytest.mark.skipif(
     not (hasattr(torch, "musa") and torch.musa.is_available()),
     reason="requires a MUSA device",
