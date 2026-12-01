@@ -47,7 +47,7 @@ def test_the_off_switch_returns_the_torch_expression(device, monkeypatch) -> Non
             raise AssertionError("the Triton kernel ran with the switch off")
 
     # MUSA calls reach the kernel unless switched off; CPU calls never do.
-    monkeypatch.setattr(mc, "_ENABLED", False)
+    monkeypatch.setattr(mc, "MHC_COLLAPSE_TRITON_ENABLED", False)
     monkeypatch.setattr(mc, "_mhc_collapse_kernel", NoLaunch())
     torch.manual_seed(0)
     residual = torch.randn(7, 4, 320).to(torch.bfloat16).to(device)

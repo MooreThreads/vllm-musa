@@ -4,6 +4,10 @@ import warnings
 from contextlib import contextmanager
 from typing import Any
 
+MHC_COLLAPSE_TRITON_ENABLED = (
+    os.environ.get("VLLM_MUSA_MHC_COLLAPSE_TRITON", "1") != "0"
+)
+
 
 class EnvField:
     _allow_set_name = True

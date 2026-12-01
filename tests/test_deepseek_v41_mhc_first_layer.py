@@ -19,7 +19,7 @@ def _function(path: Path, name: str) -> str:
 
 
 def test_first_layer_runs_the_decode_fuse_with_the_identity_pre_mix() -> None:
-    entry = _function(MHC, "mhc_pre_delayed_musa")
+    entry = _function(MHC, "_mhc_pre_delayed_with_aux")
     first = entry.index("if x is None and pre_mix is None and residual.dim() == 3:")
     assert entry.index("_identity_pre_mix(residual)") > first
     assert first < entry.index("_mhc_pre_delayed_big_fuse(")

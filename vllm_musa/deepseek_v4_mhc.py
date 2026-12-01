@@ -7,6 +7,8 @@ from __future__ import annotations
 import torch
 from vllm.logger import init_logger
 
+from vllm_musa.utils.environ import MHC_COLLAPSE_TRITON_ENABLED
+
 logger = init_logger(__name__)
 
 
@@ -299,6 +301,104 @@ def mhc_pre_delayed_musa(
     norm_eps: float = 1e-6,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """mHC pre with a carried pre-mix; returns the next pre-mix as well."""
+    outputs, _ = _mhc_pre_delayed_with_aux(
+        residual,
+        fn,
+        hc_scale,
+        hc_base,
+        rms_eps,
+        hc_pre_eps,
+        hc_sinkhorn_eps,
+        hc_post_mult_value,
+        sinkhorn_repeat,
+        pre_mix,
+        x,
+        norm_weight,
+        norm_eps,
+        capture_aux=False,
+    )
+    return outputs
+
+
+def _mhc_pre_delayed_with_aux(
+    residual: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    rms_eps: float,
+    hc_pre_eps: float,
+    hc_sinkhorn_eps: float,
+    hc_post_mult_value: float,
+    sinkhorn_repeat: int,
+    pre_mix: torch.Tensor | None = None,
+    x: torch.Tensor | None = None,
+    norm_weight: torch.Tensor | None = None,
+    norm_eps: float = 1e-6,
+    *,
+    capture_aux: bool,
+) -> tuple[
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor | None
+]:
+    if (
+        x is None
+        and MHC_COLLAPSE_TRITON_ENABLED
+        and residual.ndim == 3
+        and residual.shape[1:] == (4, 5120)
+        and residual.shape[0] > _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
+        and residual.device.type == "musa"
+        and residual.dtype == torch.bfloat16
+        and pre_mix is not None
+        and pre_mix.shape == residual.shape[:2]
+        and pre_mix.dtype == torch.float32
+        and norm_weight is not None
+        and norm_weight.shape == (5120,)
+        and norm_weight.dtype == torch.bfloat16
+        and fn.shape == (24, 20480)
+        and fn.dtype == torch.float32
+        and hc_base.shape == (24,)
+        and hc_scale.shape == (3,)
+        and hc_scale.dtype == hc_base.dtype == torch.float32
+        and sinkhorn_repeat > 0
+        and all(
+            t.device == residual.device
+            for t in (fn, hc_scale, hc_base, pre_mix, norm_weight)
+        )
+    ):
+        try:
+            from vllm_musa.kernels.mhc_delayed_prefill import delayed_prefill_epilogue
+
+            tokens = residual.shape[0]
+            residual = residual.contiguous()
+            split_k = _get_mhc_pre_deepgemm_split_k(tokens, 20480)
+            mixes, squares = _mhc_prenorm_gemm_sqrsum_deepgemm(
+                residual, fn, split_k=split_k
+            )
+            aux = residual.new_empty((tokens, 5120)) if capture_aux else None
+            outputs = delayed_prefill_epilogue(
+                residual,
+                pre_mix.contiguous(),
+                norm_weight.contiguous(),
+                mixes,
+                squares,
+                hc_scale.contiguous(),
+                hc_base.contiguous(),
+                rms_eps,
+                hc_pre_eps,
+                hc_sinkhorn_eps,
+                hc_post_mult_value,
+                sinkhorn_repeat,
+                norm_eps,
+                aux,
+            )
+            return outputs, aux
+        except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
+            logger.warning_once("Delayed mHC prefill epilogue unavailable: %s", exc)
+
+    aux = None
+    if capture_aux:
+        from vllm_musa.kernels.mhc_collapse import mhc_collapse
+
+        aux = mhc_collapse(residual)
     if x is not None and pre_mix is None and residual.dim() == 3:
         broadcast = _mhc_pre_delayed_broadcast_inputs(residual, fn)
         if broadcast is not None and _mhc_pre_delayed_decode_norm_fuse_supported(
@@ -318,7 +418,7 @@ def mhc_pre_delayed_musa(
                     broadcast[1],
                     norm_weight,
                     norm_eps,
-                )
+                ), aux
             except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
                 logger.warning_once(
                     "Fused broadcast mHC decode pre unavailable: %s", exc
@@ -344,7 +444,7 @@ def mhc_pre_delayed_musa(
                     identity,
                     norm_weight,
                     norm_eps,
-                )
+                ), aux
             except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
                 logger.warning_once(
                     "Fused first-layer mHC decode pre unavailable: %s", exc
@@ -366,7 +466,7 @@ def mhc_pre_delayed_musa(
                 pre_mix,
                 norm_weight,
                 norm_eps,
-            )
+            ), aux
         except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
             logger.warning_once("Fused delayed mHC decode pre unavailable: %s", exc)
     fused = None
@@ -421,7 +521,7 @@ def mhc_pre_delayed_musa(
         comb.contiguous(),
         layer_input.contiguous(),
         next_pre_mix.contiguous(),
-    )
+    ), aux
 
 
 _IDENTITY_PRE_MIX: dict[tuple[torch.device, int], torch.Tensor] = {}
@@ -659,7 +759,7 @@ def mhc_fused_post_pre_delayed_musa(
     """mHC post followed by the next delayed mHC pre; the last output is the
     BF16 mean over the post-mapped streams when ``capture_aux`` is set."""
     residual_cur = mhc_post_musa(x, residual, post_layer_mix, comb_res_mix)
-    post, comb, layer_input, next_pre_mix = mhc_pre_delayed_musa(
+    (post, comb, layer_input, next_pre_mix), aux = _mhc_pre_delayed_with_aux(
         residual_cur,
         fn,
         hc_scale,
@@ -672,12 +772,9 @@ def mhc_fused_post_pre_delayed_musa(
         pre_mix=pre_mix,
         norm_weight=norm_weight,
         norm_eps=norm_eps,
+        capture_aux=capture_aux,
     )
-    if capture_aux:
-        from vllm_musa.kernels.mhc_collapse import mhc_collapse
-
-        aux = mhc_collapse(residual_cur)
-    else:
+    if aux is None:
         aux = residual_cur.new_empty((0, residual_cur.shape[-1]))
     return residual_cur, post, comb, layer_input, next_pre_mix, aux
 
