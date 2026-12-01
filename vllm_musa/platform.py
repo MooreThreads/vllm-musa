@@ -101,18 +101,6 @@ def register_attention_backends() -> None:
             "vllm_musa.v1.attention.backends.turboquant.MUSATurboQuantAttentionBackend"
         ),
     )
-    tree_attn_backend = getattr(AttentionBackendEnum, "TREE_ATTN", None)
-    if tree_attn_backend is not None:
-        # tree drafting via a MUSA-routed TreeAttention backend
-        # (Triton unified_attention is already MUSA-patched; reshape_and_cache_flash
-        # is wired through fa_utils.reshape_and_cache_flash). v0.22 removed this
-        # enum member, so only register it on older upstream snapshots.
-        register_backend(
-            tree_attn_backend,
-            class_path=(
-                "vllm_musa.v1.attention.backends.tree_attn.MUSATreeAttentionBackend"
-            ),
-        )
 
 
 def _should_route_quantized_piecewise_ops_native(vllm_config: Any) -> bool:
