@@ -802,25 +802,16 @@ class TestMUSAPlatformDefaults:
         assert vllm_config.compilation_config.custom_ops == ["all"]
 
     @pytest.mark.parametrize(
-        ("architectures", "torch211_or_newer", "expected"),
+        ("architectures", "expected"),
         [
-            (["Qwen3VLForConditionalGeneration"], True, 1),
-            (["Qwen3VLForConditionalGeneration"], False, None),
-            (["Qwen3ForCausalLM"], True, None),
+            (["Qwen3VLForConditionalGeneration"], 1),
+            (["Qwen3ForCausalLM"], None),
         ],
     )
-    def test_qwen3vl_inductor_tiling_default(
-        self, monkeypatch, architectures, torch211_or_newer, expected
-    ):
-        import vllm_musa.platform as musa_platform
+    def test_qwen3vl_inductor_tiling_default(self, architectures, expected):
         from vllm_musa.platform import MUSAPlatformBase
 
         vllm_config = self._make_vllm_config(architectures=architectures)
-        monkeypatch.setattr(
-            musa_platform,
-            "_is_torch_211_or_newer",
-            lambda: torch211_or_newer,
-        )
 
         MUSAPlatformBase.apply_config_platform_defaults(vllm_config)
 
@@ -831,19 +822,13 @@ class TestMUSAPlatformDefaults:
             == expected
         )
 
-    def test_qwen3vl_preserves_user_tiling_override(self, monkeypatch):
-        import vllm_musa.platform as musa_platform
+    def test_qwen3vl_preserves_user_tiling_override(self):
         from vllm_musa.platform import MUSAPlatformBase
 
         vllm_config = self._make_vllm_config(
             architectures=["Qwen3VLForConditionalGeneration"]
         )
         vllm_config.compilation_config.inductor_compile_config["triton.max_tiles"] = 2
-        monkeypatch.setattr(
-            musa_platform,
-            "_is_torch_211_or_newer",
-            lambda: True,
-        )
 
         MUSAPlatformBase.apply_config_platform_defaults(vllm_config)
 

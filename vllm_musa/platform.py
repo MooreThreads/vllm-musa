@@ -10,8 +10,6 @@ from functools import cache, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from packaging.version import Version
-
 # isort: off
 import torchada  # noqa: F401
 import torch
@@ -39,10 +37,6 @@ from vllm_musa.tuning import FUSED_ADD_RMSNORM_MIN_ROWS
 logger = init_logger(__name__)
 
 _QWEN3_VL_ARCHITECTURES = {"Qwen3VLForConditionalGeneration"}
-
-
-def _is_torch_211_or_newer() -> bool:
-    return Version(torch.__version__.split("+", 1)[0]) >= Version("2.11")
 
 
 @cache
@@ -101,47 +95,11 @@ def register_attention_backends() -> None:
             "vllm_musa.v1.attention.backends.turboquant.MUSATurboQuantAttentionBackend"
         ),
     )
-    tree_attn_backend = getattr(AttentionBackendEnum, "TREE_ATTN", None)
-    if tree_attn_backend is not None:
-        # tree drafting via a MUSA-routed TreeAttention backend
-        # (Triton unified_attention is already MUSA-patched; reshape_and_cache_flash
-        # is wired through fa_utils.reshape_and_cache_flash). v0.22 removed this
-        # enum member, so only register it on older upstream snapshots.
-        register_backend(
-            tree_attn_backend,
-            class_path=(
-                "vllm_musa.v1.attention.backends.tree_attn.MUSATreeAttentionBackend"
-            ),
-        )
-
-
-def _will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
-    """Whether this config will do PIECEWISE CUDAGraph capture under torch.compile.
-
-    Called from ``check_and_update_config`` (``VllmConfig.__post_init__``), which runs
-    BEFORE vLLM finalizes ``compilation_config.backend``/``mode`` and the
-    ``cudagraph_mode`` default -- so we cannot gate on ``backend == "inductor"`` (unset
-    here). Exclude only the cases that never capture piecewise: ``enforce_eager``,
-    ``mode == NONE``, or an explicitly non-piecewise ``cudagraph_mode``. A ``None``
-    ``cudagraph_mode`` means "not yet defaulted"; the v1 default is FULL_AND_PIECEWISE
-    (piecewise), so None counts as piecewise.
-    """
-    from vllm.config.compilation import CompilationMode
-
-    if getattr(vllm_config.model_config, "enforce_eager", False):
-        return False
-    comp = vllm_config.compilation_config
-    if getattr(comp, "mode", None) == CompilationMode.NONE:
-        return False
-    cg_mode = getattr(comp, "cudagraph_mode", None)
-    return not (cg_mode is not None and not cg_mode.has_piecewise_cudagraphs())
 
 
 def _should_route_quantized_piecewise_ops_native(vllm_config: Any) -> bool:
     """Whether the quantized PIECEWISE correctness route applies to this model."""
-    return getattr(
-        vllm_config, "quant_config", None
-    ) is not None and _will_capture_piecewise_cudagraph(vllm_config)
+    return contract_policy.should_route_quantized_piecewise_ops_native(vllm_config)
 
 
 def _configure_fused_add_rmsnorm_compile_range(
@@ -448,10 +406,9 @@ class MUSAPlatformBase(Platform):
         if all(s not in compilation_config.custom_ops for s in ("all", "none")):
             compilation_config.custom_ops.append("all")
 
-        # torch 2.11's Inductor tiling heuristic turns Qwen3-VL's decode-time
-        # clone/index-select/split kernel into a slower 2D grid on MUSA. The
-        # torch 2.9 1D grid is restored by limiting this model's pointwise
-        # kernels to one tile dimension. Preserve an explicit user override.
+        # Inductor's tiling heuristic turns Qwen3-VL's decode-time
+        # clone/index-select/split kernel into a slower 2D grid on MUSA. Limit
+        # this model's pointwise kernels to one tile dimension unless overridden.
         architectures = set(
             getattr(
                 getattr(vllm_config.model_config, "hf_config", None),
@@ -462,13 +419,12 @@ class MUSAPlatformBase(Platform):
         )
         inductor_config = compilation_config.inductor_compile_config
         if (
-            _is_torch_211_or_newer()
-            and architectures & _QWEN3_VL_ARCHITECTURES
+            architectures & _QWEN3_VL_ARCHITECTURES
             and "triton.max_tiles" not in inductor_config
         ):
             inductor_config["triton.max_tiles"] = 1
             logger.info(
-                "Using triton.max_tiles=1 for Qwen3-VL on torch >= 2.11 "
+                "Using triton.max_tiles=1 for Qwen3-VL "
                 "to preserve the MUSA decode pointwise layout"
             )
 
@@ -577,17 +533,18 @@ class MUSAPlatformBase(Platform):
         logger.debug(
             "MUSA custom-op native-routing: quantized_piecewise=%s", route_native
         )
-        # Set the flag process-wide (not on the config): the op forward_oot paths read
-        # this env live and spawn workers inherit os.environ. First-writer-wins (the
-        # is_set() guard) is safe -- the native path is correct in every cudagraph mode,
-        # so an inherited value can never yield wrong output, only the native path.
+        # Keep the FP8 piecewise safety route scoped to vllm_config (bound onto
+        # RMSNorm / SiluAndMul / QuantFP8 / RotaryEmbedding layers at
+        # construction) instead of mutating VLLM_MUSA_CUSTOM_OP_USE_NATIVE in
+        # os.environ, which would leak across subsequent BF16 engines in the
+        # same process while keeping q_norm + k_norm + RoPE Inductor-fused on
+        # FP8 piecewise models.
         if route_native and not musa_envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.is_set():
-            musa_envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.set(True)
-            logger.info(
-                "Routing MUSA RMSNorm/SiluAndMul/QuantFP8 to the native "
-                "(Inductor-fused) path: the custom-op kernels corrupt FP8 output "
-                "under piecewise CUDAGraph capture. Set "
-                "VLLM_MUSA_CUSTOM_OP_USE_NATIVE=0 to force the kernels."
+            logger.info_once(
+                "Routing MUSA RMSNorm/SiluAndMul/QuantFP8/RotaryEmbedding to "
+                "the native (Inductor-fused) path for this config: the custom-op "
+                "kernels corrupt FP8 output under piecewise CUDAGraph capture. "
+                "Set VLLM_MUSA_CUSTOM_OP_USE_NATIVE=0 to force the kernels."
             )
 
         parallel_config = vllm_config.parallel_config
@@ -599,9 +556,14 @@ class MUSAPlatformBase(Platform):
         # below that threshold rather than freezing a decision from a symbolic
         # example-value hint. This is shape/dtype based and applies to any model
         # exposing the IR op.
+        native_custom_ops = (
+            musa_envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.get()
+            if musa_envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.is_set()
+            else route_native
+        )
         if _configure_fused_add_rmsnorm_compile_range(
             vllm_config,
-            native_custom_ops=musa_envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.get(),
+            native_custom_ops=native_custom_ops,
         ):
             logger.info(
                 "Splitting MUSA fused-add RMSNorm compile ranges at %d rows",
@@ -837,8 +799,8 @@ class MUSAPlatformBase(Platform):
     def get_supported_vit_attn_backends(cls) -> list["AttentionBackendEnum"]:
         return [
             AttentionBackendEnum.FLASH_ATTN,
-            AttentionBackendEnum.TRITON_ATTN,
             AttentionBackendEnum.TORCH_SDPA,
+            AttentionBackendEnum.TRITON_ATTN,
         ]
 
     @classmethod
@@ -860,7 +822,8 @@ class MUSAPlatformBase(Platform):
         cc = cls.get_device_capability()
         for vit_attn_backend in cls.get_supported_vit_attn_backends():
             if vit_attn_backend == AttentionBackendEnum.TORCH_SDPA:
-                continue
+                logger.info_once(f"Using backend {vit_attn_backend} for vit attention")
+                return vit_attn_backend
             try:
                 backend_class = vit_attn_backend.get_class()
                 is_backend_supported = backend_class.supports_head_size(

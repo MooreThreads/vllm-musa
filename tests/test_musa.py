@@ -213,6 +213,12 @@ class TestMUSAPlatformBase:
         assert not _should_route_quantized_piecewise_ops_native(config)
         config.quant_config = object()
         assert _should_route_quantized_piecewise_ops_native(config)
+        for non_fp8 in ("awq", "awq_marlin", "gptq", "gptq_marlin", "w8a8_int8"):
+            config.quant_config = SimpleNamespace(get_name=lambda n=non_fp8: n)
+            assert not _should_route_quantized_piecewise_ops_native(config)
+        for fp8_like in ("fp8", "compressed-tensors", "modelopt", "quark"):
+            config.quant_config = SimpleNamespace(get_name=lambda n=fp8_like: n)
+            assert _should_route_quantized_piecewise_ops_native(config)
         config.compilation_config.cudagraph_mode = CUDAGraphMode.FULL
         assert not _should_route_quantized_piecewise_ops_native(config)
 
@@ -563,28 +569,6 @@ class TestMUSAPlatformBase:
         incomplete_scheduler_config = make_config("qwen3", "Qwen3ForCausalLM")
         del incomplete_scheduler_config.scheduler_config.max_num_seqs
         assert not _is_qwen_family_scheduler_lookup_config(incomplete_scheduler_config)
-
-    def test_qwen_fa3_scheduler_lookup_layout_version_gate(self, monkeypatch):
-        from importlib.metadata import PackageNotFoundError
-
-        from vllm_musa.v1.attention.backends import flash_attn
-
-        versions = {"mate": "0.2.4", "flash_attn_3": "0.2.4+musa"}
-        monkeypatch.setattr(flash_attn, "version", versions.__getitem__)
-        assert flash_attn._has_supported_fa3_scheduler_layout()
-
-        versions["mate"] = "0.2.5"
-        assert not flash_attn._has_supported_fa3_scheduler_layout()
-
-        versions["mate"] = "0.2.4"
-        versions["flash_attn_3"] = "0.2.4+custom"
-        assert not flash_attn._has_supported_fa3_scheduler_layout()
-
-        def missing_package(_package):
-            raise PackageNotFoundError
-
-        monkeypatch.setattr(flash_attn, "version", missing_package)
-        assert not flash_attn._has_supported_fa3_scheduler_layout()
 
     def test_supports_fp8_for_musa_3_1(self):
         """Test that FP8 is supported on MUSA capability 3.1."""

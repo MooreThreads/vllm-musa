@@ -4,8 +4,7 @@
 """Attention layer with FlashAttention."""
 
 import copy
-from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 import numpy as np
@@ -18,10 +17,7 @@ from vllm.config import (
     get_layers_from_vllm_config,
 )
 from vllm.config.cache import CacheDType
-from vllm.distributed.parallel_state import (
-    get_dcp_group,
-    get_dcp_world_size_and_rank,
-)
+from vllm.distributed.parallel_state import get_dcp_group, get_dcp_world_size_and_rank
 from vllm.logger import init_logger
 from vllm.model_executor.layers.attention import Attention
 from vllm.platforms import current_platform
@@ -48,6 +44,9 @@ from vllm.v1.attention.ops.dcp_alltoall import dcp_a2a_lse_reduce
 from vllm.v1.attention.ops.merge_attn_states import merge_attn_states
 from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheSpec
 
+from vllm_musa.jit_kernel.fa3_metadata import (
+    SUPPORTED_S5000_SM_COUNTS as _SUPPORTED_S5000_FA3_SM_COUNTS,
+)
 from vllm_musa.optimization_contract import (
     OptimizationFeature,
     resolve_optimization_contract,
@@ -161,19 +160,6 @@ def _is_qwen_family_scheduler_lookup_base_config(
 def _is_qwen_family_scheduler_lookup_config(vllm_config: VllmConfig) -> bool:
     """Gate the direct FA3 scheduler path before runtime shape checks."""
     return _is_qwen_family_scheduler_lookup_base_config(vllm_config)
-
-
-def _has_supported_fa3_scheduler_layout() -> bool:
-    """The direct builder mirrors the pinned MATE 0.2.4 metadata layout."""
-    try:
-        mate_version = version("mate")
-        flash_attn_version = version("flash_attn_3")
-    except PackageNotFoundError:
-        return False
-    return mate_version == "0.2.4" and flash_attn_version in {
-        "0.2.4",
-        "0.2.4+musa",
-    }
 
 
 def _torch_reduce_scatter_dim(
@@ -558,7 +544,6 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         self._cu_seqlens_k_buffer: torch.Tensor | None = None
         self._use_qwen_single_request_scheduler_lookup = (
             _is_qwen_family_scheduler_lookup_config(vllm_config)
-            and _has_supported_fa3_scheduler_layout()
         )
         # ========================== END ==========================
 
@@ -694,14 +679,26 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         causal = common_attn_metadata.causal
 
         # ==================== MUSA ADAPTATION ====================
+        split_attn_metadata = common_attn_metadata
+        is_prefilling = common_attn_metadata.is_prefilling
+        if is_prefilling is not None and is_prefilling.shape[0] < num_reqs:
+            padded_is_prefilling = torch.zeros(
+                num_reqs,
+                dtype=is_prefilling.dtype,
+                device=is_prefilling.device,
+            )
+            padded_is_prefilling[: is_prefilling.shape[0]] = is_prefilling
+            split_attn_metadata = replace(
+                common_attn_metadata, is_prefilling=padded_is_prefilling
+            )
         num_decodes, num_prefills, num_decode_tokens, num_prefill_tokens = (
             split_decodes_and_prefills(
-                common_attn_metadata,
+                split_attn_metadata,
                 decode_threshold=self.decode_threshold,
                 require_uniform=False,
                 treat_short_extends_as_decodes=(
                     self.num_speculative_tokens == 0
-                    or common_attn_metadata.is_prefilling is None
+                    or split_attn_metadata.is_prefilling is None
                 ),
             )
         )
@@ -917,8 +914,8 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                 and causal
                 and self.aot_sliding_window == (-1, -1)
                 and self._sm_count_query_succeeded
-                and self._sm_count == 60
-                and 1 <= max_num_splits <= 60
+                and self._sm_count in _SUPPORTED_S5000_FA3_SM_COUNTS
+                and 1 <= max_num_splits <= self._sm_count
                 and 1 <= self.num_heads_kv <= 32
                 and self.num_heads_q % self.num_heads_kv == 0
                 and 1 <= self.num_heads_q // self.num_heads_kv <= 32
@@ -941,6 +938,7 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                     self.num_heads_kv,
                     self.headdim,
                     max_num_splits,
+                    sm_count=self._sm_count,
                 )
                 if direct_metadata_built:
                     cu_seqlens_k = buf[:2]
@@ -1788,9 +1786,7 @@ class FlashAttentionImpl(AttentionImpl):
         gemma: bool = False,
     ) -> None:
         """Run the exact Qwen3 provider, falling back before cache fusion."""
-        from vllm_musa.jit_kernel.csrc.norm import (
-            fused_qk_rmsnorm_mrope_cache_out,
-        )
+        from vllm_musa.jit_kernel.csrc.norm import fused_qk_rmsnorm_mrope_cache_out
 
         positions_3d = (
             positions if positions.dim() == 2 else positions.unsqueeze(0).expand(3, -1)

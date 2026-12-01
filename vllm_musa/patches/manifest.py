@@ -491,12 +491,6 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
-        "vllm_musa/v1/attention/backends/tree_attn.py",
-        None,
-        "new MUSA module (upstream deleted TREE_ATTN at v0.22)",
-    ),
-    (
-        "5",
         "vllm_musa/v1/attention/backends/turboquant.py",
         None,
         "new MUSA module (no upstream)",

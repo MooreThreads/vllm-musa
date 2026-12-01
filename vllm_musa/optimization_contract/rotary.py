@@ -10,8 +10,11 @@ from vllm.logger import init_logger
 from vllm.model_executor.layers.rotary_embedding.common import ApplyRotaryEmb
 
 from vllm_musa.jit_kernel import rotary_embedding
-from vllm_musa.utils.environ import envs
 
+from .policy import (
+    bind_quantized_piecewise_native_route,
+    should_use_native_quantized_piecewise_op,
+)
 from .types import ModelFamily, ModelRole, MusaOptimizationContract, OptimizationFeature
 
 logger = init_logger(__name__)
@@ -74,11 +77,12 @@ class MusaVisionApplyRotaryEmb(ApplyRotaryEmb):
         self.flatten = flatten
         self.positions_cache = positions_cache
         self.required_bf16_neox_shape = required_bf16_neox_shape
+        bind_quantized_piecewise_native_route(self)
 
     def forward_oot(
         self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
     ) -> torch.Tensor:
-        if x.device.type != "musa" or envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.get():
+        if x.device.type != "musa" or should_use_native_quantized_piecewise_op(self):
             return self.forward_native(x, cos, sin)
         if self.required_bf16_neox_shape is not None:
             head_size, cos_width = self.required_bf16_neox_shape
@@ -124,6 +128,7 @@ class MusaMRotaryEmbedding(nn.Module):
         super().__init__()
         self.inner = inner
         self.qk_hidden_sizes = qk_hidden_sizes
+        bind_quantized_piecewise_native_route(self)
 
     def __getattr__(self, name: str) -> Any:
         try:
@@ -143,7 +148,7 @@ class MusaMRotaryEmbedding(nn.Module):
             if offsets is None
             else (positions, query, key, offsets)
         )
-        if envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.get():
+        if should_use_native_quantized_piecewise_op(self):
             return self.inner.forward_native(*args)
         if (
             query.device.type == "musa"
