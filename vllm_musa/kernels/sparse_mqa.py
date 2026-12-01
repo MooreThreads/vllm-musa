@@ -4,6 +4,12 @@ import torch
 from vllm.triton_utils import tl, triton
 
 from vllm_musa import _custom_ops as musa_ops
+from vllm_musa.kernels.sparse_mqa_dispatch import use_deep_select
+
+# Logits are BF16, which halves the memory traffic of scoring and selection.
+_LOGITS_BYTES = 2
+# DeepSelect needs consecutive logits rows 32 bytes apart.
+_LOGITS_ROW_ALIGNMENT = 32 // _LOGITS_BYTES
 
 
 @triton.jit
@@ -47,15 +53,25 @@ def _candidate_block_scores_kernel(
         & (cols >= 0)
         & (cols < end),
         other=-float("inf"),
-    )
+    ).to(tl.float32)
     reduced = tl.reduce(values, 1, _max_with_nan)
     reduced = tl.where(blocks == count - 1, float("inf"), reduced)
     tl.store(scores + row * stride_score + blocks, reduced, blocks < count)
 
 
 def _topk(
-    logits: torch.Tensor, ends: torch.Tensor, output: torch.Tensor, topk: int
+    logits: torch.Tensor,
+    ends: torch.Tensor,
+    output: torch.Tensor,
+    topk: int,
+    topk_backend: str = "auto",
 ) -> None:
+    if use_deep_select(topk_backend, logits.shape[1], output.dtype == torch.int32):
+        from vllm.model_executor.layers.indexer_topk import get_indexer_topk
+
+        # One int32 length per logits row is the dispatcher's ragged form.
+        get_indexer_topk(topk_backend)(logits, ends, 1, output, topk, logits.shape[1])
+        return
     musa_ops.deepseek_v4_sparse_indexer_topk_decode(logits, ends, output, topk)
 
 
@@ -198,6 +214,7 @@ def _paged_candidate_mqa_kernel(
     stride_table,
     stride_length,
     stride_end,
+    stride_logits,
     request_row_offset,
     REQUEST_REPEAT: tl.constexpr,
     HAS_REQUESTS: tl.constexpr,
@@ -286,7 +303,7 @@ def _paged_candidate_mqa_kernel(
         weight = tl.load(weights + row * stride_weight + heads * stride_weight_head)
         result = tl.sum(tl.maximum(score, 0.0) * weight[None, :], 1) * scales
         result = tl.where(valid, result, -float("inf"))
-    tl.store(logits + row * WIDTH + cols, result, cols < WIDTH)
+    tl.store(logits + row * stride_logits + cols, result, cols < WIDTH)
 
 
 @triton.jit
@@ -297,6 +314,7 @@ def _remap_candidate_topk_kernel(
     output,
     stride_column,
     stride_output,
+    stride_logits,
     WIDTH: tl.constexpr,
     NUM_CANDIDATES: tl.constexpr,
     CANDIDATE_BLOCK: tl.constexpr,
@@ -319,7 +337,9 @@ def _remap_candidate_topk_kernel(
         )
     else:
         token = column
-    score = tl.load(logits + row * WIDTH + column, valid, other=-float("inf"))
+    score = tl.load(
+        logits + row * stride_logits + column, valid, other=-float("inf")
+    ).to(tl.float32)
     valid = valid & (token >= 0) & (score != -float("inf"))
     count = tl.sum(valid.to(tl.int32), 0)
     if count == TOPK:
@@ -355,6 +375,7 @@ def _score_and_select_rows(
     request_repeat: int = 1,
     request_row_offset: int = 0,
     candidates_identity_when_full: bool = False,
+    topk_backend: str = "auto",
 ) -> None:
     from vllm.model_executor.kernels.attention.dsa.candidate_blocks import (
         apply_candidate_mask,
@@ -396,7 +417,9 @@ def _score_and_select_rows(
                 candidate_block_size,
                 triton.next_power_of_2(candidates.shape[1]),
             )
-    logits = torch.empty((rows, width), device=query.device, dtype=torch.float32)
+    row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
+    logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
+    logits = logits[:, :width]
     _paged_candidate_mqa_kernel[(rows, triton.cdiv(width, 64))](
         query,
         cache,
@@ -414,6 +437,7 @@ def _score_and_select_rows(
         block_table.stride(0),
         lengths.stride(0),
         ends.stride(0),
+        logits.stride(0),
         request_row_offset,
         request_repeat,
         requests is not None,
@@ -433,10 +457,10 @@ def _score_and_select_rows(
     elif not sparse:
         apply_candidate_mask(logits, None, lengths, candidates, candidate_block_size)
     if candidate_write:
-        _topk(logits, lengths, output, output.shape[1])
+        _topk(logits, lengths, output, output.shape[1], topk_backend)
         return
     columns = torch.empty_like(output)
-    _topk(logits, ends, columns, output.shape[1])
+    _topk(logits, ends, columns, output.shape[1], topk_backend)
     _remap_candidate_topk_kernel[(rows,)](
         blocks,
         logits,
@@ -444,6 +468,7 @@ def _score_and_select_rows(
         output,
         columns.stride(0),
         output.stride(0),
+        logits.stride(0),
         width,
         candidates.shape[1],
         candidate_block_size,
@@ -468,10 +493,11 @@ def _score_and_select(
     candidates_sorted_unique: bool = False,
     request_repeat: int = 1,
     candidates_identity_when_full: bool = False,
+    topk_backend: str = "auto",
 ) -> None:
     sparse_width = _sparse_width(candidates.shape[1], candidate_block_size, dense_width)
     width = sparse_width if not candidate_write and sparse_width > 0 else dense_width
-    tile_rows = max(1, (256 << 20) // max(width * 4, 1))
+    tile_rows = max(1, (256 << 20) // max(width * _LOGITS_BYTES, 1))
     for start in range(0, query.shape[0], tile_rows):
         stop = min(start + tile_rows, query.shape[0])
         _score_and_select_rows(
@@ -490,6 +516,7 @@ def _score_and_select(
             request_repeat,
             start,
             candidates_identity_when_full,
+            topk_backend,
         )
 
 
@@ -504,6 +531,7 @@ def try_candidate_indexer(
     max_model_len: int,
     use_fp4_cache: bool,
     candidate_write: bool,
+    topk_backend: str = "auto",
 ) -> bool:
     """Run the FP8 two-level indexer without gathering the full paged K cache."""
     if (
@@ -565,6 +593,7 @@ def try_candidate_indexer(
                 ),
                 candidate_write,
                 candidates_sorted_unique=True,
+                topk_backend=topk_backend,
             )
     if metadata.num_decodes > 0 and metadata.decode is not None:
         rows = metadata.num_decode_tokens
@@ -585,5 +614,6 @@ def try_candidate_indexer(
             candidates_sorted_unique=True,
             request_repeat=repeat,
             candidates_identity_when_full=True,
+            topk_backend=topk_backend,
         )
     return True

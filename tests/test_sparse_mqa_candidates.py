@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import os
 import sys
 from bisect import bisect_left, bisect_right
@@ -62,7 +63,22 @@ class _FakeTensor:
             expected *= max(dimension, 1)
         return True
 
-    def __getitem__(self, index: slice) -> _FakeTensor:
+    def __getitem__(self, index: slice | tuple[slice, slice]) -> _FakeTensor:
+        if isinstance(index, tuple):
+            # A leading-columns view keeps the row stride of its base.
+            rows, columns = index
+            assert rows == slice(None) and self.ndim == 2 and self._values is None
+            start, stop, step = columns.indices(self.shape[1])
+            assert (start, step) == (0, 1)
+            view = _FakeTensor(
+                (self.shape[0], stop),
+                self.dtype,
+                strides=self._strides,
+                device=self.device,
+            )
+            view.base = self.base
+            view._offset = self._offset
+            return view
         if not isinstance(index, slice):
             raise TypeError("host tensor fixture supports leading-axis slices only")
         start, stop, step = index.indices(self.shape[0])
@@ -169,7 +185,8 @@ def _host_functions() -> dict:
     nodes = [
         node
         for node in ast.parse(MODULE.read_text()).body
-        if isinstance(node, ast.FunctionDef) and node.name in names
+        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (isinstance(node, ast.Assign) and node.targets[0].id.startswith("_LOGITS_"))
     ]
     namespace = {
         "os": os,
@@ -177,6 +194,7 @@ def _host_functions() -> dict:
             float8_e4m3fn="fp8",
             uint8="uint8",
             float32="fp32",
+            bfloat16="bf16",
             int32="int32",
             int64="int64",
             arange=_arange,
@@ -282,6 +300,96 @@ def test_candidate_source_keeps_direct_topk_fastpath(scoring_calls):
         is scoring_calls.inputs["output"]
     )
     scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("dense_width", [64, 104, 250, 256])
+def test_logits_are_bf16_rows_on_the_deep_select_alignment(scoring_calls, dense_width):
+    scoring_calls.inputs["dense_width"] = dense_width
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    logits = scoring_calls.namespace["_topk"].call_args.args[0]
+    width = 104 if dense_width > 104 else dense_width
+    assert logits.dtype == "bf16" and logits.shape == (2, width)
+    # 16 BF16 logits span the 32 bytes DeepSelect needs between rows.
+    assert logits.stride(0) == -(-width // 16) * 16 and logits.storage_offset() == 0
+    score = scoring_calls.kernels["_paged_candidate_mqa_kernel"].call_args.args
+    assert score[8] is logits and score[17] == logits.stride(0)
+    remap = scoring_calls.kernels["_remap_candidate_topk_kernel"].call_args.args
+    assert remap[1] is logits and remap[6] == logits.stride(0)
+
+
+@pytest.mark.parametrize("candidate_write", [False, True])
+@pytest.mark.parametrize("topk_backend", ["auto", "deep_select"])
+def test_logits_topk_uses_the_configured_backend(
+    scoring_calls, candidate_write, topk_backend
+):
+    scoring_calls.inputs["candidate_write"] = candidate_write
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs, topk_backend=topk_backend
+    )
+    calls = scoring_calls.namespace["_topk"].call_args_list
+    assert calls[-1].args[-1] == topk_backend
+    if candidate_write:
+        # Candidate blocks are ranked on FP32 block scores by the native selector.
+        assert len(calls) == 2 and len(calls[0].args) == 4
+
+
+def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatch):
+    node = next(
+        node
+        for node in ast.parse(MODULE.read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_topk"
+    )
+    tree = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__", names=[ast.alias(name="annotations")], level=0
+            ),
+            node,
+        ],
+        type_ignores=[],
+    )
+    native, selector = Mock(), Mock()
+    get_indexer_topk = Mock(return_value=selector)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.model_executor.layers.indexer_topk",
+        SimpleNamespace(get_indexer_topk=get_indexer_topk),
+    )
+    spec = importlib.util.spec_from_file_location(
+        "sparse_mqa_dispatch", MODULE.with_name("sparse_mqa_dispatch.py")
+    )
+    dispatch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dispatch)
+    namespace = {
+        "torch": SimpleNamespace(int32="int32"),
+        "musa_ops": SimpleNamespace(deepseek_v4_sparse_indexer_topk_decode=native),
+        "use_deep_select": dispatch.use_deep_select,
+    }
+    exec(compile(ast.fix_missing_locations(tree), str(MODULE), "exec"), namespace)
+    logits = _tensor((3, 48), "bf16")
+    ends, output = _tensor((3,), "int32"), _tensor((3, 16), "int32")
+
+    namespace["_topk"](logits, ends, output, 16)
+    native.assert_called_once_with(logits, ends, output, 16)
+    get_indexer_topk.assert_not_called()
+
+    namespace["_topk"](logits, ends, output, 16, "deep_select")
+    get_indexer_topk.assert_called_once_with("deep_select")
+    # One length per row with next_n=1 is the dispatcher's ragged form.
+    selector.assert_called_once_with(logits, ends, 1, output, 16, 48)
+    native.assert_called_once()
+
+    # Rows at DeepSelect's width limit keep the MUSA selector.
+    wide = _tensor((3, dispatch.DEEP_SELECT_WIDTH_LIMIT), "bf16")
+    namespace["_topk"](wide, ends, output, 16, "deep_select")
+    native.assert_called_with(wide, ends, output, 16)
+    selector.assert_called_once()
+
+    # So does an int64 index buffer, which the dispatcher does not accept.
+    wide_dtype = _tensor((3, 16), "int64")
+    namespace["_topk"](logits, ends, wide_dtype, 16, "deep_select")
+    native.assert_called_with(logits, ends, wide_dtype, 16)
+    selector.assert_called_once()
 
 
 @pytest.mark.parametrize("topk", [1, 13, 512, 2048])
@@ -393,6 +501,7 @@ def _assert_score_call(
     arguments.update(call.kwargs)
     request_repeat = arguments.pop("request_repeat", 1)
     identity_when_full = arguments.pop("candidates_identity_when_full", False)
+    assert arguments.pop("topk_backend") == inputs.get("topk_backend", "auto")
     assert set(arguments) == set(names)
     scored = SimpleNamespace(**arguments)
     for name in ("query", "weights", "candidates", "output"):
@@ -445,7 +554,7 @@ def test_scoring_tiles_preserve_decode_request_row_offset(
     namespace["_score_and_select_rows"] = launch
     dense_width = 262144
     width = dense_width if candidate_write else 2048 * 8
-    tile_rows = (256 << 20) // (width * 4)
+    tile_rows = (256 << 20) // (width * 2)
     rows = tile_rows + 3
     requests = None if implicit_requests else _tensor((rows,), "int32")
     namespace["_score_and_select"](
@@ -466,7 +575,7 @@ def test_scoring_tiles_preserve_decode_request_row_offset(
     )
     assert launch.call_count == 2
     for call, start in zip(launch.call_args_list, (0, tile_rows)):
-        assert call.args[-3:] == (2, start, identity_when_full)
+        assert call.args[-4:] == (2, start, identity_when_full, "auto")
         if implicit_requests:
             assert call.args[4] is None
         else:
@@ -721,6 +830,12 @@ def test_prefill_request_mapping_uses_local_cumulative_bounds(
     )
 
 
+def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
+    candidate_call.inputs["topk_backend"] = "deep_select"
+    assert candidate_call.run(**candidate_call.inputs) is True
+    assert candidate_call.score.call_args.kwargs["topk_backend"] == "deep_select"
+
+
 @pytest.fixture
 def musa():
     pytest.importorskip("torchada")
@@ -764,7 +879,7 @@ def _pad_candidates_to_dense_window(torch, candidates, block_size, width):
 @pytest.mark.parametrize("cache_block", [64, 128])
 @pytest.mark.parametrize("candidate_block", [8, 16])
 @pytest.mark.parametrize("candidates_sorted_unique", [False, True])
-def test_sparse_mqa_matches_fp32_scores_and_dense_mask(
+def test_sparse_mqa_matches_reference_scores_and_dense_mask(
     musa, cache_block, candidate_block, candidates_sorted_unique
 ):
     torch, module = musa
@@ -838,11 +953,15 @@ def test_sparse_mqa_matches_fp32_scores_and_dense_mask(
         cached *= scales[table_cpu[request].long()].reshape(-1, 1)
         scores = (query_cpu[row].float() @ cached[tokens].T).clamp_min(0)
         scores = (scores * weights_cpu[row, :, None]).sum(0)
-        order = torch.argsort(scores, descending=True, stable=True)[:16].tolist()
-        expected = {tokens[column] for column in order}
         selected = [token for token in actual[row] if token >= 0]
-        assert len(selected) == len(set(selected))
-        assert set(selected) == expected
+        assert len(selected) == len(set(selected)) == min(16, len(tokens))
+        assert set(selected) <= set(tokens)
+        # The logits are BF16: scores that round together may swap at the cut.
+        chosen = [column for column, token in enumerate(tokens) if token in selected]
+        dropped = [column for column in range(len(tokens)) if column not in chosen]
+        if dropped:
+            weakest, strongest = scores[chosen].min(), scores[dropped].max()
+            assert weakest >= strongest - 2**-7 * strongest.abs()
         assert set(actual[row]) == set(dense_rows[row])
         assert actual[row][len(selected) :] == [-1] * (16 - len(selected))
 
@@ -1050,6 +1169,7 @@ def test_remap_full_and_partial_rows_keep_prefix_and_padding(musa, dtype_name):
         output,
         device_columns.stride(0),
         output.stride(0),
+        device_logits.stride(0),
         topk,
         num_candidates,
         block_size,
@@ -1412,3 +1532,91 @@ def test_producer_canonical_order_preserves_tied_consumer_topk(
         source[:, low_block * block_size : (low_block + 1) * block_size] = 1.0
         graph.replay()
         check(low_block)
+
+
+@pytest.mark.parametrize("candidate_write", [False, True])
+@pytest.mark.parametrize("index_dtype", ["int32", "int64"])
+def test_deep_select_backend_selects_the_same_candidate_set(
+    musa, candidate_write, index_dtype
+):
+    """The DSV4.1 candidate path selects the same index set on either backend."""
+    torch, module = musa
+    from vllm.model_executor.layers import indexer_topk
+
+    if not indexer_topk._HAS_DEEP_SELECT_C:
+        pytest.fail("vllm._deepselect_C is not importable")
+    _, _, query, weights, table, cache = _paged_inputs(torch, 64)
+    query, weights, table = query.to("musa"), weights.to("musa"), table.to("musa")
+    requests = torch.tensor([0, 0, 1, 1], dtype=torch.int32, device="musa")
+    # Short, partial and full rows, all past the 16-key alignment.
+    lengths = torch.tensor([0, 17, 129, 250], dtype=torch.int32, device="musa")
+    candidates = torch.tensor([[0, 1, 2, 3, -1]] * 4, dtype=torch.int32, device="musa")
+    dtype = getattr(torch, index_dtype)
+    native = torch.full((4, 16), -99, dtype=dtype, device="musa")
+    selected = torch.empty_like(native)
+    for output, backend in ((native, "auto"), (selected, "deep_select")):
+        module._score_and_select(
+            query,
+            cache,
+            weights,
+            table,
+            requests,
+            lengths,
+            candidates,
+            8,
+            output,
+            256,
+            candidate_write,
+            candidates_sorted_unique=True,
+            topk_backend=backend,
+        )
+    for reference, actual in zip(native.cpu().tolist(), selected.cpu().tolist()):
+        assert set(reference) == set(actual)
+        count = sum(index >= 0 for index in actual)
+        assert all(index >= 0 for index in actual[:count])
+        assert actual[count:] == [-1] * (len(actual) - count)
+
+
+def test_deep_select_backend_replays_the_candidate_path_in_a_graph(musa):
+    torch, module = musa
+    from vllm.model_executor.layers import indexer_topk
+
+    if not indexer_topk._HAS_DEEP_SELECT_C:
+        pytest.fail("vllm._deepselect_C is not importable")
+    _, _, query, weights, table, cache = _paged_inputs(torch, 64)
+    query, weights, table = query.to("musa"), weights.to("musa"), table.to("musa")
+    lengths = torch.tensor([65, 67, 79, 129], dtype=torch.int32, device="musa")
+    candidates = torch.tensor(
+        [[0, 3, 7, 100, -1]] * 4, dtype=torch.int32, device="musa"
+    )
+    output = torch.empty((4, 16), dtype=torch.int32, device="musa")
+    args = (
+        query,
+        cache,
+        weights,
+        table,
+        None,
+        lengths,
+        candidates,
+        8,
+        output,
+        256,
+        False,
+    )
+    kwargs = dict(
+        candidates_sorted_unique=True, request_repeat=2, topk_backend="deep_select"
+    )
+    module._score_and_select(*args, **kwargs)
+    torch.musa.synchronize()
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        module._score_and_select(*args, **kwargs)
+    for updated in ([129, 79, 0, 65], [0, 1, 31, 39]):
+        lengths.copy_(torch.tensor(updated, dtype=torch.int32))
+        graph.replay()
+        captured = output.cpu()
+        module._score_and_select(*args, **kwargs)
+        assert torch.equal(captured, output.cpu())
+        for length, selected in zip(updated, captured.tolist()):
+            if length == 0:
+                assert selected == [-1] * 16

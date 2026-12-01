@@ -37,6 +37,19 @@ automatically. Set
 `VLLM_USE_V2_MODEL_RUNNER=0` to force V1 or `1` to force V2 when diagnosing a
 model-specific issue.
 
+## Sparse indexer top-k
+
+The DeepSeek-V4 family and GLM-5.x indexers score keys into BF16 logits and
+select each row's top-k with the MUSA radix kernels
+(`--sparse-indexer-topk-backend auto`, the default).
+
+`--sparse-indexer-topk-backend deep_select` selects with
+[DeepSelect](https://github.com/MooreThreads/DeepSelect) on S5000 instead. It is
+built into `vllm._deepselect_C` and dispatched by vLLM's `SparseIndexerTopk`.
+The backend covers decode and the DeepSeek-V4.1 candidate indexer for logits
+rows of fewer than 65536 keys; wider rows and windowed prefill selection keep
+the MUSA kernels.
+
 ## Native builds and ccache
 
 The following variables are available for native extension builds:

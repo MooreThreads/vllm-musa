@@ -216,6 +216,7 @@ def test_musa_native_inserts_cache_before_exact_shortcut(
         k_cache=SimpleNamespace(prefix="encoded", kv_cache=cache),
         topk_indices_buffer=buffer,
         topk_tokens=2048,
+        topk_backend="auto",
         head_dim=128,
         max_model_len=8192,
         use_musa_materialized_prefill=False,

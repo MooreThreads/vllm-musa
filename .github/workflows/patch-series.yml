@@ -126,6 +126,7 @@ jobs:
       - name: Check applied-tree source and sparse-indexer contracts
         run: |
           python -m pytest -q tests/test_*source.py \
-            tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py
+            tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
+            tests/test_deep_select_musa.py
       - name: Check shared-expert overlap policies
         run: python -m pytest -q tests/test_musa_shared_experts_overlap.py

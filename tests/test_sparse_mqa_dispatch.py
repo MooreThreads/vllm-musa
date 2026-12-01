@@ -25,6 +25,22 @@ dispatch = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dispatch)
 
 
+@pytest.mark.parametrize(
+    ("backend", "width", "int32_indices", "expected"),
+    [
+        ("deep_select", 16384, True, True),
+        ("deep_select", dispatch.DEEP_SELECT_WIDTH_LIMIT - 16, True, True),
+        ("deep_select", dispatch.DEEP_SELECT_WIDTH_LIMIT, True, False),
+        ("deep_select", 16384, False, False),
+        ("auto", 16384, True, False),
+    ],
+)
+def test_deep_select_applies_below_its_width_limit(
+    backend, width, int32_indices, expected
+):
+    assert dispatch.use_deep_select(backend, width, int32_indices) is expected
+
+
 def _load_contract_threshold():
     path = ROOT / "vllm_musa/optimization_contract/policy.py"
     function = next(
@@ -241,8 +257,9 @@ def test_threshold_does_not_specialize_other_execution_paths(unsupported):
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("candidate_write", [False, True])
+@pytest.mark.parametrize("topk_backend", ["auto", "deep_select"])
 def test_short_context_uses_original_indexer_without_candidate_work(
-    monkeypatch, enabled, candidate_write
+    monkeypatch, enabled, candidate_write, topk_backend
 ):
     monkeypatch.setitem(
         sys.modules,
@@ -294,6 +311,7 @@ def test_short_context_uses_original_indexer_without_candidate_work(
         skip_k_cache_insert=True,
         k_cache=SimpleNamespace(prefix="layer", kv_cache=object()),
         topk_tokens=512,
+        topk_backend=topk_backend,
         head_dim=128,
         max_model_len=262144,
         topk_indices_buffer=object(),
@@ -304,6 +322,9 @@ def test_short_context_uses_original_indexer_without_candidate_work(
     assert result == ("candidate" if enabled else "original")
     assert original.call_count == int(not enabled)
     assert indexer.forward_cuda.call_count == int(enabled)
+    if not enabled:
+        # The full-window path selects with the configured backend.
+        assert original.call_args.args[-1] == topk_backend
 
 
 @pytest.mark.parametrize("mode", [_GraphMode.FULL_DECODE_ONLY, _GraphMode.PIECEWISE])
