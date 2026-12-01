@@ -678,11 +678,9 @@ def _s5000_fallback_mp_bins(multiprocessor_count: int) -> tuple[int, ...]:
     )
 
 
-@lru_cache(maxsize=512)
 def _fallback_thresholds_for_shape(
-    table_id: int, shape: MusaFusedMoeShape
+    shape: MusaFusedMoeShape,
 ) -> MusaFusedMoeThresholds:
-    del table_id
     if (
         shape.device_capability == (3, 1)
         and shape.multiprocessor_count in _S5000_FULL_CARD_MP_BINS
@@ -707,14 +705,12 @@ def thresholds_for_shape(shape: MusaFusedMoeShape) -> MusaFusedMoeThresholds:
     exact = _CALIBRATED_THRESHOLDS.get(shape)
     if exact is not None:
         return exact
-    return _fallback_thresholds_for_shape(id(_CALIBRATED_THRESHOLDS), shape)
+    return _fallback_thresholds_for_shape(shape)
 
 
-@lru_cache(maxsize=512)
 def _fallback_triton_table_for_shape(
-    table_id: int, shape: MusaFusedMoeShape
+    shape: MusaFusedMoeShape,
 ) -> dict[int, dict[str, int]] | None:
-    del table_id
     if (
         shape.device_capability == (3, 1)
         and shape.multiprocessor_count in _S5000_FULL_CARD_MP_BINS
@@ -735,7 +731,7 @@ def triton_config_for_shape(
 
     table = _CALIBRATED_TRITON_CONFIGS.get(shape)
     if table is None:
-        table = _fallback_triton_table_for_shape(id(_CALIBRATED_TRITON_CONFIGS), shape)
+        table = _fallback_triton_table_for_shape(shape)
     if not table or not min(table) <= num_tokens <= max(table):
         return None
     key = min(table, key=lambda tokens: (abs(tokens - num_tokens), tokens))

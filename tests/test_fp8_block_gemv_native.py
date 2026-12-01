@@ -367,7 +367,7 @@ def test_moe_dot_path_reads_each_expert_once_and_bounds_rows() -> None:
     source = MOE_MMA.read_text(encoding="utf-8")
     assert "_moe_route_map_kernel" in source
     supported = _function(MOE_MMA, "fp8_moe_mma_supported")
-    assert "tokens * top_k <= _MAX_ROUTED" in supported
+    assert "0 < rows <= max_routed" in supported
     assert "tokens <= _MAX_TOKENS" in supported
     body = _function(FUSED_MOE, "_musa_fp8_block_moe_gemv")
     assert body.index("_fp8_moe_mma_eligible") < body.index("native.act_quant")

@@ -112,7 +112,7 @@ _CAPTURE_ACT_QUANT_K4096_N_TILES = 24
 
 
 def _can_use_native_act_quant(a: torch.Tensor, n_tiles: int) -> bool:
-    if not _NATIVE_ACT_QUANT:
+    if not _NATIVE_ACT_QUANT or a.device.type != "musa":
         return False
     m, k = a.shape
     if torch.cuda.is_current_stream_capturing():
@@ -136,8 +136,7 @@ def _can_use_native_act_quant(a: torch.Tensor, n_tiles: int) -> bool:
     if not profitable:
         return False
     return (
-        a.device.type == "musa"
-        and a.dtype == torch.bfloat16
+        a.dtype == torch.bfloat16
         and a.stride(-1) == 1
         and k % 32 == 0
         and a.stride(0) % 8 == 0
