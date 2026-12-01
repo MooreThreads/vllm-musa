@@ -1001,6 +1001,24 @@ def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
+@pytest.mark.parametrize(("head_dim", "cache_width"), [(64, 132), (128, 68)])
+def test_grouped_decode_declines_mismatched_cache_width(
+    scoring_calls, head_dim, cache_width
+):
+    logits = scoring_calls.namespace["try_grouped_decode_logits"](
+        _tensor((6, 32, head_dim), "fp8"),
+        _tensor((8, 64, cache_width), "uint8"),
+        _tensor((6, 32), "fp32"),
+        _tensor((3, 4), "int32"),
+        _tensor((6,), "int32"),
+        256,
+        2,
+        None,
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
 @pytest.mark.parametrize("repeat", [1, 2])
 @pytest.mark.parametrize("table_rows", [1, 4, 5, 7])
 def test_grouped_decode_declines_ambiguous_page_tables(

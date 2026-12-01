@@ -591,6 +591,8 @@ def try_grouped_decode_logits(
     total_rows: int | None = None,
 ) -> torch.Tensor | None:
     """Score decode rows sharing a request's KV pages, including partial row tiles."""
+    if query.ndim != 3 or cache.ndim != 3 or cache.shape[2] != query.shape[2] + 4:
+        return None
     rows = query.shape[0]
     total_rows = rows if total_rows is None else total_rows
     if rows <= 0 or total_rows <= 1 or width <= 0:
