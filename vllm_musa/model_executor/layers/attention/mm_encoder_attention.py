@@ -150,9 +150,15 @@ def _musa_torch_sdpa_wrapper(
     enable_gqa: bool = False,
 ) -> torch.Tensor:
     """Mirrors ``vllm.v1.attention.ops.vit_attn_wrappers.torch_sdpa_wrapper``
-    with a zero-length chunk guard for padded encoder CUDAGraph buckets."""
+    using 4D ``scaled_dot_product_attention`` in eager mode."""
     if cu_seqlens is None:
         return _apply_sdpa_4d(q, k, v, scale=scale, enable_gqa=enable_gqa)
+
+    if _is_current_stream_capturing():
+        raise RuntimeError(
+            "TORCH_SDPA varlen attention splits Q/K/V on the host and cannot "
+            "be captured in a CUDA graph; run the encoder in eager mode."
+        )
 
     with gpu_sync_allowed():
         lens = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()

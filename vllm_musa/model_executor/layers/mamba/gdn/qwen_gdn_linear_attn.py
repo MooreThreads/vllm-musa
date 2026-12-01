@@ -159,8 +159,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
 
     def process_weights_after_loading(self, act_dtype: torch.dtype) -> None:
         del act_dtype
-        self._packed_qkvzba_weight = None
+        existing = self._packed_qkvzba_weight
         if os.environ.get("MUSA_GDN_PACKED_PROJ", "1") == "0":
+            self._packed_qkvzba_weight = None
             _log_once(
                 "debug",
                 "GDN packed input projection disabled via MUSA_GDN_PACKED_PROJ=0.",
@@ -172,6 +173,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             or getattr(self, "_lora_enabled", False)
             or envs.VLLM_BATCH_INVARIANT
         ):
+            self._packed_qkvzba_weight = None
             _log_once(
                 "debug",
                 "Skipping GDN packed input projection "
@@ -198,6 +200,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             or getattr(qkvz_proj, "bias", None) is not None
             or getattr(ba_proj, "bias", None) is not None
         ):
+            self._packed_qkvzba_weight = None
             return
 
         qkvz_w = getattr(qkvz_proj, "weight", None)
@@ -217,6 +220,33 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             or ba_w.shape != (expected_ba, self.hidden_size)
             or (expected_ba * ba_w.element_size()) % 16 != 0
         ):
+            self._packed_qkvzba_weight = None
+            return
+
+        packed_shape = (expected_qkvz + expected_ba, self.hidden_size)
+        if (
+            isinstance(existing, torch.Tensor)
+            and existing.shape == packed_shape
+            and existing.dtype == qkvz_w.dtype
+            and existing.device == qkvz_w.device
+            and existing.is_contiguous()
+        ):
+            # MUSA: update existing storage in place so online weight reload
+            # preserves the tensor address bound in captured CUDA graphs.
+            qkvz_slice = existing[:expected_qkvz]
+            ba_slice = existing[expected_qkvz:]
+            if (
+                qkvz_w.data.data_ptr() != qkvz_slice.data_ptr()
+                or qkvz_w.data.stride() != qkvz_slice.stride()
+            ):
+                qkvz_slice.copy_(qkvz_w.data)
+                qkvz_w.data = qkvz_slice
+            if (
+                ba_w.data.data_ptr() != ba_slice.data_ptr()
+                or ba_w.data.stride() != ba_slice.stride()
+            ):
+                ba_slice.copy_(ba_w.data)
+                ba_w.data = ba_slice
             return
 
         packed = torch.cat((qkvz_w.data, ba_w.data), dim=0).contiguous()

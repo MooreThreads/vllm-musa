@@ -353,3 +353,141 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
                 y_i8.float(), y_exact_deq_ref.float(), rtol=1e-3, atol=0.0625
             )
             torch.testing.assert_close(y_i8.float(), y_ref.float(), rtol=0.08, atol=1.2)
+
+    # Verify exact int32 accumulation on K=4096 zero-point and symmetric cancellation
+    # (e.g. 65,528,317 - 65,528,316 == 1, which collapses to 0 or -3996 in raw FP32).
+    k_cancel = 4096
+    for dev in int8_devices:
+        # 1) Dynamic asymmetric: x_q=[127, 126, ...], x_zp=126, w_q=[1, 127, ...]
+        x_q_asym = torch.full((1, k_cancel), 126, dtype=torch.int8, device=dev)
+        x_q_asym[0, 0] = 127
+        x_s_unit = torch.ones((1, 1), dtype=torch.float32, device=dev)
+        x_zp_126 = torch.tensor([[126]], dtype=torch.int32, device=dev)
+        w_q_asym = torch.full((1, k_cancel), 127, dtype=torch.int8, device=dev)
+        w_q_asym[0, 0] = 1
+        w_s_unit = torch.ones((1, 1), dtype=torch.float32, device=dev)
+
+        def _quant_asym(
+            x_in,
+            i_s=None,
+            i_zp=None,
+            symmetric=True,
+            _xq=x_q_asym,
+            _xs=x_s_unit,
+            _xzp=x_zp_126,
+        ):
+            del x_in, i_s, symmetric
+            return _xq, _xs, _xzp if i_zp is None else None
+
+        monkeypatch.setattr(torch_scaled_mm.ops, "scaled_int8_quant", _quant_asym)
+
+        for is_static in (False, True):
+            kern_asym = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
+                Int8ScaledMMLinearLayerConfig(
+                    is_channelwise=True,
+                    is_static_input_scheme=is_static,
+                    input_symmetric=False,
+                ),
+                layer_param_names=[
+                    "weight",
+                    "weight_scale",
+                    "input_scale",
+                    "input_zero_point",
+                    "azp_adj",
+                ],
+            )
+            layer_asym = torch.nn.Module()
+            layer_asym.logical_widths = [1]
+            layer_asym.weight = torch.nn.Parameter(
+                w_q_asym.clone(), requires_grad=False
+            )
+            layer_asym.weight_scale = torch.nn.Parameter(
+                w_s_unit.clone(), requires_grad=False
+            )
+            if is_static:
+                layer_asym.input_scale = torch.nn.Parameter(
+                    torch.ones(1, dtype=torch.float32, device=dev), requires_grad=False
+                )
+                layer_asym.input_zero_point = torch.nn.Parameter(
+                    torch.tensor([126], dtype=torch.int8, device=dev),
+                    requires_grad=False,
+                )
+                # Static process_weights_after_loading reconstructs scale/azp from
+                # range; set exact post-processed parameters directly to test kernel.
+                kern_asym.process_weights_after_loading(layer_asym)
+                layer_asym.input_scale = torch.nn.Parameter(
+                    torch.tensor(1.0, dtype=torch.float32, device=dev),
+                    requires_grad=False,
+                )
+                layer_asym.input_zero_point = torch.nn.Parameter(
+                    torch.tensor(126, dtype=torch.int32, device=dev),
+                    requires_grad=False,
+                )
+                layer_asym.azp_adj = torch.nn.Parameter(
+                    126 * layer_asym.weight.sum(dim=0, keepdim=True, dtype=torch.int32),
+                    requires_grad=False,
+                )
+            else:
+                layer_asym.input_scale = None
+                layer_asym.input_zero_point = None
+                kern_asym.process_weights_after_loading(layer_asym)
+
+            y_asym = kern_asym.apply_weights(
+                layer_asym,
+                torch.zeros((1, k_cancel), dtype=torch.bfloat16, device=dev),
+            )
+            assert y_asym.item() == 1.0, (
+                f"Expected exact 1.0 on {dev}, got {y_asym.item()}"
+            )
+
+        # 2) Symmetric cancellation (+2047*127^2 + 1 - 2047*127^2 == 1)
+        x_q_sym = torch.zeros((1, k_cancel), dtype=torch.int8, device=dev)
+        w_q_sym = torch.zeros((1, k_cancel), dtype=torch.int8, device=dev)
+        half = k_cancel // 2 - 1
+        x_q_sym[0, :half] = 127
+        w_q_sym[0, :half] = 127
+        x_q_sym[0, half] = 1
+        w_q_sym[0, half] = 1
+        x_q_sym[0, half + 1 : 2 * half + 1] = -127
+        w_q_sym[0, half + 1 : 2 * half + 1] = 127
+
+        def _quant_sym(
+            x_in,
+            i_s=None,
+            i_zp=None,
+            symmetric=True,
+            _xq=x_q_sym,
+            _xs=x_s_unit,
+        ):
+            del x_in, i_s, i_zp, symmetric
+            return _xq, _xs, None
+
+        monkeypatch.setattr(torch_scaled_mm.ops, "scaled_int8_quant", _quant_sym)
+        kern_sym = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
+            Int8ScaledMMLinearLayerConfig(
+                is_channelwise=True,
+                is_static_input_scheme=False,
+                input_symmetric=True,
+            ),
+            layer_param_names=[
+                "weight",
+                "weight_scale",
+                "input_scale",
+                "input_zero_point",
+                "azp_adj",
+            ],
+        )
+        layer_sym = torch.nn.Module()
+        layer_sym.logical_widths = [1]
+        layer_sym.weight = torch.nn.Parameter(w_q_sym, requires_grad=False)
+        layer_sym.weight_scale = torch.nn.Parameter(
+            w_s_unit.clone(), requires_grad=False
+        )
+        layer_sym.input_scale = None
+        layer_sym.input_zero_point = None
+        kern_sym.process_weights_after_loading(layer_sym)
+        y_sym = kern_sym.apply_weights(
+            layer_sym,
+            torch.zeros((1, k_cancel), dtype=torch.bfloat16, device=dev),
+        )
+        assert y_sym.item() == 1.0, f"Expected exact 1.0 on {dev}, got {y_sym.item()}"

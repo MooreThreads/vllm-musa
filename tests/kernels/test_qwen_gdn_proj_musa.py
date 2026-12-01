@@ -178,6 +178,115 @@ def test_process_weights_after_loading_packs_and_shares_storage(
 
 
 @pytest.mark.skipif(not _has_musa(), reason="Requires MUSA GPU")
+def test_process_weights_after_loading_preserves_cudagraph_ptr_on_reload(
+    monkeypatch: Any,
+) -> None:
+    import vllm.envs as envs
+    from vllm.model_executor.layers.linear import (
+        MergedColumnParallelLinear,
+        UnquantizedLinearMethod,
+    )
+
+    from vllm_musa.jit_kernel.tilelang.gdn_fused_proj import (
+        fused_zba,
+        fused_zba_packed,
+    )
+    from vllm_musa.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as gdn
+
+    monkeypatch.delenv("MUSA_GDN_PACKED_PROJ", raising=False)
+    monkeypatch.setattr(envs, "VLLM_BATCH_INVARIANT", False)
+
+    qkvz_proj = object.__new__(MergedColumnParallelLinear)
+    torch.nn.Module.__init__(qkvz_proj)
+    qkvz_proj.quant_method = UnquantizedLinearMethod()
+    qkvz_proj.bias = None
+    qkvz_proj.weight = torch.nn.Parameter(
+        torch.randn((2048, 512), device="musa", dtype=torch.bfloat16) * 0.02,
+        requires_grad=False,
+    )
+
+    ba_proj = object.__new__(MergedColumnParallelLinear)
+    torch.nn.Module.__init__(ba_proj)
+    ba_proj.quant_method = UnquantizedLinearMethod()
+    ba_proj.bias = None
+    ba_proj.weight = torch.nn.Parameter(
+        torch.randn((32, 512), device="musa", dtype=torch.bfloat16) * 0.02,
+        requires_grad=False,
+    )
+
+    layer = object.__new__(gdn.MusaQwenGatedDeltaNetAttention)
+    torch.nn.Module.__init__(layer)
+    layer.gqa_interleaved_layout = False
+    layer.disable_tp_for_ba_proj = False
+    layer._lora_enabled = False
+    layer.key_dim = 512
+    layer.value_dim = 512
+    layer.num_v_heads = 16
+    layer.tp_size = 1
+    layer.hidden_size = 512
+    layer.in_proj_qkvz = qkvz_proj
+    layer.in_proj_ba = ba_proj
+    layer._packed_qkvzba_weight = None
+
+    layer.process_weights_after_loading(torch.bfloat16)
+    assert layer._packed_qkvzba_weight is not None
+    packed_ptr = layer._packed_qkvzba_weight.data_ptr()
+
+    x_buf = torch.randn((4, 512), device="musa", dtype=torch.bfloat16)
+    _ = fused_zba_packed(F.linear(x_buf, layer._packed_qkvzba_weight), 4, 16, 128, 32)
+    torch.musa.synchronize()
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        proj_cg = F.linear(x_buf, layer._packed_qkvzba_weight)
+        z_cg, b_cg, a_cg = fused_zba_packed(proj_cg, 4, 16, 128, 32)
+
+    # 1. Layerwise online reload pattern: in-place copy into existing slices + hook
+    new_qkvz_1 = torch.randn((2048, 512), device="musa", dtype=torch.bfloat16) * 0.03
+    new_ba_1 = torch.randn((32, 512), device="musa", dtype=torch.bfloat16) * 0.03
+    qkvz_proj.weight.data.copy_(new_qkvz_1)
+    ba_proj.weight.data.copy_(new_ba_1)
+    layer.process_weights_after_loading(torch.bfloat16)
+    assert layer._packed_qkvzba_weight is not None
+    assert layer._packed_qkvzba_weight.data_ptr() == packed_ptr
+
+    graph.replay()
+    torch.musa.synchronize()
+    z_ref_1, b_ref_1, a_ref_1 = fused_zba(
+        F.linear(x_buf, new_qkvz_1), F.linear(x_buf, new_ba_1), 4, 16, 128, 32
+    )
+    torch.testing.assert_close(z_cg, z_ref_1, rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(b_cg, b_ref_1, rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(a_cg, a_ref_1, rtol=1e-2, atol=1e-2)
+
+    # 2. Direct parameter replacement reload pattern: fresh Parameter tensors + hook
+    new_qkvz_2 = torch.randn((2048, 512), device="musa", dtype=torch.bfloat16) * 0.04
+    new_ba_2 = torch.randn((32, 512), device="musa", dtype=torch.bfloat16) * 0.04
+    qkvz_proj.weight = torch.nn.Parameter(new_qkvz_2.clone(), requires_grad=False)
+    ba_proj.weight = torch.nn.Parameter(new_ba_2.clone(), requires_grad=False)
+    layer.process_weights_after_loading(torch.bfloat16)
+    assert layer._packed_qkvzba_weight is not None
+    assert layer._packed_qkvzba_weight.data_ptr() == packed_ptr
+    assert (
+        qkvz_proj.weight.untyped_storage().data_ptr()
+        == layer._packed_qkvzba_weight.untyped_storage().data_ptr()
+    )
+    assert (
+        ba_proj.weight.untyped_storage().data_ptr()
+        == layer._packed_qkvzba_weight.untyped_storage().data_ptr()
+    )
+
+    graph.replay()
+    torch.musa.synchronize()
+    z_ref_2, b_ref_2, a_ref_2 = fused_zba(
+        F.linear(x_buf, new_qkvz_2), F.linear(x_buf, new_ba_2), 4, 16, 128, 32
+    )
+    torch.testing.assert_close(z_cg, z_ref_2, rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(b_cg, b_ref_2, rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(a_cg, a_ref_2, rtol=1e-2, atol=1e-2)
+
+
+@pytest.mark.skipif(not _has_musa(), reason="Requires MUSA GPU")
 def test_fp8_qkvz_bf16_ba_proj_captures_dual_stream_under_compile(
     monkeypatch: Any,
 ) -> None:

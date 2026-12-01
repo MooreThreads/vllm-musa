@@ -148,16 +148,37 @@ class MUSAChannelWiseTorchFP8ScaledMMLinearKernel(
         return output.to(out_dtype).view(*output_shape)
 
 
-class MUSATorchInt8ScaledMMLinearKernel(TritonInt8ScaledMMLinearKernel):
-    """MUSA W8A8 INT8 linear kernel backed by native ``scaled_int8_quant`` + mublas.
+# 1024 * (-128) * (-128) = 2**24, the largest contiguous integer range with
+# ULP == 1 in IEEE float32, so each K-tile SGEMM/SGEMV dot product converts to
+# int32 without rounding loss before exact int32 cross-tile and AZP reduction.
+_INT8_EXACT_FP32_K_TILE = 1024
 
-    ``triton_musa`` (Triton 3.2) lacks ``int8 x int8 -> int32`` SQMMA lowering
-    and ``muDNN`` rejects ``torch._int_mm``. Every ``int8`` integer in
-    ``[-128, 127]`` is bit-exact in ``float32`` (and TF32's 10-bit significand),
-    and ``float32`` output avoids ``bfloat16`` 7-bit output truncation before
-    asymmetric zero-point subtraction and dequant scaling while keeping weights
-    stored as compact ``[K, N]`` ``int8`` in VRAM.
-    """
+
+def _exact_int8_mm_i32(x_q: torch.Tensor, w_q: torch.Tensor) -> torch.Tensor:
+    k = x_q.shape[1]
+    if k == 0:
+        return torch.zeros(
+            (x_q.shape[0], w_q.shape[1]),
+            dtype=torch.int32,
+            device=x_q.device,
+        )
+    step = _INT8_EXACT_FP32_K_TILE
+    acc = torch.mm(
+        x_q[:, :step].to(torch.float32),
+        w_q[:step].to(torch.float32),
+    ).to(torch.int32)
+    for k0 in range(step, k, step):
+        acc.add_(
+            torch.mm(
+                x_q[:, k0 : k0 + step].to(torch.float32),
+                w_q[k0 : k0 + step].to(torch.float32),
+            ).to(torch.int32)
+        )
+    return acc
+
+
+class MUSATorchInt8ScaledMMLinearKernel(TritonInt8ScaledMMLinearKernel):
+    """MUSA W8A8 INT8 linear kernel with exact ``int32`` tile accumulation."""
 
     @classmethod
     def is_supported(
@@ -180,21 +201,18 @@ class MUSATorchInt8ScaledMMLinearKernel(TritonInt8ScaledMMLinearKernel):
         symmetric = azp_adj is None
         x_q, x_s, x_zp = ops.scaled_int8_quant(x_2d, i_s, i_zp, symmetric=symmetric)
 
-        # Every int8 value [-128, 127] is bit-exact in float32/TF32, and float32
-        # output preserves exact integer dot sums without 7-bit bfloat16 output
-        # truncation before zero-point correction and scaling.
-        mm_out = torch.mm(x_q.to(torch.float32), w_q.to(torch.float32))
+        acc_i32 = _exact_int8_mm_i32(x_q, w_q)
 
         if azp_adj is not None:
             static = i_zp is not None
             if not static and x_zp is not None:
-                mm_out = mm_out - (x_zp.to(torch.int32) * azp_adj).to(torch.float32)
+                acc_i32 = acc_i32 - x_zp.to(torch.int32) * azp_adj.to(torch.int32)
             else:
-                mm_out = mm_out - azp_adj.to(torch.float32)
+                acc_i32 = acc_i32 - azp_adj.to(torch.int32)
 
         scale_a = x_s.reshape(-1, 1) if x_s.dim() > 0 else x_s
         scale_b = w_s.reshape(1, -1) if w_s.dim() > 0 else w_s
-        out = mm_out * scale_a * scale_b
+        out = acc_i32.to(torch.float32) * scale_a * scale_b
         if bias is not None:
             out = out + bias
         return out.to(x.dtype).view(*output_shape)

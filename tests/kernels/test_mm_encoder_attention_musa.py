@@ -58,6 +58,8 @@ def test_patch_0159_includes_encoder_cudagraph_stream_guard() -> None:
     patch_text = PATCH_0159_PATH.read_text(encoding="utf-8")
     assert "vllm/v1/worker/encoder_cudagraph.py" in patch_text
     assert 'if current_platform.device_type == "musa"' in patch_text
+    assert "AttentionBackendEnum.TORCH_SDPA" in patch_text
+    assert "self._force_eager" in patch_text
 
 
 def _has_musa() -> bool:
@@ -267,3 +269,54 @@ def test_vit_backend_prefers_torch_sdpa_when_flash_attn_rejects_dtype() -> None:
             )
             == AttentionBackendEnum.TRITON_ATTN
         )
+
+
+@pytest.mark.skipif(not _has_musa(), reason="Requires MUSA GPU")
+def test_musa_torch_sdpa_varlen_rejects_cudagraph_and_runs_dynamic_eager() -> None:
+    from vllm_musa.model_executor.layers.attention.mm_encoder_attention import (
+        _musa_torch_sdpa_wrapper,
+    )
+
+    torch.manual_seed(7)
+    num_heads = 8
+    head_dim = 64
+    scale = head_dim**-0.5
+    q = torch.randn((1, 384, num_heads, head_dim), device="musa", dtype=torch.bfloat16)
+    k = torch.randn((1, 384, num_heads, head_dim), device="musa", dtype=torch.bfloat16)
+    v = torch.randn((1, 384, num_heads, head_dim), device="musa", dtype=torch.bfloat16)
+    cu_a = torch.tensor([0, 128, 384], dtype=torch.int32)
+    cu_b = torch.tensor([0, 320, 384], dtype=torch.int32)
+
+    for cu in (cu_a, cu_b):
+        out = _musa_torch_sdpa_wrapper(q, k, v, scale=scale, cu_seqlens=cu)
+        s0, s1, s2 = cu.tolist()
+        ref_0 = (
+            torch.nn.functional.scaled_dot_product_attention(
+                q[:, s0:s1].cpu().float().transpose(1, 2),
+                k[:, s0:s1].cpu().float().transpose(1, 2),
+                v[:, s0:s1].cpu().float().transpose(1, 2),
+                scale=scale,
+            )
+            .transpose(1, 2)
+            .to(device="musa", dtype=torch.bfloat16)
+        )
+        ref_1 = (
+            torch.nn.functional.scaled_dot_product_attention(
+                q[:, s1:s2].cpu().float().transpose(1, 2),
+                k[:, s1:s2].cpu().float().transpose(1, 2),
+                v[:, s1:s2].cpu().float().transpose(1, 2),
+                scale=scale,
+            )
+            .transpose(1, 2)
+            .to(device="musa", dtype=torch.bfloat16)
+        )
+        torch.testing.assert_close(
+            out, torch.cat([ref_0, ref_1], dim=1), atol=2e-2, rtol=2e-2
+        )
+
+    g = torch.cuda.CUDAGraph()
+    with (
+        pytest.raises(RuntimeError, match="TORCH_SDPA varlen attention"),
+        torch.cuda.graph(g),
+    ):
+        _ = _musa_torch_sdpa_wrapper(q, k, v, scale=scale, cu_seqlens=cu_a)
