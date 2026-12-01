@@ -438,6 +438,9 @@ class _MusaJitCustomAllreduceImpl:
     _SUPPORTED_WORLD_SIZES = (2, 4, 6, 8)
     _MAX_CAR_SIZE = 512 * 1024 * 1024
     _GRAPH_REGISTERED_INPUT_MAX_BYTES = 512 * 1024
+    _IS_CAPTURING: bool = False
+    _use_graph_collective_fallback: bool = False
+    _use_graph_staging_arena: bool = False
 
     def __init__(
         self,
@@ -509,13 +512,7 @@ class _MusaJitCustomAllreduceImpl:
             device = torch.device(device)
         assert isinstance(device, torch.device)
         if device.type == "musa" and device.index is None:
-            current_index = (
-                torch.musa.current_device()
-                if hasattr(torch, "musa")
-                and callable(getattr(torch.musa, "current_device", None))
-                else 0
-            )
-            device = torch.device("musa", current_index)
+            device = torch.device("musa", torch.musa.current_device())
         self.device = device
 
         self.rank = dist.get_rank(group=group)
@@ -1137,11 +1134,8 @@ class _MusaJitCustomAllreduceImpl:
         if self.disabled:
             return False
         if (
-            getattr(self, "_IS_CAPTURING", False)
-            and (
-                getattr(self, "_use_graph_collective_fallback", False)
-                or getattr(self, "_use_graph_staging_arena", False)
-            )
+            self._IS_CAPTURING
+            and (self._use_graph_collective_fallback or self._use_graph_staging_arena)
             and self._graph_capture_requires_standard_collective()
         ):
             return False
@@ -1158,8 +1152,8 @@ class _MusaJitCustomAllreduceImpl:
         if inp_size % 16 != 0 or inp_size > self.max_size:
             return False
         if (
-            getattr(self, "_use_graph_staging_arena", False)
-            and not getattr(self, "_IS_CAPTURING", False)
+            self._use_graph_staging_arena
+            and not self._IS_CAPTURING
             and inp_size > self._graph_staging_eager_reserve_bytes
         ):
             return False
@@ -1174,11 +1168,8 @@ class _MusaJitCustomAllreduceImpl:
         if self.disabled or self.world_size not in (2, 4, 8) or inp.ndim != 2:
             return False
         if (
-            getattr(self, "_IS_CAPTURING", False)
-            and (
-                getattr(self, "_use_graph_collective_fallback", False)
-                or getattr(self, "_use_graph_staging_arena", False)
-            )
+            self._IS_CAPTURING
+            and (self._use_graph_collective_fallback or self._use_graph_staging_arena)
             and self._graph_capture_requires_standard_collective()
         ):
             return False
@@ -1205,7 +1196,7 @@ class _MusaJitCustomAllreduceImpl:
         output_element_size = 4 if output_dtype == torch.float32 else inp.element_size()
         output_size = output_numel * output_element_size
         if (
-            getattr(self, "_use_graph_staging_arena", False)
+            self._use_graph_staging_arena
             and output_size > self._graph_staging_eager_reserve_bytes
         ):
             return False
@@ -1219,13 +1210,11 @@ class _MusaJitCustomAllreduceImpl:
     def _is_communicator_tensor(self, inp: torch.Tensor) -> bool:
         if inp.device.type != "musa":
             return False
-        expected_index = self.device.index
-        if (
-            expected_index is None
-            and hasattr(torch, "musa")
-            and callable(getattr(torch.musa, "current_device", None))
-        ):
-            expected_index = torch.musa.current_device()
+        expected_index = (
+            torch.musa.current_device()
+            if self.device.index is None
+            else self.device.index
+        )
         return inp.device.index == expected_index
 
     def _is_default_stream(self, inp: torch.Tensor) -> bool:
@@ -1449,7 +1438,7 @@ class _MusaJitCustomAllreduceImpl:
         )
         max_size_bytes = (
             self._graph_staging_eager_reserve_bytes
-            if getattr(self, "_use_graph_staging_arena", False)
+            if self._use_graph_staging_arena
             else self.max_size
         )
         jit_ar.launch_all_gather(

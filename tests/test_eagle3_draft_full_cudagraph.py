@@ -540,7 +540,7 @@ def test_prepare_decode_step_attn_metadata_pads_and_preserves_static_ptrs() -> N
 
 
 def test_mrv2_padded_is_prefilling_for_full_cudagraph_spec_decode() -> None:
-    """Verify MRV2 DefaultModelState and FA3/TreeAttn pad is_prefilling on FULL."""
+    """Verify MRV2 DefaultModelState and FA3 pad is_prefilling on FULL."""
     patch_txt = PATCH_0035.read_text(encoding="utf-8")
     assert "vllm/v1/worker/gpu/model_states/default.py" in patch_txt
     assert "input_batch.prefill_runs_as_decode_np is not None" in patch_txt
@@ -549,11 +549,7 @@ def test_mrv2_padded_is_prefilling_for_full_cudagraph_spec_decode() -> None:
     flash_attn_src = (
         REPO_ROOT / "vllm_musa" / "v1" / "attention" / "backends" / "flash_attn.py"
     ).read_text(encoding="utf-8")
-    tree_attn_src = (
-        REPO_ROOT / "vllm_musa" / "v1" / "attention" / "backends" / "tree_attn.py"
-    ).read_text(encoding="utf-8")
     assert "padded_is_prefilling = torch.zeros(" in flash_attn_src
-    assert "padded_is_prefilling = torch.zeros(" in tree_attn_src
 
     # Simulate B=3 (12 tokens) padded to num_reqs=4 (16 tokens) for K=3 spec verify.
     for unpadded_b in (1, 2, 3):

@@ -344,10 +344,9 @@ def will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
     ``cudagraph_mode``; ``cudagraph_mode is None`` means not yet defaulted and
     resolves to ``FULL_AND_PIECEWISE`` in V1, so ``None`` counts as piecewise.
     """
-    model_config = getattr(vllm_config, "model_config", None)
-    if getattr(model_config, "enforce_eager", False):
+    if getattr(vllm_config.model_config, "enforce_eager", False):
         return False
-    comp = getattr(vllm_config, "compilation_config", None)
+    comp = vllm_config.compilation_config
     if comp is None:
         return False
     mode = getattr(comp, "mode", None)
@@ -357,19 +356,8 @@ def will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
         or (isinstance(mode, str) and mode.strip().upper() == "NONE")
     ):
         return False
-    try:
-        from vllm.config.compilation import CompilationMode
-
-        if mode == CompilationMode.NONE:
-            return False
-    except Exception:
-        pass
     cg_mode = getattr(comp, "cudagraph_mode", None)
-    if cg_mode is not None:
-        has_piecewise = getattr(cg_mode, "has_piecewise_cudagraphs", None)
-        if callable(has_piecewise) and not has_piecewise():
-            return False
-    return True
+    return not (cg_mode is not None and not cg_mode.has_piecewise_cudagraphs())
 
 
 def _quant_config_may_use_fp8(vllm_config: Any) -> bool:

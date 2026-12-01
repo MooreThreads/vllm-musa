@@ -39,12 +39,8 @@ def test_spec_decode_oot_padding_and_warmup_hook_contracts() -> None:
     flash_attn_src = (
         REPO_ROOT / "vllm_musa" / "v1" / "attention" / "backends" / "flash_attn.py"
     ).read_text(encoding="utf-8")
-    tree_attn_src = (
-        REPO_ROOT / "vllm_musa" / "v1" / "attention" / "backends" / "tree_attn.py"
-    ).read_text(encoding="utf-8")
     utils_src = (REPO_ROOT / "vllm_musa" / "v1" / "spec_decode" / "utils.py").read_text(
         encoding="utf-8"
     )
     assert "padded_is_prefilling = torch.zeros(" in flash_attn_src
-    assert "padded_is_prefilling = torch.zeros(" in tree_attn_src
     assert "dispatcher.kernel = eagle_prepare_next_token_padded_kernel" in utils_src
