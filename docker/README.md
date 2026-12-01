@@ -35,8 +35,8 @@ wheel and do not retain the upstream source checkout.
   - a public PyPI index/mirror (`PYPI_INDEX_URL`) — ordinary third-party wheels
     and the vendored vLLM's dependencies,
   - the MUSA apt source (`MUSA_APT_SOURCE`) — the runtime SDK,
-  - GitHub — the vendored vLLM/flashinfer clones, the Rust frontend's
-    `llm-multimodal` dependency when the Rust frontend is enabled.
+  - GitHub — the vendored vLLM/FlashInfer/DeepSelect clones, the Rust
+    frontend's `llm-multimodal` dependency when the Rust frontend is enabled.
 - A MUSA GPU is required for serving and accelerator smoke tests.
 
 ## Quick start
@@ -194,7 +194,7 @@ under `/vllm-workspace`.
 | `MTSHMEM_VERSION` | `3.2.5.1` | mtshmem version: ships the NVSHMEM bootstrap and transport plugins (uid, ibrc, ibgda) that DeepEP dlopens from `/usr/local/mtshmem/lib`. |
 | `PYPI_INDEX_URL` | `https://mirrors.aliyun.com/pypi/simple` | Public index for ordinary third-party wheels **and** the vendored vLLM's dependencies. |
 | `MUSA_PIP_INDEX_URL` | `https://dl.mthreads.com/repo/api/pypi/pypi/simple` | Moore Threads index for the MUSA/MT wheels. |
-| `VLLM_MUSA_GIT_PROXY` | `https://gh-proxy.org/` | Mirror for the vLLM/FlashInfer fetch that `setup.py` performs while building the image. Empty keeps the default; `0` fetches from github.com directly. |
+| `VLLM_MUSA_GIT_PROXY` | `https://gh-proxy.org/` | Mirror for the pinned source fetches that `setup.py` performs while building the image. Empty keeps the default; `0` fetches from github.com directly. |
 | `MOONCAKE_VERSION` | `0.3.14` | Exact `mooncake-transfer-engine-musa` version installed from `PYPI_INDEX_URL`. The wheel provides both the Transfer Engine and the Store bindings. |
 | `BUILD_VLLM_RS` | `1` | `1`: build and install the `vllm-rs` executable; `0`: omit it and skip the Rust toolchain setup. |
 | `IMAGE_REPOSITORY` | `vllm-musa` | Image repository name. |
@@ -327,7 +327,7 @@ Build a source distribution with `python -m build --sdist` from a checkout or
 source export. To build a wheel from the unpacked archive, prepare the MUSA SDK
 and Python dependencies described in the installation guide, then run
 `python -m build --wheel --no-isolation` in the unpacked directory. The wheel
-build prepares the vLLM and FlashInfer commits recorded in `third_party/PINS`.
+build prepares the commits recorded in `third_party/PINS`.
 
 The `vllm-musa` wheel bundles both Python import packages. Install the pinned
 hardware dependencies from the MUSA index first, then resolve the wheel's

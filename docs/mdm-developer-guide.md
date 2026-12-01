@@ -31,7 +31,7 @@ is fine for running but not for `regen`.
 
 | Path | Role |
 |---|---|
-| `third_party/PINS` | **single source of truth** for upstream pins (`VLLM_TAG`, immutable `VLLM_COMMIT`, `FLASHINFER_COMMIT`); read by the build and sync tools so they can't desync |
+| `third_party/PINS` | **single source of truth** for upstream pins (`VLLM_TAG`, immutable `VLLM_COMMIT`, `FLASHINFER_COMMIT`, `DEEPSELECT_COMMIT`); read by the build and sync tools so they can't desync |
 | `third_party/vllm` | the cloned upstream vLLM (gitignored); build + maintenance workspace |
 | `vllm_musa/patches/series/*.patch` | the build-time patch series (cat 1/2/3/4b), `git format-patch` output |
 | `vllm_musa/patches/series/upstream/*.patch` | upstream vLLM commits the pin predates (`git cherry-pick -x`), applied after `series/*.patch`; see §4a |
@@ -64,7 +64,9 @@ pip install . --no-build-isolation -v
 The editable command is the development workflow. It clones upstream vLLM at the immutable
 `third_party/PINS:VLLM_COMMIT` into
 `third_party/vllm`, `git apply`s the series, builds the MUSA extensions
-(`vllm._C`, `vllm._moe_C`, `vllm_musa._C`) from the patched csrc, and installs vLLM.
+(`vllm._C`, `vllm._C_stable_libtorch`, `vllm._moe_C`, `vllm_musa._C`) from the
+patched csrc and `vllm._deepselect_C` from the pinned DeepSelect checkout, and
+installs vLLM.
 
 The non-editable command builds and installs the bundled wheel. It does not
 provide a live `third_party/vllm` source path. The production Docker targets

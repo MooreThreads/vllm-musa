@@ -40,7 +40,7 @@ def fake_vllm(tmp_path: Path) -> Path:
         )
     )
     (package / "payload.json").write_text("{}\n")
-    for native_module in ("_C", "_C_stable_libtorch", "_moe_C"):
+    for native_module in ("_C", "_C_stable_libtorch", "_moe_C", "_deepselect_C"):
         (package / f"{native_module}{EXT_SUFFIX}").write_bytes(b"prebuilt")
         (package / f"{native_module}.so").write_bytes(b"untagged")
     (package / "_rust_tool_parser.abi3.so").write_bytes(b"rust")
@@ -155,21 +155,40 @@ def test_reusing_prepared_extensions_does_not_replay_source_patches(
         for node in build_ext.body
         if isinstance(node, ast.FunctionDef) and node.name == "prepare_third_party"
     )
+    require = next(
+        node
+        for node in build_ext.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_require_prepared_trees"
+    )
     repos = []
-    for name in ("vllm", "flashinfer"):
+    for name in ("vllm", "flashinfer", "deepselect"):
         source_dir = tmp_path / name
         source_dir.mkdir()
         repos.append(SimpleNamespace(source_dir=source_dir))
+    mutlass = Path("csrc/3rdparty/mutlass")
+    headers = repos[2].source_dir / mutlass / "include"
+    headers.mkdir(parents=True)
     namespace = {
         "os": os,
         "_VLLM_REPO": repos[0],
-        "_FLASHINFER_REPO": repos[1],
+        "_DEEPSELECT_REPO": repos[2],
+        "_MUTLASS_SUBMODULE": mutlass,
+        "_THIRD_PARTY_REPOS": tuple(repos),
     }
-    exec(compile(ast.Module([prepare], []), str(setup), "exec"), namespace)
+    exec(compile(ast.Module([prepare, require], []), str(setup), "exec"), namespace)
     builder = SimpleNamespace(
-        _third_party_prepared=False, _apply_musa_patch_series=Mock()
+        _third_party_prepared=False,
+        _apply_musa_patch_series=Mock(),
+        _require_prepared_trees=namespace["_require_prepared_trees"].__func__,
     )
     monkeypatch.setenv("VLLM_MUSA_REUSE_PREBUILT", "1")
     namespace["prepare_third_party"].__func__(builder)
     assert builder._third_party_prepared
     builder._apply_musa_patch_series.assert_not_called()
+
+    # A prepared tree whose DeepSelect submodule was never checked out fails
+    # here rather than in the middle of the compile.
+    headers.rmdir()
+    builder._third_party_prepared = False
+    with pytest.raises(RuntimeError, match="mutlass"):
+        namespace["prepare_third_party"].__func__(builder)

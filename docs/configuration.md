@@ -63,8 +63,8 @@ ccache --show-stats
 
 ## Third-party source clones
 
-`setup.py` materializes the pinned upstream vLLM and FlashInfer revisions from
-github.com before it builds the MUSA extensions. It fetches only the pinned
+`setup.py` materializes the pinned vLLM, FlashInfer and DeepSelect
+revisions from github.com before it builds the MUSA extensions. It fetches only the pinned
 commit (`git fetch --depth 1`), not the repository history, and routes that
 fetch through a GitHub mirror:
 
