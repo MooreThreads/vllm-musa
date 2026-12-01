@@ -52,8 +52,9 @@ def _config(
     )
 
 
-def test_glm_contract_prefers_both_glm_features() -> None:
+def test_glm_contract_prefers_expected_features() -> None:
     contract = resolve_optimization_contract(_config())
+    assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
 
@@ -73,10 +74,24 @@ def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
 
 
+@pytest.mark.parametrize(
+    "override, expected",
+    [
+        ({"dtype": "float16"}, False),
+        ({"quantization": "compressed-tensors"}, False),
+        ({"use_mla": False, "index_topk": 1024}, True),
+    ],
+)
+def test_glm_shared_expert_overlap_requires_bfloat16_fp8(override, expected) -> None:
+    contract = resolve_optimization_contract(_config(**override))
+    assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP) is expected
+
+
 def test_non_glm_contract_fails_closed() -> None:
     contract = resolve_optimization_contract(
         _config(architecture="Qwen3ForCausalLM", model_type="qwen3")
     )
     assert not contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
+    assert not contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert resolve_glm_contract(contract.model, contract.execution) is None

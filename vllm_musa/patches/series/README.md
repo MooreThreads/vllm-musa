@@ -352,6 +352,12 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0219-MUSA-select-MCCL-in-the-shared-library-resolver.patch` | v0.32 MUSA communication compatibility | select MCCL in the shared library resolver when no library path is specified |
 | `0220-MUSA-create-a-dedicated-non-default-current-stream.patch` | v0.32 MUSA graph and stream compatibility | create a dedicated non-default current stream on cold lookup via `is_cuda_alike()` |
 | `0221-MUSA-broadcast-MRv2-PP-sampled-outputs-over-Gloo.patch` | v0.32 MUSA V2 pipeline parallelism | add `PPCPUBroadcastRelay` (`VLLM_PP_CPU_BROADCAST`, enabled on MUSA by default) and drain pending work on runner shutdown |
+| `0222-MUSA-fuse-MLA-projection-RMSNorm.patch` | v0.32 MUSA MLA | Fuse query and KV RMSNorm after their input projections when query LoRA is present. |
+| `0223-MUSA-enable-fused-indexer-query-RoPE-FP8-by-default.patch` | v0.32 MUSA sparse attention | Fuse indexer-query RoPE and FP8 on eligible MUSA inputs; preserve existing shape, dtype and scale checks. |
+
+The GLM5 DSA contract (GLM-5.2 and GLM-5.3) prefers shared expert
+overlap for BF16 models with FP8 quantization, using the existing auxiliary stream
+and runtime guards. The DeepSeek W4AFP8 policy is unchanged.
 
 For non-speculative DSV4.1 on Model Runner V2 (DP1, no microbatching),
 the optimization contract fixes the context cutoff at `32768` tokens. All-short batches
@@ -364,7 +370,7 @@ Candidate-only scoring is selected whenever its width is smaller than the dense
 window, and eligible prefill query rows are sharded across TP ranks. These
 decisions do not require environment-variable overrides.
 
-Currently **221 patches** and **2 upstream entries** in `upstream/`.
+Currently **223 patches** and **2 upstream entries** in `upstream/`.
 
 The candidate is rebased onto vllm-musa `a1153f9f` with the same immutable
 vLLM pin. Independent application of upstream's original 58-patch chain and

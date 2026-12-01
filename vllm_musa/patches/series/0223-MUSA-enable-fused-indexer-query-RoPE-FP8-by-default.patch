@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Mon, 16 Nov 2026 12:41:17 +0800
+Subject: [PATCH] MUSA: enable fused indexer-query RoPE+FP8 by default
+
+---
+ vllm/model_executor/layers/sparse_attn_indexer.py | 2 +-
+ vllm/model_executor/models/deepseek_v2.py         | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
+index a1b9da3883..9820edf6af 100644
+--- a/vllm/model_executor/layers/sparse_attn_indexer.py
++++ b/vllm/model_executor/layers/sparse_attn_indexer.py
+@@ -2018,7 +2018,7 @@ def fused_indexer_q_rope_quant(
+     head_scale: float,
+     is_neox: bool,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
+-    assert current_platform.is_cuda()
++    assert current_platform.is_cuda() or current_platform.is_musa()
+     assert q.dtype == torch.bfloat16
+     assert q.shape[-1] == 128
+     assert cos_sin_cache.shape[-1] == 64
+diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
+index 27b4e1df2d..10ed785f1b 100644
+--- a/vllm/model_executor/models/deepseek_v2.py
++++ b/vllm/model_executor/models/deepseek_v2.py
+@@ -756,7 +756,7 @@ class Indexer(nn.Module):
+         self.is_inplace_rope = is_inplace_rope
+         self.n_head_scale = self.n_head**-0.5
+         self.use_fused_indexer_q = (
+-            current_platform.is_cuda()
++            (current_platform.is_cuda() or current_platform.is_musa())
+             and self.quant_block_size == self.head_dim
+             and self.head_dim == 128
+             and self.rope_dim == 64
