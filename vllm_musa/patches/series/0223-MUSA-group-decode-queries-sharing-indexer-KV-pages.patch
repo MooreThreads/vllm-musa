@@ -4,278 +4,40 @@ Date: Mon, 30 Nov 2026 11:28:50 +0800
 Subject: [PATCH] MUSA: group decode queries sharing indexer KV pages
 
 ---
- .../layers/sparse_attn_indexer.py             | 250 ++++++++++++++++--
- 1 file changed, 221 insertions(+), 29 deletions(-)
+ .../layers/sparse_attn_indexer.py             | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 9820edf6af..6537ecc0d2 100644
+index 9820edf6af..e3ae609af2 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
-@@ -253,6 +253,111 @@ def _musa_paged_mqa_logits_kernel(
-     tl.store(logits_ptr + row * logits_stride0 + offs_n, logits, mask=in_row)
- 
- 
-+@triton.jit
-+def _musa_paged_grouped_mqa_logits_kernel(
-+    q_ptr,
-+    q_stride0,
-+    q_stride1,
-+    kv_ptr,
-+    kv_block_stride,
-+    num_blocks,
-+    weights_ptr,
-+    weights_stride0,
-+    weights_stride1,
-+    row_starts_ptr,
-+    per_req_lens_ptr,
-+    seq_lens_ptr,
-+    seq_lens_stride,
-+    block_table_ptr,
-+    block_table_stride0,
-+    logits_ptr,
-+    logits_stride0,
-+    width,
-+    REQUEST_REPEAT: tl.constexpr,
-+    HAS_VARLEN: tl.constexpr,
-+    TABLE_IS_EXPANDED: tl.constexpr,
-+    MAX_GROUP: tl.constexpr,
-+    BLOCK_SIZE: tl.constexpr,
-+    NUM_HEADS: tl.constexpr,
-+    HEAD_DIM: tl.constexpr,
-+    BLOCK_N: tl.constexpr,
-+):
-+    req = tl.program_id(0)
-+    if HAS_VARLEN:
-+        first_row = tl.load(row_starts_ptr + req)
-+        group_len = tl.load(per_req_lens_ptr + req)
-+    else:
-+        first_row = req * REQUEST_REPEAT
-+        group_len = REQUEST_REPEAT
-+    if group_len <= 0:
-+        return
-+    max_seq_len = tl.zeros((), dtype=tl.int32)
-+    for g in tl.static_range(MAX_GROUP):
-+        if g < group_len:
-+            r_len = tl.load(seq_lens_ptr + (first_row + g) * seq_lens_stride)
-+            max_seq_len = tl.maximum(max_seq_len, r_len)
-+    max_seq_len = tl.minimum(max_seq_len, width)
-+    start = tl.program_id(1) * BLOCK_N
-+    if start >= max_seq_len:
-+        return
-+    offs_n = start + tl.arange(0, BLOCK_N)
-+    in_max = offs_n < max_seq_len
-+    pos = offs_n % BLOCK_SIZE
-+    table_row = first_row if TABLE_IS_EXPANDED else req
-+    block = tl.load(
-+        block_table_ptr + table_row * block_table_stride0 + offs_n // BLOCK_SIZE,
-+        mask=in_max,
-+        other=-1,
-+    )
-+    valid = in_max & (block >= 0) & (block < num_blocks)
-+    block_base = kv_ptr + tl.where(valid, block, 0).to(tl.int64) * kv_block_stride
-+    offs_d = tl.arange(0, HEAD_DIM)
-+    k = tl.load(
-+        block_base[:, None] + pos[:, None] * HEAD_DIM + offs_d[None, :],
-+        mask=valid[:, None],
-+        other=0,
-+    ).to(tl.float8e4nv, bitcast=True)
-+    k_scale = tl.load(
-+        (block_base + BLOCK_SIZE * HEAD_DIM + pos * 4).to(tl.pointer_type(tl.float32)),
-+        mask=valid,
-+        other=0.0,
-+    )
-+    offs_h = tl.arange(0, NUM_HEADS)
-+    for g in tl.static_range(MAX_GROUP):
-+        if g < group_len:
-+            row = first_row + g
-+            row_len = tl.minimum(tl.load(seq_lens_ptr + row * seq_lens_stride), width)
-+            row_valid = valid & (offs_n < row_len)
-+            if NUM_HEADS >= 16:
-+                q = tl.load(
-+                    q_ptr
-+                    + row * q_stride0
-+                    + offs_h[None, :] * q_stride1
-+                    + offs_d[:, None]
-+                )
-+                scores = tl.dot(k, q)
-+                w = tl.load(
-+                    weights_ptr + row * weights_stride0 + offs_h * weights_stride1
-+                )
-+                logits = tl.sum(tl.maximum(scores, 0.0) * w[None, :], axis=1)
-+            else:
-+                k_f32 = k.to(tl.float32)
-+                logits = tl.zeros((BLOCK_N,), dtype=tl.float32)
-+                q_row = q_ptr + row * q_stride0
-+                for h in tl.static_range(NUM_HEADS):
-+                    q_h = tl.load(q_row + h * q_stride1 + offs_d).to(tl.float32)
-+                    w_h = tl.load(
-+                        weights_ptr + row * weights_stride0 + h * weights_stride1
-+                    )
-+                    logits += tl.maximum(tl.sum(k_f32 * q_h[None, :], axis=1), 0.0) * w_h
-+            logits = tl.where(row_valid, logits * k_scale, float("-inf"))
-+            tl.store(
-+                logits_ptr + row * logits_stride0 + offs_n,
-+                logits,
-+                mask=offs_n < width,
-+            )
-+
-+
- def _musa_select_indexer_topk(
-     logits: torch.Tensor,
-     row_lens: torch.Tensor,
-@@ -325,39 +430,126 @@ def _musa_try_fill_decode_topk_from_paged_logits(
+@@ -325,6 +325,29 @@ def _musa_try_fill_decode_topk_from_paged_logits(
      topk = min(int(topk_tokens), topk_indices_buffer.shape[1])
      if rows <= 0 or topk <= 0:
          return True
--    block_table = _musa_decode_block_table_for_token_rows(
--        decode_metadata.block_table,
--        rows,
--    )
--    if block_table is None:
--        return False
- 
-     block_size = kv_cache.shape[1]
--    width = block_table.shape[1] * block_size
--    logits = torch.empty((rows, width), dtype=torch.float32, device=q_quant.device)
-+    raw_table = decode_metadata.block_table
-+    width = raw_table.shape[1] * block_size
-     block_n = 64
--    _musa_paged_mqa_logits_kernel[(rows, triton.cdiv(width, block_n))](
--        q_quant,
--        q_quant.stride(0),
--        q_quant.stride(1),
--        kv_cache,
--        kv_cache.stride(0),
--        kv_cache.shape[0],
--        weights,
--        weights.stride(0),
--        weights.stride(1),
--        seq_lens,
--        seq_lens.stride(0),
--        block_table,
--        block_table.stride(0),
--        logits,
--        logits.stride(0),
--        width,
--        BLOCK_SIZE=block_size,
--        NUM_HEADS=q_quant.shape[1],
--        HEAD_DIM=head_dim,
--        BLOCK_N=block_n,
-+    per_req_lens = getattr(decode_metadata, "per_req_decode_lens", None)
-+    max_decode_len = int(getattr(decode_metadata, "write_max_decode_len", 1) or 1)
-+    repeat = (
-+        decode_metadata.seq_lens.shape[-1]
-+        if decode_metadata.seq_lens.ndim == 2
-+        else 1
-+    )
-+    group_rows = (
-+        rows == seq_lens.numel()
-+        and not getattr(decode_metadata, "requires_padding", False)
-     )
-+    if (
-+        group_rows
-+        and per_req_lens is not None
-+        and 1 < max_decode_len <= 8
-+        and 0 < per_req_lens.shape[0] < rows
-+        and (raw_table.shape[0] >= rows or raw_table.shape[0] >= per_req_lens.shape[0])
-+    ):
-+        num_reqs = per_req_lens.shape[0]
-+        table_expanded = raw_table.shape[0] >= rows and raw_table.shape[0] != num_reqs
-+        row_starts = (
-+            torch.cumsum(per_req_lens, dim=0, dtype=torch.int32) - per_req_lens
++    if rows == seq_lens.numel() and not decode_metadata.requires_padding:
++        from vllm_musa.kernels.sparse_mqa import try_grouped_decode_logits
++
++        raw_table = decode_metadata.block_table
++        repeat = (
++            decode_metadata.seq_lens.shape[-1] if decode_metadata.seq_lens.ndim == 2 else 1
 +        )
-+        logits = torch.empty((rows, width), dtype=torch.float32, device=q_quant.device)
-+        _musa_paged_grouped_mqa_logits_kernel[(num_reqs, triton.cdiv(width, block_n))](
-+            q_quant,
-+            q_quant.stride(0),
-+            q_quant.stride(1),
++        logits = try_grouped_decode_logits(
++            q_quant[:rows],
 +            kv_cache,
-+            kv_cache.stride(0),
-+            kv_cache.shape[0],
-+            weights,
-+            weights.stride(0),
-+            weights.stride(1),
-+            row_starts,
-+            per_req_lens,
-+            seq_lens,
-+            seq_lens.stride(0),
++            weights[:rows],
 +            raw_table,
-+            raw_table.stride(0),
-+            logits,
-+            logits.stride(0),
-+            width,
-+            REQUEST_REPEAT=1,
-+            HAS_VARLEN=True,
-+            TABLE_IS_EXPANDED=table_expanded,
-+            MAX_GROUP=max_decode_len,
-+            BLOCK_SIZE=block_size,
-+            NUM_HEADS=q_quant.shape[1],
-+            HEAD_DIM=head_dim,
-+            BLOCK_N=block_n,
-+        )
-+    elif (
-+        group_rows
-+        and 1 < repeat <= 8
-+        and rows % repeat == 0
-+        and raw_table.shape[0] >= rows // repeat
-+    ):
-+        num_reqs = rows // repeat
-+        logits = torch.empty((rows, width), dtype=torch.float32, device=q_quant.device)
-+        _musa_paged_grouped_mqa_logits_kernel[(num_reqs, triton.cdiv(width, block_n))](
-+            q_quant,
-+            q_quant.stride(0),
-+            q_quant.stride(1),
-+            kv_cache,
-+            kv_cache.stride(0),
-+            kv_cache.shape[0],
-+            weights,
-+            weights.stride(0),
-+            weights.stride(1),
-+            None,
-+            None,
 +            seq_lens,
-+            seq_lens.stride(0),
-+            raw_table,
-+            raw_table.stride(0),
-+            logits,
-+            logits.stride(0),
-+            width,
-+            REQUEST_REPEAT=repeat,
-+            HAS_VARLEN=False,
-+            TABLE_IS_EXPANDED=False,
-+            MAX_GROUP=repeat,
-+            BLOCK_SIZE=block_size,
-+            NUM_HEADS=q_quant.shape[1],
-+            HEAD_DIM=head_dim,
-+            BLOCK_N=block_n,
++            raw_table.shape[1] * kv_cache.shape[1],
++            repeat,
++            decode_metadata.per_req_decode_lens,
 +        )
-+    else:
-+        block_table = _musa_decode_block_table_for_token_rows(raw_table, rows)
-+        if block_table is None:
-+            return False
-+        logits = torch.empty((rows, width), dtype=torch.float32, device=q_quant.device)
-+        _musa_paged_mqa_logits_kernel[(rows, triton.cdiv(width, block_n))](
-+            q_quant,
-+            q_quant.stride(0),
-+            q_quant.stride(1),
-+            kv_cache,
-+            kv_cache.stride(0),
-+            kv_cache.shape[0],
-+            weights,
-+            weights.stride(0),
-+            weights.stride(1),
-+            seq_lens,
-+            seq_lens.stride(0),
-+            block_table,
-+            block_table.stride(0),
-+            logits,
-+            logits.stride(0),
-+            width,
-+            BLOCK_SIZE=block_size,
-+            NUM_HEADS=q_quant.shape[1],
-+            HEAD_DIM=head_dim,
-+            BLOCK_N=block_n,
-+        )
-     _musa_select_indexer_topk(
-         logits,
-         seq_lens[:rows],
++        if logits is not None:
++            _musa_select_indexer_topk(
++                logits, seq_lens, topk_indices_buffer[:rows, :topk], topk
++            )
++            return True
++
+     block_table = _musa_decode_block_table_for_token_rows(
+         decode_metadata.block_table,
+         rows,

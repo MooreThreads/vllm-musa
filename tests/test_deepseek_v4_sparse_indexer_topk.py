@@ -54,7 +54,7 @@ def test_series_routes_small_topk_to_the_staged_radix_op() -> None:
 
 def test_radix_topk_short_rows_preserve_token_order() -> None:
     source = (ROOT / DSV4_TOPK).read_text()
-    short_row = source.split("if (row_len <= topk) {", 1)[1].split("}", 1)[0]
+    short_row = source.split("if (row_len <= topk) {", 1)[1].split("\n  }", 1)[0]
     assert "fill_all_indices(" in short_row
     assert "return;" in short_row
     fill = source.split("void fill_all_indices(", 1)[1].split("\n}", 1)[0]
@@ -184,22 +184,30 @@ def test_windowed_topk_keeps_the_lowest_tied_positions(
         assert sorted(values) == sorted(expected.tolist())
 
 
-@pytest.mark.parametrize("block_size", [8, 16])
-def test_fused_remap_preserves_selected_order_and_padding(block_size):
+@pytest.mark.parametrize(
+    ("block_size", "topk", "index_dtype"), [(8, 512, "int32"), (16, 2048, "int64")]
+)
+def test_fused_remap_preserves_selected_order_and_padding(
+    block_size, topk, index_dtype
+):
     torch = pytest.importorskip("torch")
     if not (hasattr(torch, "musa") and torch.musa.is_available()):
         pytest.skip("MUSA-only test")
     from vllm_musa import _custom_ops as musa_ops
 
-    rows, width, topk = 4, 16384, 512
+    rows, width = 5, 16384
     cols = torch.arange(width, device="musa", dtype=torch.int32)
     logits = (cols % 17).float().repeat(rows, 1)
+    # A full row of tied winners overflows the radix candidate stage.
+    logits[-1] = 1
     logits[:, ::3] = -float("inf")
-    lens = torch.tensor([0, 15, topk + 9, width], dtype=torch.int32, device="musa")
+    lens = torch.tensor(
+        [0, 15, topk + 9, width, width], dtype=torch.int32, device="musa"
+    )
     blocks = torch.arange(width // block_size, dtype=torch.int32, device="musa")
     blocks = blocks.flip([0]).repeat(rows, 1)
     blocks[:, ::5] = -1
-    plain = torch.empty((rows, topk), dtype=torch.int32, device="musa")
+    plain = torch.empty((rows, topk), dtype=getattr(torch, index_dtype), device="musa")
     fused = torch.empty_like(plain)
     musa_ops.deepseek_v4_sparse_indexer_topk_decode(logits, lens, plain, topk)
     if not musa_ops.deepseek_v4_sparse_indexer_topk_remap_decode(

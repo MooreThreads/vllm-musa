@@ -5,6 +5,7 @@ import importlib.util
 import os
 import sys
 from bisect import bisect_left, bisect_right
+from functools import cache
 from math import prod
 from pathlib import Path
 from types import SimpleNamespace
@@ -207,7 +208,9 @@ def _host_functions() -> dict:
     names = {
         "_sparse_width",
         "_try_deepgemm_dense_logits",
-        "_try_grouped_dense_mqa",
+        "_fused_topk_remap_available",
+        "_mate_paged_mqa_logits",
+        "try_grouped_decode_logits",
         "_try_fused_topk_remap",
         "_score_and_select",
         "_score_and_select_rows",
@@ -224,7 +227,10 @@ def _host_functions() -> dict:
     namespace = {
         "os": os,
         "musa_ops": SimpleNamespace(),
+        "cache": cache,
+        "logger": Mock(),
         "torch": SimpleNamespace(
+            ops=SimpleNamespace(_C_musa_ops=SimpleNamespace()),
             float8_e4m3fn="fp8",
             uint8="uint8",
             float32="fp32",
@@ -943,6 +949,34 @@ def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
     assert scoring_calls.namespace["_topk"].call_args.args[0] is deep_logits
 
 
+@pytest.mark.parametrize(
+    "error", [TypeError, ValueError, NotImplementedError, RuntimeError]
+)
+def test_mate_failure_falls_back_only_for_unsupported_calls(
+    scoring_calls, monkeypatch, error
+):
+    failing_op = Mock(side_effect=error("provider failure"))
+    monkeypatch.setitem(
+        sys.modules,
+        "mate",
+        SimpleNamespace(deep_gemm=SimpleNamespace(fp8_paged_mqa_logits=failing_op)),
+    )
+    score = scoring_calls.namespace["_score_and_select_rows"]
+    kwargs = dict(
+        scoring_calls.inputs,
+        candidate_write=True,
+        schedule_metadata=_tensor((9, 2), "int32"),
+    )
+    if error is RuntimeError:
+        with pytest.raises(RuntimeError, match="provider failure"):
+            score(**kwargs)
+        scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+    else:
+        score(**kwargs)
+        scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_called_once()
+        scoring_calls.namespace["logger"].warning_once.assert_called_once()
+
+
 def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
     scoring_calls: SimpleNamespace,
 ) -> None:
@@ -960,11 +994,59 @@ def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
     scoring_calls.namespace["_score_and_select_rows"](
         **scoring_calls.inputs,
         per_req_decode_lens=per_req_lens,
-        max_decode_len=5,
     )
     scoring_calls.namespace[
         "_paged_grouped_mqa_kernel"
     ].__getitem__.assert_called_once_with((2, 4))
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("repeat", [1, 2])
+@pytest.mark.parametrize("table_rows", [1, 4, 5, 7])
+def test_grouped_decode_declines_ambiguous_page_tables(
+    scoring_calls, repeat, table_rows
+):
+    logits = scoring_calls.namespace["try_grouped_decode_logits"](
+        _tensor((6, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((6, 32), "fp32"),
+        _tensor((table_rows, 4), "int32"),
+        _tensor((6,), "int32"),
+        256,
+        repeat,
+        _tensor((2,), "int32", values=(5, 1)) if repeat == 1 else None,
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("repeat", [1, 5])
+def test_grouped_decode_spans_128k_logits_tiles(scoring_calls, repeat):
+    rows = 515
+    num_requests = rows // 5
+    per_req_lens = (
+        _tensor((num_requests,), "int32", values=(5,) * num_requests)
+        if repeat == 1
+        else None
+    )
+    scoring_calls.namespace["_score_and_select"](
+        _tensor((rows, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((rows, 32), "fp32"),
+        _tensor((rows if repeat == 1 else num_requests, 2048), "int32"),
+        None,
+        _tensor((rows,), "int32"),
+        _tensor((rows, 2048), "int32"),
+        8,
+        _tensor((rows, 512), "int32"),
+        131072,
+        True,
+        request_repeat=repeat,
+        per_req_decode_lens=per_req_lens,
+    )
+    launches = scoring_calls.kernels["_paged_grouped_mqa_kernel"].call_args_list
+    assert [call.args[-2:] for call in launches] == [(0, 512), (512, 3)]
+    assert launches[1].args[-3] == (102 if repeat == 5 else 0)
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
@@ -1791,33 +1873,48 @@ def test_deep_select_backend_replays_the_candidate_path_in_a_graph(musa):
                 assert selected == [-1] * 16
 
 
-@pytest.mark.parametrize("group_lens", [(2, 2), (3, 1)])
-def test_grouped_dense_logits_match_per_row_fp8_cache(musa, group_lens):
+@pytest.mark.parametrize(
+    ("group_lens", "heads"), [((2, 2), 32), ((3, 1), 8), ((9, 0, 1), 32)]
+)
+@pytest.mark.parametrize("expanded", [False, True])
+def test_grouped_dense_logits_match_per_row_fp8_cache(
+    musa, group_lens, heads, expanded
+):
     torch, module = musa
     keys, scales, query, weights, table, cache = _paged_inputs(torch, 64)
-    lengths = torch.tensor([63, 64, 65, 130], dtype=torch.int32)
     request_ids = [r for r, count in enumerate(group_lens) for _ in range(count)]
+    rows = len(request_ids)
+    query = query.repeat(((rows + 3) // 4, 1, 1))[:rows, :heads]
+    weights = weights.repeat(((rows + 3) // 4, 1))[:rows, :heads]
+    lengths = torch.arange(62, 62 + rows, dtype=torch.int32)
+    lengths[-1] = 130
+    # Give the last active request different pages, even after an empty request.
+    table = table[[0] * (len(group_lens) - 1) + [1]]
+    pages = table[request_ids] if expanded else table
     ragged = group_lens[0] != group_lens[1]
-    pages = table[request_ids] if ragged else table
-    logits = module._try_grouped_dense_mqa(
-        query.to("musa"),
-        cache,
-        weights.to("musa"),
-        pages.to("musa"),
-        None,
-        lengths.to("musa"),
-        192,
-        1 if ragged else 2,
-        0,
-        torch.tensor(group_lens, device="musa", dtype=torch.int32) if ragged else None,
-        max(group_lens),
-    )
-    assert logits is not None
-    for row, (length, request) in enumerate(zip(lengths.tolist(), request_ids)):
-        page_ids = table[request].long()
-        k = keys.float()[page_ids].reshape(-1, 128)[:length]
-        scale = scales[page_ids].reshape(-1)[:length]
-        expected = ((k @ query[row].float().T).relu() * weights[row]).sum(1) * scale
-        torch.testing.assert_close(
-            logits[row, :length].cpu(), expected, atol=1e-3, rtol=1e-3
+    split = rows // 2 + 1
+    for start, stop in ((0, split), (split, rows)):
+        logits = module.try_grouped_decode_logits(
+            query[start:stop].to("musa"),
+            cache,
+            weights[start:stop].to("musa"),
+            pages.to("musa"),
+            lengths[start:stop].to("musa"),
+            192,
+            1 if ragged else group_lens[0],
+            torch.tensor(group_lens, device="musa", dtype=torch.int32)
+            if ragged
+            else None,
+            row_offset=start,
+            total_rows=rows,
         )
+        assert logits is not None
+        for row in range(start, stop):
+            length = lengths[row].item()
+            page_ids = table[request_ids[row]].long()
+            k = keys.float()[page_ids].reshape(-1, 128)[:length]
+            scale = scales[page_ids].reshape(-1)[:length]
+            expected = ((k @ query[row].float().T).relu() * weights[row]).sum(1) * scale
+            torch.testing.assert_close(
+                logits[row - start, :length].cpu(), expected, atol=1e-3, rtol=1e-3
+            )
