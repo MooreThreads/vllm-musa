@@ -1016,13 +1016,40 @@ def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
 @pytest.mark.parametrize(
     ("lens", "capturing"), [((2, 1), False), ((4, 3), False), ((5, 1), True)]
 )
-def test_grouped_decode_declines_unverified_row_count(scoring_calls, lens, capturing):
+def test_grouped_decode_declines_unverified_split_tile(scoring_calls, lens, capturing):
     namespace = scoring_calls.namespace
     namespace["torch"].get_device_module.return_value.is_current_stream_capturing = (
         lambda: capturing
     )
     if capturing:
         namespace["torch"].cumsum = Mock(side_effect=AssertionError("host check"))
+    logits = namespace["try_grouped_decode_logits"](
+        _tensor((3, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((3, 32), "fp32"),
+        _tensor((6, 4), "int32"),
+        _tensor((3,), "int32"),
+        256,
+        1,
+        _tensor((2,), "int32", values=lens),
+        row_offset=0,
+        total_rows=6,
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("capturing", [False, True])
+def test_grouped_decode_whole_ragged_batch_avoids_host_sync(
+    scoring_calls, monkeypatch, capturing
+):
+    namespace = scoring_calls.namespace
+    namespace["torch"].get_device_module.return_value.is_current_stream_capturing = (
+        lambda: capturing
+    )
+    monkeypatch.setattr(
+        _FakeTensor, "item", Mock(side_effect=AssertionError("host sync"))
+    )
     logits = namespace["try_grouped_decode_logits"](
         _tensor((6, 32, 128), "fp8"),
         scoring_calls.inputs["cache"],
@@ -1031,10 +1058,10 @@ def test_grouped_decode_declines_unverified_row_count(scoring_calls, lens, captu
         _tensor((6,), "int32"),
         256,
         1,
-        _tensor((2,), "int32", values=lens),
+        _tensor((2,), "int32", values=(5, 1)),
     )
-    assert logits is None
-    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+    assert logits.shape == (6, 256)
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_called_once()
 
 
 def test_mate_wrong_logits_shape_warns_and_falls_back(scoring_calls):
@@ -2014,3 +2041,35 @@ def test_grouped_dense_logits_match_per_row_fp8_cache(
                 atol=2e-3,
                 rtol=5e-3,
             )
+
+
+def test_grouped_ragged_decode_replays_changed_request_lengths(musa):
+    torch, module = musa
+    keys, scales, query, weights, table, cache = _paged_inputs(torch, 64)
+    query_gpu, weights_gpu, table_gpu = (t.to("musa") for t in (query, weights, table))
+    lengths = torch.full((4,), 64, device="musa", dtype=torch.int32)
+    group_lens = torch.tensor([3, 1], device="musa", dtype=torch.int32)
+
+    def score():
+        return module.try_grouped_decode_logits(
+            query_gpu, cache, weights_gpu, table_gpu, lengths, 64, 1, group_lens
+        )
+
+    assert score() is not None
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        logits = score()
+    assert logits is not None
+    for groups in ([3, 1], [1, 3], [0, 4], [2, 0], [0, 0]):
+        group_lens.copy_(torch.tensor(groups, dtype=torch.int32))
+        graph.replay()
+        result = logits.cpu().float()
+        row = 0
+        for req, count in enumerate(groups):
+            page = table[req, 0].item()
+            for _ in range(count):
+                dots = keys[page].float() @ query[row].float().T
+                expected = (dots.relu() * weights[row]).sum(1) * scales[page]
+                torch.testing.assert_close(result[row], expected, atol=2e-3, rtol=5e-3)
+                row += 1
+        assert torch.isneginf(result[row:]).all()

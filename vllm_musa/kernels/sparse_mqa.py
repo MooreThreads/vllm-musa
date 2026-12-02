@@ -410,6 +410,13 @@ def _paged_grouped_mqa_kernel(
     if HAS_VARLEN:
         group_start = tl.load(request_ends + req - 1, req > 0, other=0)
         group_end = tl.load(request_ends + req)
+        # A graph bucket can have unused query rows after its last request.
+        if req == tl.num_programs(0) - 1:
+            cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
+            for row in range(tl.maximum(group_end - row_offset, 0), rows):
+                tl.store(
+                    logits + row * stride_logits_row + cols, -float("inf"), cols < WIDTH
+                )
     else:
         group_start = req * REQUEST_REPEAT
         group_end = group_start + REQUEST_REPEAT
@@ -630,14 +637,16 @@ def try_grouped_decode_logits(
 
     request_ends = None
     if ragged:
-        # A captured graph cannot branch on a device scalar. Use the per-row
-        # fallback there so replay also covers batches with different lengths.
-        device_module = torch.get_device_module(query.device)
-        is_capturing = getattr(device_module, "is_current_stream_capturing", None)
-        if is_capturing is None or is_capturing():
-            return None
+        # Whole batches launch every request, including any trailing graph
+        # padding. A sliced query checks coverage against the original batch.
+        split_tile = rows != total_rows
+        if split_tile:
+            device_module = torch.get_device_module(query.device)
+            is_capturing = getattr(device_module, "is_current_stream_capturing", None)
+            if is_capturing is None or is_capturing():
+                return None
         request_ends = torch.cumsum(per_req_decode_lens, dim=0, dtype=torch.int64)
-        if request_ends[-1].item() != total_rows:
+        if split_tile and request_ends[-1].item() != total_rows:
             return None
     logits = _allocate_mqa_logits(query, rows, width)
     _paged_grouped_mqa_kernel[(stop_request - first_request, triton.cdiv(width, 64))](
