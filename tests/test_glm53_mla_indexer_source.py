@@ -12,13 +12,13 @@ def _patch(number: int) -> str:
 
 
 def test_mla_projection_norm_fusion_requires_query_lora() -> None:
-    patch = _patch(222)
+    patch = _patch(219)
     assert "vllm/model_executor/models/deepseek_v2.py" in patch
     assert "fuse_qkv_rmsnorm=self.q_lora_rank is not None" in patch
 
 
 def test_indexer_query_fusion_is_default_on_for_eligible_musa_inputs() -> None:
-    patch = _patch(223)
+    patch = _patch(220)
     assert (
         "+    assert current_platform.is_cuda() or current_platform.is_musa()" in patch
     )

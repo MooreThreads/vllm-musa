@@ -26,8 +26,8 @@ def test_series_numbers_are_contiguous_and_lineage_is_complete() -> None:
 
     grouped = {
         37: ("v0.28 0037", "v0.28 0038"),
-        109: ("v0.28 0125", "v0.28 0127", "v0.28 0128"),
-        129: ("v0.28 0155", "v0.28 0156", "v0.28 0157"),
+        108: ("v0.28 0125", "v0.28 0127", "v0.28 0128"),
+        127: ("v0.28 0155", "v0.28 0156", "v0.28 0157"),
     }
     for new, ancestry in grouped.items():
         line = next(
@@ -35,7 +35,7 @@ def test_series_numbers_are_contiguous_and_lineage_is_complete() -> None:
         )
         assert all(item in line for item in ancestry)
 
-    for old, new in ((84, 78), (111, 101), (112, 102), (146, 121)):
+    for old, new in ((84, 78), (111, 100), (112, 101), (146, 119)):
         assert f"v0.28 {old:04d}" in next(
             line for line in readme.splitlines() if line.startswith(f"| `{new:04d}-")
         )

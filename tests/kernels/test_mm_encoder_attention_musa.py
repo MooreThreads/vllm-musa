@@ -25,12 +25,12 @@ MM_ATTN_PATH = (
     / "attention"
     / "mm_encoder_attention.py"
 )
-PATCH_0159_PATH = (
+PATCH_0157_PATH = (
     REPO_ROOT
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0159-MUSA-select-MUSA-owned-graph-capture-streams.patch"
+    / "0157-MUSA-select-MUSA-owned-graph-capture-streams.patch"
 )
 
 
@@ -54,8 +54,8 @@ def test_mm_encoder_attention_source_contract() -> None:
     assert "torch.zeros(shape, dtype=dtype, device=device)" in source
 
 
-def test_patch_0159_includes_encoder_cudagraph_stream_guard() -> None:
-    patch_text = PATCH_0159_PATH.read_text(encoding="utf-8")
+def test_patch_0157_includes_encoder_cudagraph_stream_guard() -> None:
+    patch_text = PATCH_0157_PATH.read_text(encoding="utf-8")
     assert "vllm/v1/worker/encoder_cudagraph.py" in patch_text
     assert 'if current_platform.device_type == "musa"' in patch_text
     assert "AttentionBackendEnum.TORCH_SDPA" in patch_text

@@ -256,7 +256,7 @@ def test_regen_replaces_series_and_prunes_stale_files(
     series_dir = tmp_path / "series"
     series_dir.mkdir()
     (series_dir / "README.md").write_text("keep me\n")
-    (series_dir / "0099-stale.patch").write_text("stale\n")
+    (series_dir / "0098-stale.patch").write_text("stale\n")
     monkeypatch.setattr(ms, "WORKDIR", workdir)
     monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
     monkeypatch.setattr(ms, "_default_target", lambda: base)
