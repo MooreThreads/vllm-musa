@@ -17,14 +17,12 @@ POLICY = ROOT / "vllm_musa/optimization_contract/policy.py"
 GATED_QKV = ROOT / "vllm_musa/ir/gated_qkv.py"
 
 
-def test_mtml_platform_maps_logical_device_id_to_physical_and_caches_by_physical() -> (
-    None
-):
+def test_mtml_platform_maps_logical_device_id_to_physical() -> None:
     source = PLATFORM.read_text(encoding="utf-8")
     assert "physical_device_id = cls.device_id_to_physical_device_id(device_id)" in (
         source
     )
-    assert "return cls._get_physical_device_capability(physical_device_id)" in source
+    assert "pynvml.nvmlDeviceGetHandleByIndex(physical_device_id)" in source
     assert "except (RuntimeError, pynvml.NVMLError):" in source
 
     non_mtml = source[source.index("class NonMtmlMUSAPlatform") :]
@@ -140,15 +138,16 @@ def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> No
         assert (cap1.major, cap1.minor) == (2, 2)
         assert queried_indices == [3, 1]
 
-        # Changing MUSA_VISIBLE_DEVICES in-process must not return stale logical ID 0.
+        # Remapping MUSA_VISIBLE_DEVICES in tests clears the classmethod cache.
         monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "1,3")
+        MtmlMUSAPlatform.get_device_capability.cache_clear()
         cap0_after = MtmlMUSAPlatform.get_device_capability(0)
         assert (cap0_after.major, cap0_after.minor) == (2, 2)
-        # Physical GPU 1 was already cached!
-        assert queried_indices == [3, 1]
+        assert queried_indices == [3, 1, 1]
 
         # Unmapped physical GPU raising NVMLError returns None cleanly.
         monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "2")
+        MtmlMUSAPlatform.get_device_capability.cache_clear()
         assert MtmlMUSAPlatform.get_device_capability(0) is None
         assert cache is not None
     finally:

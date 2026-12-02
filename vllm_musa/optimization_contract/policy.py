@@ -340,10 +340,12 @@ def will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
 
     Called from ``check_and_update_config`` (``VllmConfig.__post_init__``) before
     vLLM finalizes ``compilation_config.backend``/``mode`` and ``cudagraph_mode``
-    defaults, as well as at layer construction once finalized. Exclude only
+    defaults, as well as at layer construction once finalized. Exclude
     ``enforce_eager``, ``mode == NONE``, or an explicitly non-piecewise
     ``cudagraph_mode``; ``cudagraph_mode is None`` means not yet defaulted and
-    resolves to ``FULL_AND_PIECEWISE`` in V1, so ``None`` counts as piecewise.
+    resolves to ``FULL_AND_PIECEWISE`` in V1, except when MUSA DFlash full-wrap
+    (``VLLM_MUSA_DFLASH_FULL_WRAP != "0"`` with positive speculative tokens)
+    coerces ``cudagraph_mode`` to ``FULL``.
     """
     if getattr(vllm_config.model_config, "enforce_eager", False):
         return False

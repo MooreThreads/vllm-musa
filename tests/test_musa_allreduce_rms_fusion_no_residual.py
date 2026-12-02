@@ -49,7 +49,11 @@ def test_no_residual_pattern_matches_musa_jit_car_and_call_does_not_return_early
     assert "self.matched_count = manual_count + pattern_count" in call_src
 
 
-def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
+def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects(
+    monkeypatch,
+) -> None:
+    import sys
+
     source = FUSED_OPS.read_text(encoding="utf-8")
     tree = ast.parse(source)
     helper_names = {
@@ -76,11 +80,27 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
             return FakeTensor(self.val)
 
     fake_comms: dict[int, object] = {}
-    all_reduced: list[tuple[FakeTensor, object]] = []
+    tp_reduced: list[FakeTensor] = []
+    mp_state = {"initialized": True, "raise_err": False}
 
-    def fake_all_reduce(tensor: FakeTensor, group: object):
-        all_reduced.append((tensor, group))
-        tensor.val *= 2.0
+    def fake_tp_all_reduce(tensor: FakeTensor) -> FakeTensor:
+        if mp_state["raise_err"]:
+            raise RuntimeError("collective transport failure")
+        tp_reduced.append(tensor)
+        return FakeTensor(tensor.val * 2.0)
+
+    fake_comm_op_mod = SimpleNamespace(
+        tensor_model_parallel_all_reduce=fake_tp_all_reduce
+    )
+    fake_pstate_mod = SimpleNamespace(
+        model_parallel_is_initialized=lambda: mp_state["initialized"]
+    )
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "vllm.distributed", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "vllm.distributed.communication_op", fake_comm_op_mod
+    )
+    monkeypatch.setitem(sys.modules, "vllm.distributed.parallel_state", fake_pstate_mod)
 
     fake_vllm = SimpleNamespace(
         ir=SimpleNamespace(
@@ -96,7 +116,6 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
     ns = {
         "Any": object,
         "torch": SimpleNamespace(Tensor=FakeTensor),
-        "dist": SimpleNamespace(all_reduce=fake_all_reduce),
         "vllm": fake_vllm,
         "get_musa_jit_custom_allreduce_comm": lambda cid: fake_comms[cid],
     }
@@ -105,9 +124,8 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
         ns,
     )
 
-    sentinel_group = object()
     fake_comms[1] = SimpleNamespace(
-        device_group=sentinel_group,
+        custom_all_reduce=lambda _t: None,
         fused_allreduce_rmsnorm=lambda *_a: None,
         fused_allreduce_residual_rmsnorm=lambda *_a: None,
         fused_allreduce_residual_rmsnorm_no_raw=lambda *_a: None,
@@ -131,27 +149,29 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
     )
     assert res_nr.val == 7.0
     assert rms_nr.val == 14.5
-    assert len(all_reduced) == 3
+    assert len(tp_reduced) == 3
 
-    # Without a device group or during graph capture, rejection raises RuntimeError.
-    fake_comms[2] = SimpleNamespace(
-        group=sentinel_group,
-        device_group=None,
-        fused_allreduce_rmsnorm=lambda *_a: None,
-        fused_allreduce_residual_rmsnorm=lambda *_a: None,
-        fused_allreduce_residual_rmsnorm_no_raw=lambda *_a: None,
-    )
-    with pytest.raises(RuntimeError):
+    # Collective errors must propagate directly instead of being swallowed.
+    mp_state["raise_err"] = True
+    with pytest.raises(RuntimeError, match="collective transport failure"):
         ns["_musa_fused_allreduce_rms_norm_impl"](
-            FakeTensor(3.0), FakeTensor(2.0), 0.5, 2
+            FakeTensor(3.0), FakeTensor(2.0), 0.5, 1
+        )
+    mp_state["raise_err"] = False
+
+    # Uninitialized model parallel or graph capture raises rejection RuntimeError.
+    mp_state["initialized"] = False
+    with pytest.raises(RuntimeError, match="requires the registered communicator"):
+        ns["_musa_fused_allreduce_rms_norm_impl"](
+            FakeTensor(3.0), FakeTensor(2.0), 0.5, 1
         )
 
+    mp_state["initialized"] = True
     fake_comms[3] = SimpleNamespace(
         _IS_CAPTURING=True,
-        device_group=sentinel_group,
         fused_allreduce_rmsnorm=lambda *_a: None,
     )
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="requires the registered communicator"):
         ns["_musa_fused_allreduce_rms_norm_impl"](
             FakeTensor(3.0), FakeTensor(2.0), 0.5, 3
         )

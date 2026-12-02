@@ -14,7 +14,6 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-import torch.distributed as dist
 import vllm.ir.ops
 from vllm.logger import init_logger
 from vllm.utils.torch_utils import direct_register_custom_op
@@ -40,15 +39,10 @@ def _collective_all_reduce_fallback(
     try:
         from vllm.distributed.communication_op import tensor_model_parallel_all_reduce
         from vllm.distributed.parallel_state import model_parallel_is_initialized
-
-        if model_parallel_is_initialized():
-            return tensor_model_parallel_all_reduce(contig)
-    except Exception:
-        pass
-    device_group = getattr(comm, "device_group", None)
-    if device_group is not None:
-        dist.all_reduce(contig, group=device_group)
-        return contig
+    except ImportError:
+        return None
+    if model_parallel_is_initialized():
+        return tensor_model_parallel_all_reduce(contig)
     return None
 
 

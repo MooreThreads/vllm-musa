@@ -9,11 +9,6 @@ Split into two explicit groups:
    installed via explicit idempotent ``install_hooks()`` functions.
 """
 
-from vllm.platforms.interface import Platform as _VllmPlatform
-
-if not callable(getattr(_VllmPlatform, "is_musa", None)):
-    _VllmPlatform.is_musa = lambda self: False  # type: ignore[attr-defined]
-
 # isort: off
 # 1. Formal vLLM OOT CustomOp / PluggableLayer subclasses (@*.register_oot)
 import vllm_musa.model_executor.layers.activation  # noqa: F401

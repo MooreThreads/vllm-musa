@@ -60,6 +60,7 @@ def musa_sparse_attention_fwd_kernel_v1(
     block_I=64,
     num_stages=0,
     threads=512,
+    has_topk_length=False,
 ):
     assert dim == tilelang.math.next_power_of_2(dim), f"dim={dim}"
     assert tail_dim == tilelang.math.next_power_of_2(tail_dim), f"tail_dim={tail_dim}"
@@ -78,6 +79,7 @@ def musa_sparse_attention_fwd_kernel_v1(
     kv_shape = [batch, seq_len_kv, kv_group, dim + tail_dim]
     o_shape = [batch, seq_len, num_heads, dim]
     indices_shape = [batch, seq_len, kv_group, topk]
+    topk_len_shape = [batch, seq_len, kv_group] if has_topk_length else [1, 1, kv_group]
     dtype = "bfloat16"
     accum_dtype = "float"
 
@@ -95,6 +97,7 @@ def musa_sparse_attention_fwd_kernel_v1(
         Q: T.Tensor(q_shape, dtype),
         KV: T.Tensor(kv_shape, dtype),
         Indices: T.Tensor(indices_shape, "int32"),
+        TopkLength: T.Tensor(topk_len_shape, "int32"),
         Output: T.Tensor(o_shape, dtype),
     ):
         with T.Kernel(seq_len * REPLICATE_H, batch, kv_group, threads=threads) as (
@@ -125,14 +128,21 @@ def musa_sparse_attention_fwd_kernel_v1(
             s_i = bx if REPLICATE_H == 1 else (bx // REPLICATE_H)
             H0 = g_i * H + (0 if REPLICATE_H == 1 else (bx % REPLICATE_H) * 64)
             H1 = H0 + H_per_block
+            row_limit = TopkLength[b_i, s_i, g_i] if has_topk_length else topk
 
             T.copy(Q[b_i, s_i, H0:H1, :D], Q_shared, force_async_copy=True)
             T.copy(Q[b_i, s_i, H0:H1, D:], Q_tail_shared, force_async_copy=True)
 
             for i_i in T.Pipelined(NI, num_stages=num_stages):
                 for bi_i in T.Parallel(BI):
-                    index = Indices[b_i, s_i, g_i, i_i * BI + bi_i]
-                    valid = (index >= 0) & (index < seq_len_kv)
+                    col = i_i * BI + bi_i
+                    index = Indices[b_i, s_i, g_i, col]
+                    base_valid = (index >= 0) & (index < seq_len_kv)
+                    valid = (
+                        base_valid & (col < row_limit)
+                        if has_topk_length
+                        else base_valid
+                    )
                     mask[bi_i] = valid
                     kv_indices[bi_i] = T.if_then_else(valid, index, 0)
 
@@ -203,6 +213,11 @@ def musa_sparse_attention_fwd_kernel_v1(
     return main
 
 
+@functools.lru_cache(maxsize=16)
+def _dummy_topk_length(device: torch.device, kv_group: int) -> torch.Tensor:
+    return torch.zeros((1, 1, kv_group), dtype=torch.int32, device=device)
+
+
 def sparse_mla_fwd_bf16(q, kv, indices, sm_scale, d_v=512, topk_length=None):
     num_tokens, num_heads, dim = q.shape
     if num_tokens == 0:
@@ -210,13 +225,14 @@ def sparse_mla_fwd_bf16(q, kv, indices, sm_scale, d_v=512, topk_length=None):
     if num_heads <= 0:
         raise ValueError(f"num_heads must be positive, got {num_heads}")
     tail_dim = dim - d_v
-    topk = indices.shape[-1]
+    kv_group, topk = indices.shape[1], indices.shape[-1]
     assert topk == 2048, f"kernel requires topk==2048, got {topk}"
 
-    if topk_length is not None:
-        limits = topk_length.reshape(num_tokens, indices.shape[1], 1)
-        cols = torch.arange(topk, device=indices.device, dtype=torch.int32)
-        indices = torch.where(cols < limits, indices, -1)
+    has_topk_length = topk_length is not None
+    if has_topk_length:
+        topk_len_in = topk_length.reshape(1, num_tokens, kv_group).contiguous()
+    else:
+        topk_len_in = _dummy_topk_length(indices.device, kv_group)
 
     padded_heads = ((num_heads + 63) // 64) * 64
     if padded_heads != num_heads:
@@ -226,9 +242,18 @@ def sparse_mla_fwd_bf16(q, kv, indices, sm_scale, d_v=512, topk_length=None):
         q_in = q
 
     kernel = musa_sparse_attention_fwd_kernel_v1(
-        padded_heads, d_v, tail_dim, topk, sm_scale=sm_scale, num_stages=0
+        padded_heads,
+        d_v,
+        tail_dim,
+        topk,
+        kv_group=kv_group,
+        sm_scale=sm_scale,
+        num_stages=0,
+        has_topk_length=has_topk_length,
     )
-    out = kernel(q_in.unsqueeze(0), kv.unsqueeze(0), indices.unsqueeze(0)).squeeze(0)
+    out = kernel(
+        q_in.unsqueeze(0), kv.unsqueeze(0), indices.unsqueeze(0), topk_len_in
+    ).squeeze(0)
     if padded_heads != num_heads:
         return out[:, :num_heads, :].contiguous()
     return out

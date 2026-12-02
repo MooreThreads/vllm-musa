@@ -44,9 +44,9 @@ def test_topk_gating_musa_unique_experts_under_inf_and_extreme_negatives(
     logits[0, 17] = 1.5
     logits[0, 42] = -2.0
 
-    logits[1, 3] = -15000.0
-    logits[1, 9] = -25000.0
-    logits[1, 21] = -50000.0
+    logits[1, 42] = -15000.0
+    logits[1, 19] = -25000.0
+    logits[1, 5] = -50000.0
 
     for dtype in (torch.float32, torch.bfloat16, torch.float16):
         inp = logits.to(dtype)
@@ -69,7 +69,7 @@ def test_topk_gating_musa_unique_experts_under_inf_and_extreme_negatives(
             assert all(0 <= eid < num_experts for eid in ids_cpu[r])
         assert ids_cpu[0][:3] == [5, 17, 42]
         if dtype == torch.float32:
-            assert ids_cpu[1][:3] == [3, 9, 21]
+            assert ids_cpu[1][:3] == [42, 19, 5]
         assert ids_cpu[2] == list(range(topk))
         assert torch.equal(weights[2], torch.zeros_like(weights[2]))
 

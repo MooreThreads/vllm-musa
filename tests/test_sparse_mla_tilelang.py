@@ -83,19 +83,39 @@ def test_sparse_mla_tilelang_predicate_rejects_empty_kv_offline() -> None:
 @pytest.mark.parametrize(
     "num_heads,expected_padded", [(16, 64), (32, 64), (64, 64), (96, 128)]
 )
-def test_sparse_mla_fwd_bf16_pads_sub64_heads_and_masks_topk_length(
+def test_sparse_mla_fwd_bf16_pads_sub64_heads_and_forwards_topk_length(
     num_heads: int, expected_padded: int
 ) -> None:
     torch = pytest.importorskip("torch")
     seen: dict[str, object] = {}
 
-    def fake_kernel_builder(padded_heads, d_v, tail_dim, topk, *, sm_scale, num_stages):
-        seen["builder_args"] = (padded_heads, d_v, tail_dim, topk, sm_scale, num_stages)
+    def fake_kernel_builder(
+        padded_heads,
+        d_v,
+        tail_dim,
+        topk,
+        *,
+        kv_group,
+        sm_scale,
+        num_stages,
+        has_topk_length,
+    ):
+        seen["builder_args"] = (
+            padded_heads,
+            d_v,
+            tail_dim,
+            topk,
+            kv_group,
+            sm_scale,
+            num_stages,
+            has_topk_length,
+        )
 
-        def run(q_3d, kv_3d, idx_3d):
+        def run(q_3d, kv_3d, idx_3d, topk_len_3d):
             del kv_3d
             seen["q_shape"] = tuple(q_3d.shape)
-            seen["idx"] = idx_3d.clone()
+            seen["idx_data_ptr"] = idx_3d.data_ptr()
+            seen["topk_len"] = topk_len_3d.clone()
             out = torch.arange(
                 q_3d.shape[1] * q_3d.shape[2] * d_v, dtype=torch.float32
             ).reshape(1, q_3d.shape[1], q_3d.shape[2], d_v)
@@ -108,6 +128,9 @@ def test_sparse_mla_fwd_bf16_pads_sub64_heads_and_masks_topk_length(
         "sparse_mla_fwd_bf16",
         {
             "torch": torch,
+            "_dummy_topk_length": lambda dev, kvg: torch.zeros(
+                (1, 1, kvg), dtype=torch.int32, device=dev
+            ),
             "musa_sparse_attention_fwd_kernel_v1": fake_kernel_builder,
         },
     )
@@ -120,14 +143,18 @@ def test_sparse_mla_fwd_bf16_pads_sub64_heads_and_masks_topk_length(
     out = fn(q, kv, indices, 0.25, d_v=512, topk_length=topk_length)
     assert out.shape == (3, num_heads, 512)
     assert out.is_contiguous()
-    assert seen["builder_args"] == (expected_padded, 512, 64, 2048, 0.25, 0)
+    assert seen["builder_args"] == (expected_padded, 512, 64, 2048, 1, 0.25, 0, True)
     assert seen["q_shape"] == (1, 3, expected_padded, 576)
+    # Indices must not be copied when topk_length is handled in-kernel.
+    assert seen["idx_data_ptr"] == indices.data_ptr()
+    assert torch.equal(
+        seen["topk_len"], torch.tensor([[[0], [5], [2048]]], dtype=torch.int32)
+    )
 
-    masked_idx = seen["idx"]
-    assert torch.all(masked_idx[0, 0] == -1)
-    assert torch.all(masked_idx[0, 1, 0, :5] == 1)
-    assert torch.all(masked_idx[0, 1, 0, 5:] == -1)
-    assert torch.all(masked_idx[0, 2, 0] == 1)
+    out_no_len = fn(q, kv, indices, 0.25, d_v=512, topk_length=None)
+    assert out_no_len.shape == (3, num_heads, 512)
+    assert seen["builder_args"] == (expected_padded, 512, 64, 2048, 1, 0.25, 0, False)
+    assert seen["topk_len"].shape == (1, 1, 1)
 
 
 @pytest.mark.parametrize("num_heads", [16, 32, 64])

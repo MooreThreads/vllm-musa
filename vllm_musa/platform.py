@@ -926,27 +926,14 @@ class MtmlMUSAPlatform(MUSAPlatformBase):
     @classmethod
     @cache
     @with_mtml_context
-    def _get_physical_device_capability(
-        cls, physical_device_id: int = 0
-    ) -> DeviceCapability | None:
+    def get_device_capability(cls, device_id: int = 0) -> DeviceCapability | None:
         try:
+            physical_device_id = cls.device_id_to_physical_device_id(device_id)
             handle = pynvml.nvmlDeviceGetHandleByIndex(physical_device_id)
             major, minor = pynvml.nvmlDeviceGetCudaComputeCapability(handle)
             return DeviceCapability(major=major, minor=minor)
         except (RuntimeError, pynvml.NVMLError):
             return None
-
-    @classmethod
-    def get_device_capability(cls, device_id: int = 0) -> DeviceCapability | None:
-        physical_device_id = cls.device_id_to_physical_device_id(device_id)
-        return cls._get_physical_device_capability(physical_device_id)
-
-    get_device_capability.__func__.cache_clear = (  # type: ignore[attr-defined]
-        _get_physical_device_capability.__func__.cache_clear  # type: ignore[attr-defined]
-    )
-    get_device_capability.__func__.cache_info = (  # type: ignore[attr-defined]
-        _get_physical_device_capability.__func__.cache_info  # type: ignore[attr-defined]
-    )
 
     @classmethod
     def has_device_capability(
