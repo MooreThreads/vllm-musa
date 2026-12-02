@@ -71,6 +71,8 @@ constexpr int kRadixBins = 256;
 constexpr int kRadixHistGroups = 4;
 constexpr int kRadixCandidates = 4096;
 constexpr int kRadixTies = 512;
+static_assert(kRadixThreads * 4 >= kMaxTopK,
+              "four remap items per thread must cover the maximum top-k");
 static_assert(kRadixCandidates >= kMaxTopK,
               "candidate storage must fit the selected columns");
 static_assert(kRadixThreads == 2 * kThreads,
