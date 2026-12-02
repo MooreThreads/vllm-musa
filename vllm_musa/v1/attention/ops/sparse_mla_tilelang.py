@@ -1,16 +1,15 @@
-# MUSA sparse-MLA attention via SGLang's MUSA-tuned TileLang kernel.
-# Kernel = musa_sparse_attention_fwd_kernel_v1, verbatim from
-# sglang/srt/layers/attention/nsa/tilelang_kernel.py:402-614 (annotate_layout
-# per-GEMM fixes the KV_shared layout conflict on MUSA tilelang).
+# MUSA sparse-MLA prefill attention via TileLang.
+
+import functools
 
 import tilelang
 import tilelang.language as T
 import torch
 
 tilelang.set_log_level("WARNING")
-tilelang.disable_cache()
 
 
+@functools.lru_cache(maxsize=16)
 @tilelang.jit(
     out_idx=[-1],
     pass_configs={
@@ -77,19 +76,13 @@ def musa_sparse_attention_fwd_kernel_v1(
     accum_dtype = "float"
 
     H = head_kv
-    padded_H = max(tilelang.math.next_power_of_2(head_kv), 64)
-    if padded_H != H:
-        assert kv_group == 1
+    assert H >= 64 and H % 64 == 0, f"kernel requires head_kv % 64 == 0, got {H}"
     BI = block_I
     NI = tilelang.cdiv(topk, block_I)
     D = dim
     D_tail = tail_dim
-    if head_kv > 64:
-        assert head_kv % 64 == 0
-        REPLICATE_H = head_kv // 64
-    else:
-        REPLICATE_H = 1
-    H_per_block = padded_H if REPLICATE_H == 1 else 64
+    REPLICATE_H = H // 64
+    H_per_block = 64
 
     @T.prim_func
     def main(
@@ -124,7 +117,7 @@ def musa_sparse_attention_fwd_kernel_v1(
 
             b_i, g_i = by, bz
             s_i = bx if REPLICATE_H == 1 else (bx // REPLICATE_H)
-            H0 = g_i * padded_H + (0 if REPLICATE_H == 1 else (bx % REPLICATE_H) * 64)
+            H0 = g_i * H + (0 if REPLICATE_H == 1 else (bx % REPLICATE_H) * 64)
             H1 = H0 + H_per_block
 
             T.copy(Q[b_i, s_i, H0:H1, :D], Q_shared, force_async_copy=True)
@@ -195,31 +188,44 @@ def musa_sparse_attention_fwd_kernel_v1(
                     KV_shared[bi_i, d_i] = KV[b_i, kv_indices[bi_i], g_i, d_i]
                 T.gemm(S_shared, KV_shared, acc_o, policy=T.GemmWarpPolicy.FullRow)
 
-            for h_i, d_i in T.Parallel(H_per_block, D):
-                acc_o[h_i, d_i] /= sumexp[h_i]
             for h_i in T.Parallel(H_per_block):
-                sumexp[h_i] = T.log2(sumexp[h_i]) + m_i[h_i] * sm_scale
+                alpha[h_i] = T.if_then_else(sumexp[h_i] > 0, 1.0 / sumexp[h_i], 0.0)
+            for h_i, d_i in T.Parallel(H_per_block, D):
+                acc_o[h_i, d_i] = acc_o[h_i, d_i] * alpha[h_i]
             T.copy(acc_o, Output[b_i, s_i, H0:H1, :])
 
     return main
 
 
 def sparse_mla_fwd_bf16(q, kv, indices, sm_scale, d_v=512, topk_length=None):
-    # The v0.24 sparse-MLA wrapper always forwards ``topk_length``.  This
-    # kernel masks padded entries directly from negative indices, so the
-    # explicit lengths are not needed, but the argument remains part of the
-    # backend contract.
-    del topk_length
-    num_heads = q.shape[1]
-    dim = q.shape[2]
+    num_tokens, num_heads, dim = q.shape
+    if num_tokens == 0:
+        return q.new_empty((0, num_heads, d_v))
+    if num_heads <= 0:
+        raise ValueError(f"num_heads must be positive, got {num_heads}")
     tail_dim = dim - d_v
     topk = indices.shape[-1]
     assert topk == 2048, f"kernel requires topk==2048, got {topk}"
+
+    if topk_length is not None:
+        limits = topk_length.reshape(num_tokens, indices.shape[1], 1)
+        cols = torch.arange(topk, device=indices.device, dtype=torch.int32)
+        indices = torch.where(cols < limits, indices, -1)
+
+    padded_heads = ((num_heads + 63) // 64) * 64
+    if padded_heads != num_heads:
+        q_in = q.new_zeros((num_tokens, padded_heads, dim))
+        q_in[:, :num_heads, :] = q
+    else:
+        q_in = q
+
     kernel = musa_sparse_attention_fwd_kernel_v1(
-        num_heads, d_v, tail_dim, topk, sm_scale=sm_scale, num_stages=0
+        padded_heads, d_v, tail_dim, topk, sm_scale=sm_scale, num_stages=0
     )
-    out = kernel(q.unsqueeze(0), kv.unsqueeze(0), indices.unsqueeze(0))
-    return out.squeeze(0)
+    out = kernel(q_in.unsqueeze(0), kv.unsqueeze(0), indices.unsqueeze(0)).squeeze(0)
+    if padded_heads != num_heads:
+        return out[:, :num_heads, :].contiguous()
+    return out
 
 
 _PREWARMED = set()
