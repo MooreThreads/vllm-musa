@@ -50,6 +50,13 @@
       "validation_required": "Check DeepSeek-V4 C4 on MUSA."
     },
     {
+      "legacy_id": "0108",
+      "disposition": "canceled",
+      "owners": [],
+      "rationale": "Qwen3-VL vision-block graph capture was carried from v0.28 and is canceled on v0.32: the vision encoder runs the ordinary path.",
+      "validation_required": "Qwen3-VL/Qwen3.5 multimodal smoke on the ordinary encoder path."
+    },
+    {
       "legacy_id": "0114",
       "disposition": "superseded",
       "owners": [
@@ -107,6 +114,13 @@
       ],
       "rationale": "Stochastic rejection predicate is part of scalarized rejection.",
       "validation_required": "Speculative rejection test on MUSA."
+    },
+    {
+      "legacy_id": "0131",
+      "disposition": "canceled",
+      "owners": [],
+      "rationale": "The DeepSeek-V4 Model Runner V1 pin was carried from v0.28 and is canceled on v0.32: DeepseekV32, DeepseekV4 and GlmMoeDsa default to Model Runner V2.",
+      "validation_required": "DeepSeek-V4.1 and GLM-5.3 on Model Runner V2, including MTP with async scheduling and PP2."
     },
     {
       "legacy_id": "0137",

@@ -243,7 +243,7 @@ per row against `vllm_musa/patches/series/` on `v0.32.0-dev`:
 | `vllm/entrypoints/launchers/cli_args.py`, `.../serve/utils/api_utils.py` (relocation sources) | untouched |
 | `vllm/v1/sample/ops/topk_topp_sampler.py` | untouched by the series; rebound at runtime, see above |
 | `vllm/v1/attention/backends/utils.py` (adapter's host) | patched by `0164`, which adds `get_kv_cache_layout`/`set_kv_cache_layout` -- different names, and the adapter only adds one |
-| `vllm/config/vllm.py` (capability row) | patched by `0110` and `0172`, neither of which touches `adjust_dcp_kv_cache_interleave_size` |
+| `vllm/config/vllm.py` (capability row) | untouched |
 | `vllm/v1/worker/gpu/dp_utils.py` (capability row) | untouched |
 | `vllm/v1/worker/gpu/warmup.py` (adapter's host) | untouched |
 

@@ -71,7 +71,7 @@ def test_report(ms, capsys):
 
 
 #: Series length this branch is built on; bump it with the series.
-SERIES_LENGTH = 225
+SERIES_LENGTH = 222
 
 
 def test_report_metadata_and_gate_rejects_stale_metadata(ms, capsys, monkeypatch):
@@ -79,7 +79,7 @@ def test_report_metadata_and_gate_rejects_stale_metadata(ms, capsys, monkeypatch
     assert ms.main(["report", "--metadata"]) == 0
     output = capsys.readouterr().out
     assert f"{SERIES_LENGTH} patches" in output
-    assert "24 legacy omissions" in output
+    assert "26 legacy omissions" in output
     assert "not pass claims" in output
 
     actual = ms._metadata_result()
@@ -256,7 +256,7 @@ def test_regen_replaces_series_and_prunes_stale_files(
     series_dir = tmp_path / "series"
     series_dir.mkdir()
     (series_dir / "README.md").write_text("keep me\n")
-    (series_dir / "0098-stale.patch").write_text("stale\n")
+    (series_dir / "0099-stale.patch").write_text("stale\n")
     monkeypatch.setattr(ms, "WORKDIR", workdir)
     monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
     monkeypatch.setattr(ms, "_default_target", lambda: base)

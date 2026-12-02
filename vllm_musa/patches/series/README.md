@@ -6,7 +6,7 @@ Build-time source patches are separate from the runtime registrations in
 `vllm_musa/patches/`.
 
 The versioned sidecars in `../metadata/` are advisory indexes, not application
-instructions: `legacy-lineage.json` records the 24 v0.28 numbers without a
+instructions: `legacy-lineage.json` records the 26 v0.28 numbers without a
 separate current entry and their remaining validation; `patch-groups.json`
 assigns each current patch one primary functional owner and lists the checks
 required by that group. Cross-group `depends_on` references do not change
@@ -39,7 +39,7 @@ scoped to the exact pin, series and environment.
 
 The first 162 patches follow the v0.28 source-patch ancestry, including
 follow-up changes carried in independent v0.32 patches. This is not a
-one-to-one legacy series: 24 of the 192 old patch numbers have no separate
+one-to-one legacy series: 26 of the 192 old patch numbers have no separate
 entry. Five independently maintainable changes that were folded into earlier
 entries now follow their prerequisites at the old relative positions: old
 `0084`, `0111`, `0112`, `0122`, and `0146`. Other same-file changes stay
@@ -85,8 +85,8 @@ dispatcher (`0186`), which replaces the original top-k call directly. Neither
 intermediate patch has its own entry. This records the final v0.32 source
 result, not equivalence across all v0.28 runtime paths.
 
-The 24 old numbers without their own entry are accounted for below. The
-comparison is against the pinned vLLM tree after all 204 patches, not a
+The 26 old numbers without their own entry are accounted for below. The
+comparison is against the pinned vLLM tree after the full series, not a
 model-level regression. “Folded” identifies the owner of the final source
 change, not proof of equivalent runtime behavior. A blocked/unverified row is
 not a canceled feature and must not be restored verbatim without an adapted
@@ -94,28 +94,30 @@ contract and regression.
 
 | v0.28 | Disposition / v0.32 source evidence | Validation still needed |
 | --- | --- | --- |
-| `0065` | Intermediate Triton grouping is directly provided by compiler fix `0172`. | No separate intermediate patch needed. |
+| `0065` | Intermediate Triton grouping is directly provided by compiler fix `0167`. | No separate intermediate patch needed. |
 | `0069` | Sparse MLA zero-offset allocation is absent: `kv_cache_utils.py` now packs per-spec `offset=byte_offset` into shared tensors, exposed by `kv_cache_interface.py` as strided views. | MATE sparse decode with multiple blocks and a nonzero spec offset; do not force zero offset on the shared allocation. |
 | `0088` | Installed pinned-vLLM planner APIs (CPU-only, MUSA predicate forced) expose dedicated-pool accounting inconsistent with shared-pool precheck, override and auto-fit. A probe derived from a local 64-layer Qwen3.5 dense config (48 linear, 16 full-attention layers; TP=8, BF16; no prefix cache; model-length cap 2048; `max_num_seqs=4`) computes GDN state shapes and dtypes with vLLM calculators: Mamba page 204,288 bytes and attention page 65,536 bytes before LBNHC unification. Grouping produces three bare 16-layer Mamba groups and one 16-layer attention group (pages unified to 204,288 bytes), so separate pools are eligible. At 120,000,000 bytes the shared-pool precheck passes (114,401,280 bytes plus a 3,268,608-byte null block), but planning yields just 21 attention blocks (20 usable); default full-ISL admission fails for a 2048-token prompt needing 32 attention blocks. At 156,000,000 bytes the planner yields 32 (31 usable) and admission still fails; at 160,000,000 bytes it yields 33 (32 usable) and admission succeeds. The earlier 16-token Mamba-block-size fixture's first-chunk refusal was an unsupported `none`-mode artifact. Two ranks use the minimum budget consistently; a 129-block override can be rejected by shared-pool accounting despite fitting dedicated-pool geometry. Connectors exclude separate pooling. | Align dedicated-pool memory/override/auto-fit checks with actual per-pool allocations and null blocks; run a fully instantiated Qwen model config and MUSA scheduler/model regression. Config-derived CPU specs with offline mocks are not model-serving proof. |
 | `0089` | The 288-thread small-batch MoE alignment scan was not carried into the relocated `csrc/moe/moe_align_sum_kernels.cu` (1024-thread path). | Performance opportunity, not an established correctness failure; profile small-batch Qwen MoE first. |
 | `0090` | Folded into DeepSeek-V4 attention `0014` (small-M FP32 score GEMM dispatch). | Check the model's score path on MUSA. |
-| `0093` | Folded into sparse-compressor `0138` (C4 indexer compression). | Check the DeepSeek-V4 C4 path on MUSA. |
-| `0114` | Old regular-ABI `csrc/cuda_view.cu` is replaced by `0163`'s `csrc/musa_cuda_view.cu` and `_C` registration; `setup.py` builds both regular-ABI sources. | Native build/import and pinned-memory CPU-offload view smoke; not a source-level no-op. |
+| `0093` | Folded into sparse-compressor `0133` (C4 indexer compression). | Check the DeepSeek-V4 C4 path on MUSA. |
+| `0108` | Qwen3-VL vision-block graph capture was carried from v0.28 and is canceled on v0.32: the vision encoder runs the ordinary path, so there is no capturing entry. | Qwen3-VL/Qwen3.5 multimodal smoke on the ordinary encoder path. |
+| `0114` | Old regular-ABI `csrc/cuda_view.cu` is replaced by `0158`'s `csrc/musa_cuda_view.cu` and `_C` registration; `setup.py` builds both regular-ABI sources. | Native build/import and pinned-memory CPU-offload view smoke; not a source-level no-op. |
 | `0115` | Relocated MoE helper includes belong to the regular-ABI MoE build adaptation `0061`. | Native extension build. |
 | `0116` | Pinned `csrc/torch_bindings.cpp` registers `_C_cuda_utils` schemas and implementations; `setup.py` links `cuda_utils_kernels.cu` into the stable extension. | Native build and op invocation. |
-| `0118` | Folded into Triton/Gluon import compatibility `0105`. | Import with the installed Triton distribution. |
+| `0118` | Folded into Triton/Gluon import compatibility `0104`. | Import with the installed Triton distribution. |
 | `0119` | The v0.32 runner already passes `num_scheduled_tokens_np` and `batch_req_state.is_prefilling_np` to `_musa_select_uniform_decode_model_inputs`; the Qwen hook checks both arrays' shapes, values and prefill state. | Source call contract matches; run Qwen uniform decode including fallback/priming. |
-| `0126` | Chained rejection predicate is folded into scalarized rejection patch `0111`. | Speculative rejection test on MUSA. |
-| `0129` | Scalarized stochastic rejection predicate is folded into scalarized rejection patch `0111`. | Speculative rejection test on MUSA. |
+| `0126` | Chained rejection predicate is folded into scalarized rejection patch `0109`. | Speculative rejection test on MUSA. |
+| `0129` | Scalarized stochastic rejection predicate is folded into scalarized rejection patch `0109`. | Speculative rejection test on MUSA. |
+| `0131` | The DeepSeek-V4 Model Runner V1 pin was carried from v0.28 and is canceled on v0.32: DeepseekV32, DeepseekV4 and GlmMoeDsa now default to Model Runner V2. | DeepSeek-V4.1 and GLM-5.3 on Model Runner V2, including MTP with async scheduling and PP2. |
 | `0137` | Dedicated Mamba pools with Mooncake were **not** restored: `_musa_separate_pool_eligible` excludes all KV connectors. The Mooncake store scheduler still owns the coordinator's shared `block_pool`. | Connector-to-pool ownership routing and hybrid P/D validation before admission. |
 | `0139` | Pinned `ModelConfig._get_transformers_backend_cls` guards empty `self.architectures` before indexing, covering the old nested-config failure. | Nested Transformers model-config test. |
-| `0140` | Coupled SSD shape-key/pruning and tile adaptation lives in `0137`; splitting the fixed autotune table would leave a temporary single-tile contract. | SSD shape and model test. |
+| `0140` | Coupled SSD shape-key/pruning and tile adaptation lives in `0132`; splitting the fixed autotune table would leave a temporary single-tile contract. | SSD shape and model test. |
 | `0148` | MTP metadata ownership is folded into proposer `0030`. | Async MTP lifecycle test. |
 | `0158` | Recent-indexer metadata removal is an intermediate change canceled by the later attention-layer adaptation. | Check final learned-indexer dispatch; do not replay the temporary deletion. |
-| `0161` | Learned decode graph guard belongs to MUSA attention-layer adaptation `0174`. | Captured DeepSeek-V4 learned-indexer decode. |
-| `0162` | Learned paged-MQA decode belongs to sparse indexer `0013`/`0080`. | Captured DeepSeek-V4 paged-MQA decode. |
+| `0161` | Learned decode graph guard belongs to MUSA attention-layer adaptation `0169`. | Captured DeepSeek-V4 learned-indexer decode. |
+| `0162` | Learned paged-MQA decode belongs to sparse indexer `0013`/`0079`. | Captured DeepSeek-V4 paged-MQA decode. |
 | `0175` | Pinned `gather_batch_req_state` now sets `prefill_runs_as_decode_np` for a one-token extension over existing context (excluding PCP), passes `decode_graph_eligible` to graph selection, and keeps `has_prefill` for input preparation. | Existing final-prompt graph test needs installed vLLM; confirm padded-draft and PCP cases on MUSA. |
-| `0177` | Intermediate top-k selector is replaced directly by staged indexer dispatch `0192`. | No separate intermediate patch needed. |
+| `0177` | Intermediate top-k selector is replaced directly by staged indexer dispatch `0186`. | No separate intermediate patch needed. |
 | `0186` | Pinned `triton_w4a16_gemm` calls `torch.ops.vllm.triton_w4a16_gemm`; its registered implementation chooses M-dependent tiles and split-K at invocation. | Compile/capture with distinct runtime M values; source registration alone does not prove tile correctness. |
 | `0192` | Old hybrid attention page-64/alignment fast path has no proven equivalent across the new grouping and Mamba layouts. | Supported hybrid configuration, group pages/addresses and MUSA model run. |
 
@@ -227,7 +229,6 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0095-perf-specialize-Qwen3.6-BF16-W1-tile-at-C25.patch` | v0.28 0105 | perf: specialize Qwen3.6 BF16 W1 tile at C25 |
 | `0096-MUSA-preserve-DeepSeek-V4-MTP-sparse-prefill-headroo.patch` | v0.28 0106 | preserve DeepSeek-V4 MTP sparse-prefill headroom |
 | `0097-MUSA-fence-DeepSeek-V4-MTP-mixed-prefill-queues.patch` | v0.28 0107 | fence DeepSeek-V4 MTP mixed prefill queues |
-| `0098-perf-capture-Qwen3-VL-vision-blocks-on-MUSA.patch` | v0.28 0108 | perf: capture Qwen3-VL vision blocks on MUSA |
 | `0099-fix-avoid-CUDA-FA2-import-on-MUSA.patch` | v0.28 0109 | fix: avoid CUDA FA2 import on MUSA |
 | `0100-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec.patch` | v0.28 0110 | keep DeepSeek-V4 aux-stream overlap in FULL decode graphs |
 | `0101-MUSA-enable-Qwen3.5-shared-fold-for-TP-only-MoE.patch` | v0.28 0111 | enable Qwen3.5 shared fold for TP-only MoE |
@@ -239,7 +240,6 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0107-MUSA-restore-component-memory-accounting-for-profili.patch` | v0.28 0123 | restore component memory accounting for profiling |
 | `0108-MUSA-route-DSV4-prenorm-through-MATE-DeepGEMM.patch` | v0.28 0124 | route DSV4 prenorm through MATE DeepGEMM |
 | `0109-MUSA-make-rejection-sampling-predicates-scalar-on-Tr.patch` | v0.28 0125 + v0.28 0127 + v0.28 0128 | MUSA: make rejection sampling predicates scalar on Triton |
-| `0110-MUSA-keep-DeepSeek-V4-on-MRV1-by-default.patch` | v0.28 0131 | keep DeepSeek-V4 on MRV1 by default |
 | `0111-MUSA-keep-DeepSeek-V4-hc_head-on-fused-TileLang.patch` | v0.28 0132 | keep DeepSeek-V4 hc_head on fused TileLang |
 | `0112-MUSA-make-DeepEP-Buffer-shutdown-cleanup-compatible.patch` | v0.28 0133 | make DeepEP Buffer shutdown cleanup compatible |
 | `0113-MUSA-bypass-grouped-DeepGEMM-UE8M0-cast-on-MATE-0.2..patch` | v0.28 0134 | bypass grouped DeepGEMM UE8M0 cast on MATE 0.2.6 |
@@ -301,7 +301,6 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0169-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch` | v0.32 new/updated | carry the DeepSeek-V4 MUSA paths onto the attention layer |
 | `0170-MUSA-fix-warmup-and-runner-helper-references.patch` | v0.32 new/updated | fix warmup and runner helper references |
 | `0171-MUSA-keep-MoE-shared-experts-on-the-compute-stream.patch` | v0.32 new/updated | keep MoE shared experts on the compute stream |
-| `0172-MUSA-keep-V2-only-configurations-on-Model-Runner-V2.patch` | v0.32 new/updated | keep V2-only configurations on Model Runner V2 |
 | `0173-MUSA-compile-the-watermark-Philox-helper-on-Triton-3.patch` | v0.32 new/updated | compile the watermark Philox helper on Triton 3.2 |
 | `0174-MUSA-enable-DeepSeek-V4.1-Engram-on-MUSA.patch` | v0.32 new/updated | enable DeepSeek-V4.1 Engram on MUSA |
 | `0175-MUSA-route-DeepSeek-V4.1-attention-through-the-MUSA-.patch` | v0.32 new/updated | route DeepSeek-V4.1 attention through the MUSA paths |
@@ -327,7 +326,6 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0195-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec.patch` | v0.32 new/updated | keep DeepSeek-V4 aux-stream overlap in FULL decode graphs |
 | `0196-MUSA-run-on-Python-3.10.patch` | v0.32 new/updated | run on Python 3.10 |
 | `0197-MUSA-keep-the-allocator-settings-while-loading-weigh.patch` | v0.32 new/updated | keep the allocator settings while loading weights |
-
 | `0198-MUSA-run-the-DiffusionGemma-read-tests-on-MUSA.patch` | v0.32 upstream update | run the DiffusionGemma read tests on MUSA |
 | `0199-MUSA-handle-expandable-segments-around-graph-capture.patch` | v0.32 upstream update | handle expandable segments around graph capture |
 | `0200-MUSA-route-Mamba2-SSD-to-FlashInfer.patch` | v0.32 new | route the Mamba2 SSD/`--mamba-backend flashinfer` prefill to MATE's `flashinfer.mamba` |
@@ -372,7 +370,7 @@ Candidate-only scoring is selected whenever its width is smaller than the dense
 window, and eligible prefill query rows are sharded across TP ranks. These
 decisions do not require environment-variable overrides.
 
-Currently **225 patches** and **2 upstream entries** in `upstream/`.
+Currently **222 patches** and **2 upstream entries** in `upstream/`.
 
 The candidate is rebased onto vllm-musa `a1153f9f` with the same immutable
 vLLM pin. Independent application of upstream's original 58-patch chain and
