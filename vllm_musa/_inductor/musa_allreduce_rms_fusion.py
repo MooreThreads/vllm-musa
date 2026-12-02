@@ -84,14 +84,30 @@ def _rms_input_weight_supported_dtype(match: pm.Match) -> bool:
             return False
         if not isinstance(x, fx.Node) or not isinstance(weight, fx.Node):
             return True
-        x_dtype = x.meta["val"].dtype
-        weight_dtype = weight.meta["val"].dtype
-        supported = x_dtype in (torch.float16, torch.bfloat16) and weight_dtype in (
-            x_dtype,
-            torch.float32,
+        x_val = x.meta["val"]
+        weight_val = weight.meta["val"]
+        x_dtype = x_val.dtype
+        weight_dtype = weight_val.dtype
+        supported = (
+            x_val.dim() == 2
+            and weight_val.dim() == 1
+            and x_val.shape[-1] > 0
+            and x_val.shape[-1] % 8 == 0
+            and x_val.shape[-1] <= 16384
+            and x_val.shape[-1] == weight_val.numel()
+            and x_val.is_contiguous()
+            and weight_val.is_contiguous()
+            and x_dtype in (torch.float16, torch.bfloat16)
+            and weight_dtype in (x_dtype, torch.float32)
         )
         if isinstance(residual, fx.Node):
-            supported = supported and residual.meta["val"].dtype == x_dtype
+            res_val = residual.meta["val"]
+            supported = (
+                supported
+                and res_val.dtype == x_dtype
+                and res_val.shape == x_val.shape
+                and res_val.is_contiguous()
+            )
         return supported
     return True
 
@@ -106,12 +122,14 @@ class MusaAllReduceRMSNormPattern:
         device: str | None,
         group_name: str,
         comm_id: int,
+        jit_comm_id: int | None = None,
     ) -> None:
         self.epsilon = epsilon
         self.dtype = dtype
         self.device = device
         self.group_name = group_name
         self.comm_id = comm_id
+        self.jit_comm_id = comm_id if jit_comm_id is None else jit_comm_id
 
     def empty(self, *args: Any, **kwargs: Any) -> torch.Tensor:
         return torch.empty(*args, dtype=self.dtype, device=self.device, **kwargs)
@@ -120,12 +138,22 @@ class MusaAllReduceRMSNormPattern:
         return [self.empty(5, 16), self.empty(16)]
 
     def register(self, pm_pass: PatternMatcherPass) -> None:
-        def pattern(
+        def collective_pattern(
             input: torch.Tensor, weight: torch.Tensor
         ) -> tuple[torch.Tensor, torch.Tensor]:
             allreduce_output = torch.ops.vllm.all_reduce.default(
                 input,
                 group_name=self.group_name,
+            )
+            rms = vllm.ir.ops.rms_norm(allreduce_output, weight, self.epsilon)
+            return rms, allreduce_output
+
+        def jit_car_pattern(
+            input: torch.Tensor, weight: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            allreduce_output = torch.ops.vllm.musa_jit_custom_all_reduce.default(
+                input,
+                self.jit_comm_id,
             )
             rms = vllm.ir.ops.rms_norm(allreduce_output, weight, self.epsilon)
             return rms, allreduce_output
@@ -141,14 +169,24 @@ class MusaAllReduceRMSNormPattern:
             )
             return rms, allreduce_output
 
-        pm.register_replacement(
-            pattern,
-            replacement,
-            self.get_inputs(),
-            pm.fwd_only,
-            pm_pass,
-            extra_check=_rms_input_weight_supported_dtype,
-        )
+        first_return_only = lambda fn: lambda a, b: fn(a, b)[0]
+        for pat in (jit_car_pattern, collective_pattern):
+            pm.register_replacement(
+                first_return_only(pat),  # type: ignore[no-untyped-call]
+                first_return_only(replacement),  # type: ignore[no-untyped-call]
+                self.get_inputs(),
+                pm.fwd_only,
+                pm_pass,
+                extra_check=_rms_input_weight_supported_dtype,
+            )
+            pm.register_replacement(
+                pat,
+                replacement,
+                self.get_inputs(),
+                pm.fwd_only,
+                pm_pass,
+                extra_check=_rms_input_weight_supported_dtype,
+            )
 
 
 class MusaAllReduceResidualRMSNormPattern:
@@ -380,6 +418,7 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
                 self.device,
                 self.group_name,
                 self.comm_id,
+                self.jit_comm_id,
             ).register(self.patterns)
             torch._inductor.pattern_matcher._seen_patterns.clear()
 
@@ -813,8 +852,5 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
             graph
         )
         manual_count = manual_no_raw + manual_raw
-        if manual_count:
-            self.matched_count = manual_count
-            return
-
-        self.matched_count = self.patterns.apply(graph)
+        pattern_count = self.patterns.apply(graph)
+        self.matched_count = manual_count + pattern_count

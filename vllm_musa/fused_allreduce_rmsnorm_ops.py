@@ -11,7 +11,11 @@ all-reduced tensor for the residual path.
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
+import torch.distributed as dist
+import vllm.ir.ops
 from vllm.logger import init_logger
 from vllm.utils.torch_utils import direct_register_custom_op
 
@@ -20,6 +24,17 @@ from vllm_musa.distributed.device_communicators.musa_jit_custom_all_reduce impor
 )
 
 logger = init_logger(__name__)
+
+
+def _collective_all_reduce_fallback(
+    comm: Any, input: torch.Tensor
+) -> torch.Tensor | None:
+    group = getattr(comm, "group", None)
+    if group is None:
+        return None
+    reduced = input.contiguous().clone()
+    dist.all_reduce(reduced, group=group)
+    return reduced
 
 
 def _musa_fused_allreduce_rms_norm_impl(
@@ -31,12 +46,16 @@ def _musa_fused_allreduce_rms_norm_impl(
     """Runtime implementation: use the registered MUSA JIT fused kernel."""
     comm = get_musa_jit_custom_allreduce_comm(comm_id)
     result = comm.fused_allreduce_rmsnorm(input, weight, float(eps))
-    if result is None:
-        raise RuntimeError(
-            "MUSA fused allreduce-rmsnorm requires the registered communicator "
-            "to accept this tensor for fused custom all-reduce + RMSNorm"
-        )
-    return result
+    if result is not None:
+        return result
+    reduced = _collective_all_reduce_fallback(comm, input)
+    if reduced is not None:
+        rms = vllm.ir.ops.rms_norm(reduced, weight, float(eps))
+        return rms, reduced
+    raise RuntimeError(
+        "MUSA fused allreduce-rmsnorm requires the registered communicator "
+        "to accept this tensor for fused custom all-reduce + RMSNorm"
+    )
 
 
 def _musa_fused_allreduce_rms_norm_fake(
@@ -59,21 +78,25 @@ def _musa_fused_allreduce_residual_rms_norm_impl(
     """Runtime implementation: use the registered MUSA JIT residual fused kernel."""
     comm = get_musa_jit_custom_allreduce_comm(comm_id)
     result = comm.fused_allreduce_residual_rmsnorm(input, residual, weight, float(eps))
-    if result is None:
-        reason_fn = getattr(
-            comm, "reject_fused_allreduce_residual_rmsnorm_reason", None
+    if result is not None:
+        return result
+    reduced = _collective_all_reduce_fallback(comm, input)
+    if reduced is not None:
+        rms, residual_out = vllm.ir.ops.fused_add_rms_norm(
+            reduced.clone(), residual.clone(), weight, float(eps)
         )
-        reason = (
-            reason_fn(input, residual, weight)
-            if callable(reason_fn)
-            else "registered communicator did not provide a rejection reason"
-        )
-        raise RuntimeError(
-            "MUSA fused allreduce-residual-rmsnorm requires the registered "
-            "communicator to accept these tensors for fused custom all-reduce + "
-            f"residual + RMSNorm; rejection reason: {reason}"
-        )
-    return result
+        return rms, residual_out, reduced
+    reason_fn = getattr(comm, "reject_fused_allreduce_residual_rmsnorm_reason", None)
+    reason = (
+        reason_fn(input, residual, weight)
+        if callable(reason_fn)
+        else "registered communicator did not provide a rejection reason"
+    )
+    raise RuntimeError(
+        "MUSA fused allreduce-residual-rmsnorm requires the registered "
+        "communicator to accept these tensors for fused custom all-reduce + "
+        f"residual + RMSNorm; rejection reason: {reason}"
+    )
 
 
 def _musa_fused_allreduce_residual_rms_norm_no_raw_impl(
@@ -88,21 +111,25 @@ def _musa_fused_allreduce_residual_rms_norm_no_raw_impl(
     result = comm.fused_allreduce_residual_rmsnorm_no_raw(
         input, residual, weight, float(eps)
     )
-    if result is None:
-        reason_fn = getattr(
-            comm, "reject_fused_allreduce_residual_rmsnorm_reason", None
+    if result is not None:
+        return result
+    reduced = _collective_all_reduce_fallback(comm, input)
+    if reduced is not None:
+        rms, residual_out = vllm.ir.ops.fused_add_rms_norm(
+            reduced, residual.clone(), weight, float(eps)
         )
-        reason = (
-            reason_fn(input, residual, weight)
-            if callable(reason_fn)
-            else "registered communicator did not provide a rejection reason"
-        )
-        raise RuntimeError(
-            "MUSA fused allreduce-residual-rmsnorm no-raw requires the registered "
-            "communicator to accept these tensors for fused custom all-reduce + "
-            f"residual + RMSNorm; rejection reason: {reason}"
-        )
-    return result
+        return rms, residual_out
+    reason_fn = getattr(comm, "reject_fused_allreduce_residual_rmsnorm_reason", None)
+    reason = (
+        reason_fn(input, residual, weight)
+        if callable(reason_fn)
+        else "registered communicator did not provide a rejection reason"
+    )
+    raise RuntimeError(
+        "MUSA fused allreduce-residual-rmsnorm no-raw requires the registered "
+        "communicator to accept these tensors for fused custom all-reduce + "
+        f"residual + RMSNorm; rejection reason: {reason}"
+    )
 
 
 def _musa_fused_allreduce_residual_rms_norm_fake(
