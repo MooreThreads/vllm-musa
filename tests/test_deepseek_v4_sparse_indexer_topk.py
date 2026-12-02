@@ -187,8 +187,9 @@ def test_windowed_topk_keeps_the_lowest_tied_positions(
 @pytest.mark.parametrize(
     ("block_size", "topk", "index_dtype"), [(8, 512, "int32"), (16, 2048, "int64")]
 )
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_fused_remap_preserves_selected_order_and_padding(
-    block_size, topk, index_dtype
+    block_size, topk, index_dtype, dtype
 ):
     torch = pytest.importorskip("torch")
     if not (hasattr(torch, "musa") and torch.musa.is_available()):
@@ -197,7 +198,7 @@ def test_fused_remap_preserves_selected_order_and_padding(
 
     rows, width = 5, 16384
     cols = torch.arange(width, device="musa", dtype=torch.int32)
-    logits = (cols % 17).float().repeat(rows, 1)
+    logits = (cols % 17).to(getattr(torch, dtype)).repeat(rows, 1)
     # A full row of tied winners overflows the radix candidate stage.
     logits[-1] = 1
     logits[:, ::3] = -float("inf")

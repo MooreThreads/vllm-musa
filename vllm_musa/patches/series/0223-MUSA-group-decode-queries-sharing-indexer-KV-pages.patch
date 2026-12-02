@@ -8,10 +8,10 @@ Subject: [PATCH] MUSA: group decode queries sharing indexer KV pages
  1 file changed, 23 insertions(+)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 9820edf6af..e3ae609af2 100644
+index a76604221a..db493db2ac 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
-@@ -325,6 +325,29 @@ def _musa_try_fill_decode_topk_from_paged_logits(
+@@ -351,6 +351,29 @@ def _musa_try_fill_decode_topk_from_paged_logits(
      topk = min(int(topk_tokens), topk_indices_buffer.shape[1])
      if rows <= 0 or topk <= 0:
          return True
@@ -34,7 +34,7 @@ index 9820edf6af..e3ae609af2 100644
 +        )
 +        if logits is not None:
 +            _musa_select_indexer_topk(
-+                logits, seq_lens, topk_indices_buffer[:rows, :topk], topk
++                logits, seq_lens, topk_indices_buffer[:rows, :topk], topk, topk_backend
 +            )
 +            return True
 +

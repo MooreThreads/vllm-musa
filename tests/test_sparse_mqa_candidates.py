@@ -213,6 +213,7 @@ def _searchsorted(
 
 def _host_functions() -> dict:
     names = {
+        "_allocate_mqa_logits",
         "_sparse_width",
         "_try_deepgemm_dense_logits",
         "_fused_topk_remap_available",
@@ -933,7 +934,7 @@ def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
 def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
     scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cache_block: int
 ) -> None:
-    deep_logits = _tensor((2, 256), "fp32")
+    deep_logits = _tensor((2, 256), "bf16")
     paged_mqa = Mock(return_value=deep_logits)
     fake_deep_gemm = SimpleNamespace(
         fp8_paged_mqa_logits=paged_mqa,
@@ -955,6 +956,7 @@ def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
         scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_called_once()
         return
     paged_mqa.assert_called_once()
+    assert paged_mqa.call_args.kwargs["logits_dtype"] == "bf16"
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
     assert scoring_calls.namespace["_topk"].call_args.args[0] is deep_logits
 
@@ -1097,7 +1099,7 @@ def test_grouped_decode_declines_ambiguous_page_tables(
 
 @pytest.mark.parametrize("repeat", [1, 5])
 def test_grouped_decode_spans_128k_logits_tiles(scoring_calls, repeat):
-    rows = 515
+    rows = 1030
     num_requests = rows // 5
     per_req_lens = (
         _tensor((num_requests,), "int32", values=(5,) * num_requests)
@@ -1120,8 +1122,8 @@ def test_grouped_decode_spans_128k_logits_tiles(scoring_calls, repeat):
         per_req_decode_lens=per_req_lens,
     )
     launches = scoring_calls.kernels["_paged_grouped_mqa_kernel"].call_args_list
-    assert [call.args[-2:] for call in launches] == [(0, 512), (512, 3)]
-    assert launches[1].args[-3] == (102 if repeat == 5 else 0)
+    assert [call.args[-2:] for call in launches] == [(0, 1024), (1024, 6)]
+    assert launches[1].args[-3] == (204 if repeat == 5 else 0)
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
@@ -1146,6 +1148,22 @@ def test_fused_c_topk_remap_skips_columns_allocation_and_triton_remap(
     assert fused.call_args.args[4] is scoring_calls.inputs["output"]
     scoring_calls.namespace["_topk"].assert_not_called()
     scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_not_called()
+
+
+def test_deepselect_consumer_skips_fused_radix_and_remaps_once(scoring_calls):
+    call = scoring_calls
+    inputs = dict(call.inputs, topk_backend="deep_select")
+    fused = Mock(return_value=True)
+    call.namespace["musa_ops"].deepseek_v4_sparse_indexer_topk_remap_decode = fused
+    call.namespace["_score_and_select_rows"](**inputs)
+    fused.assert_not_called()
+    selected = call.namespace["_topk"].call_args.args
+    assert selected[-1] == "deep_select"
+    remap = call.kernels["_remap_candidate_topk_kernel"]
+    remap.assert_called_once()
+    assert remap.call_args.args[0].shape == inputs["candidates"].shape
+    assert remap.call_args.args[2] is selected[2]
+    assert remap.call_args.args[3] is inputs["output"]
 
 
 def test_unsupported_fused_remap_uses_unfused_topk(scoring_calls):
@@ -1991,5 +2009,8 @@ def test_grouped_dense_logits_match_per_row_fp8_cache(
             scale = scales[page_ids].reshape(-1)[:length]
             expected = ((k @ query[row].float().T).relu() * weights[row]).sum(1) * scale
             torch.testing.assert_close(
-                logits[row - start, :length].cpu(), expected, atol=1e-3, rtol=1e-3
+                logits[row - start, :length].float().cpu(),
+                expected,
+                atol=2e-3,
+                rtol=5e-3,
             )

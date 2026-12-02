@@ -156,6 +156,13 @@ def _store_candidate_blocks_kernel(
     )
 
 
+def _allocate_mqa_logits(query: torch.Tensor, rows: int, width: int) -> torch.Tensor:
+    row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
+    return torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)[
+        :, :width
+    ]
+
+
 def select_candidate_blocks(
     logits: torch.Tensor,
     row_starts: torch.Tensor | None,
@@ -564,6 +571,7 @@ def _try_deepgemm_dense_logits(
             schedule_metadata,
             width,
             False,
+            logits_dtype=torch.bfloat16,
         )
     except (TypeError, ValueError, NotImplementedError) as exc:
         logger.warning_once(
@@ -631,7 +639,7 @@ def try_grouped_decode_logits(
         request_ends = torch.cumsum(per_req_decode_lens, dim=0, dtype=torch.int64)
         if request_ends[-1].item() != total_rows:
             return None
-    logits = torch.empty((rows, width), device=query.device, dtype=torch.float32)
+    logits = _allocate_mqa_logits(query, rows, width)
     _paged_grouped_mqa_kernel[(stop_request - first_request, triton.cdiv(width, 64))](
         query,
         cache,
@@ -754,9 +762,7 @@ def _score_and_select_rows(
                 total_rows=total_rows,
             )
     if logits is None:
-        row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
-        logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
-        logits = logits[:, :width]
+        logits = _allocate_mqa_logits(query, rows, width)
         _paged_candidate_mqa_kernel[(rows, triton.cdiv(width, 64))](
             query,
             cache,
@@ -774,6 +780,7 @@ def _score_and_select_rows(
             block_table.stride(0),
             lengths.stride(0),
             ends.stride(0),
+            logits.stride(0),
             request_row_offset,
             request_repeat,
             requests is not None,
@@ -802,7 +809,7 @@ def _score_and_select_rows(
     if candidate_write:
         _topk(logits, lengths, output, output.shape[1], topk_backend)
         return
-    if _try_fused_topk_remap(
+    if topk_backend != "deep_select" and _try_fused_topk_remap(
         logits,
         ends,
         blocks if sparse else None,
