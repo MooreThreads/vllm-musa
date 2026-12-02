@@ -18,3 +18,13 @@ def test_qwen_fused_next_input_ids_patch_wires_both_boundaries() -> None:
     assert "tl.store(next_input_ids_ptr + req_id, token_id)" in source
     assert "input_ids=input_ids" in source
     assert "idx_mapping_np," not in source
+
+
+def test_qwen_fused_next_input_ids_hooks_guard_dummy_run_and_make_dummy() -> None:
+    worker_source = (
+        Path(__file__).parents[1] / "vllm_musa/v1/worker/qwen_fused_next_input_ids.py"
+    ).read_text()
+    assert "def invalidate_qwen_fused_decode_inputs(" in worker_source
+    assert "_musa_qwen_dummy_invalidated" in worker_source
+    assert "GPUModelRunner.execute_model" in worker_source
+    assert "InputBatch.make_dummy" in worker_source
