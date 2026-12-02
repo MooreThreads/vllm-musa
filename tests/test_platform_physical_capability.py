@@ -76,12 +76,37 @@ def test_gated_qkv_uses_current_device_when_index_is_none() -> None:
     assert "torch.musa.current_device()" in source
 
 
+def test_resolver_normalizes_int_enum_by_member_name() -> None:
+    from enum import IntEnum
+
+    resolver_path = ROOT / "vllm_musa/optimization_contract/resolver.py"
+    tree = ast.parse(resolver_path.read_text(encoding="utf-8"))
+    fn_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_normalize_name"
+    )
+    ns = {"Any": object, "Enum": IntEnum.__mro__[2]}
+    exec(
+        compile(
+            ast.Module(body=[fn_node], type_ignores=[]), str(resolver_path), "exec"
+        ),
+        ns,
+    )
+    normalize_name = ns["_normalize_name"]
+
+    class DummyMode(IntEnum):
+        NONE = 0
+        VLLM_COMPILE = 3
+
+    assert normalize_name(DummyMode.NONE) == "none"
+    assert normalize_name(DummyMode.VLLM_COMPILE) == "vllm_compile"
+
+
 def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> None:
     pytest.importorskip("torch")
-    import sys
-
-    if "vllm_musa.platform" in sys.modules:
-        del sys.modules["vllm_musa.platform"]
+    import vllm_musa.platform as musa_platform
+    from vllm_musa.platform import MtmlMUSAPlatform
 
     class CustomNVMLError(Exception):
         pass
@@ -104,25 +129,27 @@ def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> No
             else caps_by_phys[h]
         ),
     )
-    monkeypatch.setitem(sys.modules, "pymtml", fake_pymtml)
-    from vllm_musa.platform import MtmlMUSAPlatform
+    monkeypatch.setattr(musa_platform, "pynvml", fake_pymtml)
 
     MtmlMUSAPlatform.get_device_capability.cache_clear()
-    monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "3,1")
-    cap0 = MtmlMUSAPlatform.get_device_capability(0)
-    cap1 = MtmlMUSAPlatform.get_device_capability(1)
-    assert (cap0.major, cap0.minor) == (3, 1)
-    assert (cap1.major, cap1.minor) == (2, 2)
-    assert queried_indices == [3, 1]
+    try:
+        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "3,1")
+        cap0 = MtmlMUSAPlatform.get_device_capability(0)
+        cap1 = MtmlMUSAPlatform.get_device_capability(1)
+        assert (cap0.major, cap0.minor) == (3, 1)
+        assert (cap1.major, cap1.minor) == (2, 2)
+        assert queried_indices == [3, 1]
 
-    # Changing MUSA_VISIBLE_DEVICES in-process must not return stale logical index 0.
-    monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "1,3")
-    cap0_after = MtmlMUSAPlatform.get_device_capability(0)
-    assert (cap0_after.major, cap0_after.minor) == (2, 2)
-    # Physical GPU 1 was already cached!
-    assert queried_indices == [3, 1]
+        # Changing MUSA_VISIBLE_DEVICES in-process must not return stale logical ID 0.
+        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "1,3")
+        cap0_after = MtmlMUSAPlatform.get_device_capability(0)
+        assert (cap0_after.major, cap0_after.minor) == (2, 2)
+        # Physical GPU 1 was already cached!
+        assert queried_indices == [3, 1]
 
-    # Unmapped physical GPU raising NVMLError returns None cleanly.
-    monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "2")
-    assert MtmlMUSAPlatform.get_device_capability(0) is None
-    assert cache is not None
+        # Unmapped physical GPU raising NVMLError returns None cleanly.
+        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "2")
+        assert MtmlMUSAPlatform.get_device_capability(0) is None
+        assert cache is not None
+    finally:
+        MtmlMUSAPlatform.get_device_capability.cache_clear()
