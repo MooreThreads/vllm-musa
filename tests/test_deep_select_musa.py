@@ -140,7 +140,7 @@ def test_extension_registers_the_ops_vllm_calls(musa) -> None:
     assert [argument.name for argument in schema.arguments] == _topk_schema_arguments()
 
 
-def test_pinned_compact12_dispatch_matches_producer_split() -> None:
+def test_pinned_compact12_dispatch_excludes_block_top2048() -> None:
     if not DEEPSELECT.is_dir():
         pytest.skip("requires the pinned DeepSelect checkout")
     source = " ".join((DEEPSELECT / "csrc/musa_kernels/topk.mu").read_text().split())
@@ -156,17 +156,20 @@ def test_pinned_compact12_dispatch_matches_producer_split() -> None:
 
 @pytest.mark.parametrize(("width", "k"), [(65536, 2048), (1048576, 512)])
 def test_wide_producer_topk_matches_cpu(musa, width: int, k: int, monkeypatch) -> None:
-    torch, _ = musa
+    torch, indexer_topk = musa
     from vllm_musa.kernels import sparse_mqa
 
-    def unexpected_fallback(*args):
-        pytest.fail("wide candidate producer fell back to native top-k")
+    def unexpected_backend(*args):
+        pytest.fail(f"wrong backend for wide producer top-{k}")
 
-    monkeypatch.setattr(
-        sparse_mqa.musa_ops,
-        "deepseek_v4_sparse_indexer_topk_decode",
-        unexpected_fallback,
-    )
+    if k == 2048:
+        monkeypatch.setattr(
+            sparse_mqa.musa_ops,
+            "deepseek_v4_sparse_indexer_topk_decode",
+            unexpected_backend,
+        )
+    else:
+        monkeypatch.setattr(indexer_topk, "get_indexer_topk", unexpected_backend)
     rows = 9
     cpu_logits = torch.randn(
         (rows, width), generator=torch.Generator().manual_seed(393)
@@ -179,7 +182,7 @@ def test_wide_producer_topk_matches_cpu(musa, width: int, k: int, monkeypatch) -
         output,
         k,
         "deep_select",
-        candidate_producer=True,
+        allow_wide=k == 2048,
     )
     for scores, indices, end in zip(cpu_logits, output.cpu().long(), ends.tolist()):
         assert ((indices >= 0) & (indices < end)).all()

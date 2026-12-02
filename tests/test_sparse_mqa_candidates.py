@@ -328,6 +328,8 @@ def test_logits_topk_uses_the_configured_backend(
     scoring_calls, candidate_write, topk_backend
 ):
     scoring_calls.inputs["candidate_write"] = candidate_write
+    if candidate_write:
+        scoring_calls.inputs["candidates"] = _tensor((2, 2048), "int32")
     scoring_calls.namespace["_score_and_select_rows"](
         **scoring_calls.inputs, topk_backend=topk_backend
     )
@@ -337,9 +339,9 @@ def test_logits_topk_uses_the_configured_backend(
         assert len(calls) == 2
         assert calls[0].kwargs == {
             "topk_backend": topk_backend,
-            "candidate_producer": True,
+            "allow_wide": True,
         }
-        assert calls[1].kwargs == {"candidate_producer": True}
+        assert not calls[1].kwargs
         assert calls[0].args[0].dtype == calls[1].args[0].dtype == "bf16"
 
 
@@ -380,7 +382,6 @@ def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatc
         "musa_ops": SimpleNamespace(deepseek_v4_sparse_indexer_topk_decode=native),
         "use_deep_select": dispatch.use_deep_select,
         "can_select_into": dispatch.can_select_into,
-        "DEEP_SELECT_WIDTH_LIMIT": dispatch.DEEP_SELECT_WIDTH_LIMIT,
     }
     exec(compile(ast.fix_missing_locations(tree), str(MODULE), "exec"), namespace)
     logits = _tensor((3, 48), "bf16")
@@ -408,25 +409,33 @@ def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatc
     native.assert_called_with(logits, ends, wide_dtype, 16)
     selector.assert_called_once()
 
-    # At 1M context both producer selections exceed the width threshold.
-    for width, k in ((131072, 2048), (1048576, 512)):
+    # Select all nine block rows in one launch even above the width limit.
+    wide_blocks = _tensor((9, 131072), "bf16")
+    block_ends = _tensor((9,), "int32")
+    block_output = _tensor((9, 2048), "int32")
+    selector.reset_mock()
+    native.reset_mock()
+    namespace["_topk"](
+        wide_blocks, block_ends, block_output, 2048, "deep_select", allow_wide=True
+    )
+    selector.assert_called_once_with(
+        wide_blocks, block_ends, 1, block_output, 2048, 131072
+    )
+    native.assert_not_called()
+
+    # Producer and consumer token selection use the same strict width limit.
+    for width in (65535, 65536, 1048576):
+        logits = _tensor((9, width), "bf16")
+        output = _tensor((9, 512), "int32")
         selector.reset_mock()
         native.reset_mock()
-        namespace["_topk"](
-            _tensor((9, width), "bf16"),
-            _tensor((9,), "int32"),
-            _tensor((9, k), "int32"),
-            k,
-            "deep_select",
-            candidate_producer=True,
-        )
-        assert [
-            (call.args[0].shape, call.args[4:]) for call in selector.call_args_list
-        ] == [
-            ((8, width), (k, width)),
-            ((1, width), (k, width)),
-        ]
-        native.assert_not_called()
+        namespace["_topk"](logits, block_ends, output, 512, "deep_select")
+        if width < 65536:
+            selector.assert_called_once_with(logits, block_ends, 1, output, 512, width)
+            native.assert_not_called()
+        else:
+            native.assert_called_once_with(logits, block_ends, output, 512)
+            selector.assert_not_called()
 
 
 @pytest.mark.parametrize("topk", [1, 13, 512, 2048])

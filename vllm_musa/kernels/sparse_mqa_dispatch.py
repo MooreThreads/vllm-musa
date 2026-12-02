@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
 # On mp_31, wide BF16 launches with >8 rows may hit the faulty compact12 path.
-# Candidate producers bypass this width limit and _topk splits those rows.
+# Block top-2048 bypasses this limit because compact12 excludes k=2048.
 DEEP_SELECT_WIDTH_LIMIT = 65536
 
 
@@ -17,7 +17,7 @@ def use_deep_select(
     width: int,
     int32_indices: bool,
     *,
-    candidate_producer: bool = False,
+    allow_wide: bool = False,
 ) -> bool:
     """Whether ``topk_backend`` selects a ``width``-logit row with DeepSelect.
 
@@ -27,7 +27,7 @@ def use_deep_select(
     return (
         topk_backend == "deep_select"
         and 0 < width < 2**23
-        and (width < DEEP_SELECT_WIDTH_LIMIT or candidate_producer)
+        and (width < DEEP_SELECT_WIDTH_LIMIT or allow_wide)
         and int32_indices
     )
 
