@@ -236,8 +236,9 @@ def sparse_mla_fwd_bf16(q, kv, indices, sm_scale, d_v=512, topk_length=None):
 
     padded_heads = ((num_heads + 63) // 64) * 64
     if padded_heads != num_heads:
-        q_in = q.new_zeros((num_tokens, padded_heads, dim))
+        q_in = q.new_empty((num_tokens, padded_heads, dim))
         q_in[:, :num_heads, :] = q
+        q_in[:, num_heads:, :].zero_()
     else:
         q_in = q
 

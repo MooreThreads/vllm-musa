@@ -880,9 +880,9 @@ def _impl_fp8(
     block_m = int(block_m)
     if block_m <= 0:
         raise ValueError(f"block_m must be positive, got {block_m}")
-    use_single_block_count = num_slots <= 1024
+    use_single_block_count = block_m == 1 and num_slots <= 1024
     use_single_block_count_prefix = (
-        block_m != 1 and use_single_block_count and num_local_experts <= 1024
+        block_m != 1 and num_slots <= 1024 and num_local_experts <= 1024
     )
     compact = _fp8_assign_compact_kernel(
         hidden_states.dtype,
@@ -989,9 +989,9 @@ def _impl_bf16(
     block_m = int(block_m)
     if block_m <= 0:
         raise ValueError(f"block_m must be positive, got {block_m}")
-    use_single_block_count = num_slots <= 1024
+    use_single_block_count = block_m == 1 and num_slots <= 1024
     use_single_block_count_prefix = (
-        block_m != 1 and use_single_block_count and num_local_experts <= 1024
+        block_m != 1 and num_slots <= 1024 and num_local_experts <= 1024
     )
     compact = _bf16_assign_compact_kernel(
         hidden_states.dtype,

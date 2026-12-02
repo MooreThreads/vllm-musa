@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import ast
 import os
-from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -149,6 +148,5 @@ def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> No
         monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "2")
         MtmlMUSAPlatform.get_device_capability.cache_clear()
         assert MtmlMUSAPlatform.get_device_capability(0) is None
-        assert cache is not None
     finally:
         MtmlMUSAPlatform.get_device_capability.cache_clear()

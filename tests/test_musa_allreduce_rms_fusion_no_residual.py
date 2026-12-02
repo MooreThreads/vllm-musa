@@ -177,12 +177,14 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects(
         )
 
 
-def test_mixed_residual_and_no_residual_fx_graph_fuses_both_on_torch() -> None:
+def test_mixed_residual_and_no_residual_fx_graph_fuses_both_on_torch(
+    monkeypatch,
+) -> None:
     torch = pytest.importorskip("torch")
     pytest.importorskip("vllm")
     import vllm.ir.ops
     from torch._inductor.pattern_matcher import PatternMatcherPass
-    from torch._subclasses.fake_tensor import FakeTensorMode
+    from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
     from vllm_musa._inductor.musa_allreduce_rms_fusion import (
         MusaAllReduceRMSNormFusionPass,
@@ -211,8 +213,6 @@ def test_mixed_residual_and_no_residual_fx_graph_fuses_both_on_torch() -> None:
             norm1 = vllm.ir.ops.rms_norm(add1, w2, 1e-6)
             return norm1, add1
 
-        gm = torch.fx.symbolic_trace(fn)
-        # Re-trace with make_fx so FakeTensor metadata is populated.
         from torch.fx.experimental.proxy_tensor import make_fx
 
         gm = make_fx(fn)(
@@ -222,8 +222,6 @@ def test_mixed_residual_and_no_residual_fx_graph_fuses_both_on_torch() -> None:
             torch.empty((16,), dtype=torch.bfloat16, device=device),
         )
 
-        # Simulate MusaAllReduceRMSNormFusionPass.__call__: manual residual rewrite
-        # (when device == "musa") followed by self.patterns.apply(graph).
         dummy_pass = object.__new__(MusaAllReduceRMSNormFusionPass)
         dummy_pass.pass_name = "musa_allreduce_rmsnorm_fusion"
         dummy_pass.disabled = False
@@ -231,13 +229,21 @@ def test_mixed_residual_and_no_residual_fx_graph_fuses_both_on_torch() -> None:
         dummy_pass.comm_id = 7
         dummy_pass.hidden_dim = 16
         dummy_pass.patterns = pm_pass
+        if device == "cpu":
+            monkeypatch.setattr(
+                dummy_pass,
+                "_manual_residual_inputs_supported",
+                lambda car, residual, weight: all(
+                    isinstance(dummy_pass._node_tensor_meta(n), FakeTensor)
+                    for n in (car.args[0], car, residual, weight)
+                ),
+            )
 
         dummy_pass(gm.graph)
 
     targets = [str(n.target) for n in gm.graph.nodes if n.op == "call_function"]
+    assert dummy_pass.matched_count == 2
     assert any("musa_fused_allreduce_rms_norm" in t for t in targets), targets
-    if device == "musa":
-        assert dummy_pass.matched_count == 2
-        assert any(
-            "musa_fused_allreduce_residual_rms_norm_no_raw" in t for t in targets
-        ), targets
+    assert any("musa_fused_allreduce_residual_rms_norm_no_raw" in t for t in targets), (
+        targets
+    )
