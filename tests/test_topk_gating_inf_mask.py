@@ -11,13 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "vllm_musa/jit_kernel/csrc/topk/topk_gating.mu"
 
 
-def test_topk_gating_uses_neg_infinity_and_selected_bitmask() -> None:
+def test_topk_gating_uses_two_tier_finite_sentinels() -> None:
     source = KERNEL.read_text(encoding="utf-8")
     assert "-10000.0f" not in source
-    assert "constexpr float kFloatMinimum = -INFINITY;" in source
-    assert "constexpr int kInvalidExpert = 0x7fffffff;" in source
-    assert "uint32_t selected_mask = 0u;" in source
-    assert "bool is_selected = tid >= num_experts;" in source
+    assert "constexpr float kMaskedLogit = -1.0e38f;" in source
+    assert "constexpr float kFloatMinimum = -FLT_MAX;" in source
+    assert "sanitize_logit(" in source
 
 
 @pytest.mark.parametrize("num_experts", [64, 128, 256, 512, 1024])

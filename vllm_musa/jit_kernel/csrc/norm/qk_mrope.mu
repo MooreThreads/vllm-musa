@@ -913,10 +913,17 @@ __global__ void fused_qk_rmsnorm_mrope_cache_h256r64_bf16_kernel(
   const int64_t cache_idx =
       static_cast<int64_t>(indices[(int64_t)token * indices_stride]);
   const bool write_cache = cache_idx >= 0;
-  const int64_t cache_block =
-      cache_block_size > 0 ? cache_idx / cache_block_size : 0;
-  const int64_t cache_token =
-      cache_block_size > 0 ? cache_idx % cache_block_size : cache_idx;
+  int64_t cache_block = 0;
+  int64_t cache_token = cache_idx;
+  if (write_cache && cache_block_size > 0) {
+    if ((cache_block_size & (cache_block_size - 1)) == 0) {
+      cache_block = cache_idx >> (__ffs(cache_block_size) - 1);
+      cache_token = cache_idx & (static_cast<int64_t>(cache_block_size) - 1);
+    } else {
+      cache_block = cache_idx / cache_block_size;
+      cache_token = cache_idx % cache_block_size;
+    }
+  }
   const int64_t k_cache_base =
       cache_block * k_cache_block_stride + cache_token * k_cache_token_stride;
   const int64_t v_cache_base =
@@ -1348,11 +1355,17 @@ __global__ void fused_qk_rmsnorm_mrope_generic_bf16_kernel(
   if constexpr (WITH_CACHE) {
     cache_idx = static_cast<int64_t>(indices[(int64_t)token * indices_stride]);
     write_cache = cache_idx >= 0;
-    const int64_t cache_block =
-        (write_cache && cache_block_size > 0) ? cache_idx / cache_block_size : 0;
-    const int64_t cache_token = (write_cache && cache_block_size > 0)
-                                    ? cache_idx % cache_block_size
-                                    : cache_idx;
+    int64_t cache_block = 0;
+    int64_t cache_token = cache_idx;
+    if (write_cache && cache_block_size > 0) {
+      if ((cache_block_size & (cache_block_size - 1)) == 0) {
+        cache_block = cache_idx >> (__ffs(cache_block_size) - 1);
+        cache_token = cache_idx & (static_cast<int64_t>(cache_block_size) - 1);
+      } else {
+        cache_block = cache_idx / cache_block_size;
+        cache_token = cache_idx % cache_block_size;
+      }
+    }
     k_cache_base =
         cache_block * k_cache_block_stride + cache_token * k_cache_token_stride;
     v_cache_base =
