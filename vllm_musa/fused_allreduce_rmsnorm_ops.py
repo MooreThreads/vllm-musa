@@ -29,12 +29,27 @@ logger = init_logger(__name__)
 def _collective_all_reduce_fallback(
     comm: Any, input: torch.Tensor
 ) -> torch.Tensor | None:
-    group = getattr(comm, "group", None)
-    if group is None:
+    if getattr(comm, "_IS_CAPTURING", False):
         return None
-    reduced = input.contiguous().clone()
-    dist.all_reduce(reduced, group=group)
-    return reduced
+    contig = input.contiguous().clone()
+    custom_ar = getattr(comm, "custom_all_reduce", None)
+    if callable(custom_ar):
+        reduced = custom_ar(contig)
+        if reduced is not None:
+            return reduced
+    try:
+        from vllm.distributed.communication_op import tensor_model_parallel_all_reduce
+        from vllm.distributed.parallel_state import model_parallel_is_initialized
+
+        if model_parallel_is_initialized():
+            return tensor_model_parallel_all_reduce(contig)
+    except Exception:
+        pass
+    device_group = getattr(comm, "device_group", None)
+    if device_group is not None:
+        dist.all_reduce(contig, group=device_group)
+        return contig
+    return None
 
 
 def _musa_fused_allreduce_rms_norm_impl(

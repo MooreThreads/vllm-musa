@@ -107,7 +107,7 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
 
     sentinel_group = object()
     fake_comms[1] = SimpleNamespace(
-        group=sentinel_group,
+        device_group=sentinel_group,
         fused_allreduce_rmsnorm=lambda *_a: None,
         fused_allreduce_residual_rmsnorm=lambda *_a: None,
         fused_allreduce_residual_rmsnorm_no_raw=lambda *_a: None,
@@ -133,9 +133,10 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
     assert rms_nr.val == 14.5
     assert len(all_reduced) == 3
 
-    # Without a ProcessGroup on comm, rejection still raises RuntimeError.
+    # Without a device group or during graph capture, rejection raises RuntimeError.
     fake_comms[2] = SimpleNamespace(
-        group=None,
+        group=sentinel_group,
+        device_group=None,
         fused_allreduce_rmsnorm=lambda *_a: None,
         fused_allreduce_residual_rmsnorm=lambda *_a: None,
         fused_allreduce_residual_rmsnorm_no_raw=lambda *_a: None,
@@ -143,6 +144,16 @@ def test_fused_ops_runtime_falls_back_to_collective_when_comm_rejects() -> None:
     with pytest.raises(RuntimeError):
         ns["_musa_fused_allreduce_rms_norm_impl"](
             FakeTensor(3.0), FakeTensor(2.0), 0.5, 2
+        )
+
+    fake_comms[3] = SimpleNamespace(
+        _IS_CAPTURING=True,
+        device_group=sentinel_group,
+        fused_allreduce_rmsnorm=lambda *_a: None,
+    )
+    with pytest.raises(RuntimeError):
+        ns["_musa_fused_allreduce_rms_norm_impl"](
+            FakeTensor(3.0), FakeTensor(2.0), 0.5, 3
         )
 
 
