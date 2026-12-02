@@ -48,7 +48,7 @@ def test_series_resolves_deep_select_on_s5000() -> None:
 def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
     added = _added_lines("*-MUSA-select-BF16-indexer-logits-with-DeepSelect.patch")
     text = "\n".join(added)
-    assert text.count("logits_dtype=_musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,") == 3
+    assert text.count("logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,") == 3
     assert "get_indexer_topk(topk_backend)(" in text
     # Both the row-length selector and the decode route past the fused
     # score-and-select kernels are gated on the same predicate.

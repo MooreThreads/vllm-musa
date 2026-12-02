@@ -3,8 +3,6 @@ from functools import cache
 
 import torch
 
-SPARSE_INDEXER_LOGITS_DTYPE = torch.bfloat16
-
 _QWEN_MIN_P_VOCABS = (151936, 248320)
 _QWEN_MIN_P_MAX_BATCH = 64
 _QWEN_TOP_K_RADIX_K = 50

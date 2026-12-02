@@ -10,7 +10,7 @@ from vllm_musa.kernels.sparse_mqa_dispatch import (
 )
 
 # Logits are BF16, which halves the memory traffic of scoring and selection.
-_LOGITS_BYTES = musa_ops.SPARSE_INDEXER_LOGITS_DTYPE.itemsize
+_LOGITS_BYTES = 2
 # DeepSelect needs consecutive logits rows 32 bytes apart.
 _LOGITS_ROW_ALIGNMENT = 32 // _LOGITS_BYTES
 
@@ -441,11 +441,7 @@ def _score_and_select_rows(
                 triton.next_power_of_2(candidates.shape[1]),
             )
     row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
-    logits = torch.empty(
-        (rows, row_stride),
-        device=query.device,
-        dtype=musa_ops.SPARSE_INDEXER_LOGITS_DTYPE,
-    )
+    logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
     logits = logits[:, :width]
     _paged_candidate_mqa_kernel[(rows, triton.cdiv(width, 64))](
         query,

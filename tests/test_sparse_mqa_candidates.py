@@ -189,11 +189,7 @@ def _host_functions() -> dict:
         or (isinstance(node, ast.Assign) and node.targets[0].id.startswith("_LOGITS_"))
     ]
 
-    class FakeBF16(str):
-        itemsize = 2
-
     namespace = {
-        "musa_ops": SimpleNamespace(SPARSE_INDEXER_LOGITS_DTYPE=FakeBF16("bf16")),
         "os": os,
         "torch": SimpleNamespace(
             float8_e4m3fn="fp8",

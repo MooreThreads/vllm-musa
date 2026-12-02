@@ -13,11 +13,11 @@ alignment, so the backend applies without a layout fallback. Rows wider than
 DeepSelect's exact range, windowed prefill selection and the fused
 score-and-select kernels keep the MUSA selectors.
 ---
- .../layers/sparse_attn_indexer.py             | 84 +++++++++++++++++--
- 1 file changed, 79 insertions(+), 5 deletions(-)
+ vllm/model_executor/layers/sparse_attn_indexer.py | 87 +++++++++++++++++++++--
+ 1 file changed, 82 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index a1b9da3883..e1b2c6e301 100644
+index a1b9da3883..025216ffea 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
 @@ -24,6 +24,7 @@ from vllm.distributed import (
@@ -33,7 +33,7 @@ index a1b9da3883..e1b2c6e301 100644
      total_seq_lens: int,
      is_deepseek_v4: bool = False,
 +    *,
-+    logits_dtype: torch.dtype = _musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,
++    logits_dtype: torch.dtype = torch.bfloat16,
  ) -> int:
 -    """Bound each FP32 logits tile by the configured indexer budget."""
 +    """Bound each logits tile by the configured indexer budget."""
@@ -50,15 +50,18 @@ index a1b9da3883..e1b2c6e301 100644
      rows_for_budget = max(1, max_logits_elems // max(1, int(total_seq_lens)))
      chunk_rows = min(chunk_rows, rows_for_budget)
      return max(1, min(chunk_rows, int(rows)))
-@@ -253,13 +258,30 @@ def _musa_paged_mqa_logits_kernel(
+@@ -253,13 +258,33 @@ def _musa_paged_mqa_logits_kernel(
      tl.store(logits_ptr + row * logits_stride0 + offs_n, logits, mask=in_row)
  
  
 +# MUSA: MATE's MQA scorers and the Triton scorers write BF16 indexer logits, which
 +# halves the memory traffic of scoring and selection.
++_MUSA_INDEXER_LOGITS_DTYPE = torch.bfloat16
++
++
 +def _musa_indexer_logits_width(width: int) -> int:
 +    """Round a logits row up to DeepSelect's 32-byte row alignment."""
-+    step = 32 // _musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE.itemsize
++    step = 32 // _MUSA_INDEXER_LOGITS_DTYPE.itemsize
 +    return (width + step - 1) // step * step
 +
 +
@@ -81,7 +84,7 @@ index a1b9da3883..e1b2c6e301 100644
      if topk <= 512:
          # MUSA: the staged radix select returns the same set and order.
          _musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode(
-@@ -303,6 +325,7 @@ def _musa_try_fill_decode_topk_from_paged_logits(
+@@ -303,6 +328,7 @@ def _musa_try_fill_decode_topk_from_paged_logits(
      topk_indices_buffer: torch.Tensor,
      topk_tokens: int,
      head_dim: int,
@@ -89,20 +92,20 @@ index a1b9da3883..e1b2c6e301 100644
  ) -> bool:
      """Graph-safe FP8 decode top-k for any indexer cache block size."""
      if (
-@@ -334,7 +357,11 @@ def _musa_try_fill_decode_topk_from_paged_logits(
+@@ -334,7 +360,11 @@ def _musa_try_fill_decode_topk_from_paged_logits(
  
      block_size = kv_cache.shape[1]
      width = block_table.shape[1] * block_size
 -    logits = torch.empty((rows, width), dtype=torch.float32, device=q_quant.device)
 +    logits = torch.empty(
 +        (rows, _musa_indexer_logits_width(width)),
-+        dtype=_musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,
++        dtype=_MUSA_INDEXER_LOGITS_DTYPE,
 +        device=q_quant.device,
 +    )[:, :width]
      block_n = 64
      _musa_paged_mqa_logits_kernel[(rows, triton.cdiv(width, block_n))](
          q_quant,
-@@ -363,6 +390,7 @@ def _musa_try_fill_decode_topk_from_paged_logits(
+@@ -363,6 +393,7 @@ def _musa_try_fill_decode_topk_from_paged_logits(
          seq_lens[:rows],
          topk_indices_buffer[:rows, :topk],
          topk,
@@ -110,7 +113,7 @@ index a1b9da3883..e1b2c6e301 100644
      )
      return True
  
-@@ -440,6 +468,7 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
+@@ -440,6 +471,7 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
      topk_tokens: int,
      head_dim: int,
      max_model_len: int,
@@ -118,7 +121,7 @@ index a1b9da3883..e1b2c6e301 100644
  ) -> bool:
      is_glm52 = (
          q_quant.ndim == 3
-@@ -479,6 +508,10 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
+@@ -479,6 +511,10 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
          return True
      if materialized_width <= topk:
          return False
@@ -129,7 +132,7 @@ index a1b9da3883..e1b2c6e301 100644
      if rows != batch_size * next_n:
          return False
  
-@@ -503,6 +536,7 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
+@@ -503,6 +539,7 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
              seq_lens,
              topk_indices[:rows, :topk],
              topk,
@@ -137,15 +140,15 @@ index a1b9da3883..e1b2c6e301 100644
          )
          return True
  
-@@ -522,6 +556,7 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
+@@ -522,6 +559,7 @@ def _musa_try_fill_decode_topk_from_materialized_logits(
                  decode_metadata.schedule_metadata,
                  materialized_width,
                  False,
-+                logits_dtype=_musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,
++                logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,
              )
              if _select(logits):
                  return True
-@@ -556,6 +591,7 @@ def _musa_try_fill_decode_topk_from_indexer_cache_native(
+@@ -556,6 +594,7 @@ def _musa_try_fill_decode_topk_from_indexer_cache_native(
      head_dim: int,
      max_model_len: int,
      allow_materialized: bool = True,
@@ -153,7 +156,7 @@ index a1b9da3883..e1b2c6e301 100644
  ) -> bool:
      if allow_materialized and _musa_try_fill_decode_topk_from_materialized_logits(
          q_quant,
-@@ -566,9 +602,28 @@ def _musa_try_fill_decode_topk_from_indexer_cache_native(
+@@ -566,9 +605,28 @@ def _musa_try_fill_decode_topk_from_indexer_cache_native(
          topk_tokens,
          head_dim,
          max_model_len,
@@ -182,11 +185,11 @@ index a1b9da3883..e1b2c6e301 100644
      if (
          _musa_sparse_indexer_glm52_fused_enabled()
          and head_dim == 128
-@@ -991,12 +1046,18 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
+@@ -991,12 +1049,18 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
                  schedule_meta,
                  total_seq_lens,
                  False,
-+                logits_dtype=_musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,
++                logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,
              )
              if not _musa_fill_chunk_from_logits(logits, row_start, row_end):
                  return False
@@ -201,7 +204,7 @@ index a1b9da3883..e1b2c6e301 100644
          for row_start in range(0, work_rows, materialized_chunk_rows):
              row_end = min(row_start + materialized_chunk_rows, work_rows)
              chunk_rows = row_end - row_start
-@@ -1345,7 +1406,7 @@ def _musa_gather_indexer_fp8_cache_quantized(
+@@ -1345,7 +1409,7 @@ def _musa_gather_indexer_fp8_cache_quantized(
      )
  
  
@@ -210,7 +213,7 @@ index a1b9da3883..e1b2c6e301 100644
  _MUSA_INDEXER_MQA_LOGITS_TILE_BYTES = 256 << 20
  
  
-@@ -1390,7 +1451,11 @@ def _musa_try_fill_prefill_topk_from_fp8_mqa_logits(
+@@ -1390,7 +1454,11 @@ def _musa_try_fill_prefill_topk_from_fp8_mqa_logits(
          return True
      starts = chunk.cu_seqlen_ks[:rows].to(torch.int32).clamp(0, num_keys)
      ends = chunk.cu_seqlen_ke[:rows].to(torch.int32).clamp(0, num_keys)
@@ -218,20 +221,20 @@ index a1b9da3883..e1b2c6e301 100644
 +    tile_rows = max(
 +        1,
 +        _MUSA_INDEXER_MQA_LOGITS_TILE_BYTES
-+        // (num_keys * _musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE.itemsize),
++        // (num_keys * _MUSA_INDEXER_LOGITS_DTYPE.itemsize),
 +    )
      starts_at_zero = _musa_indexer_windows_start_at_zero(starts, topk)
      for row_start in range(0, rows, tile_rows):
          row_end = min(rows, row_start + tile_rows)
-@@ -1402,6 +1467,7 @@ def _musa_try_fill_prefill_topk_from_fp8_mqa_logits(
+@@ -1402,6 +1470,7 @@ def _musa_try_fill_prefill_topk_from_fp8_mqa_logits(
              weights[row_start:row_end].contiguous(),
              tile_starts,
              tile_ends,
-+            logits_dtype=_musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,
++            logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,
          )
          _musa_select_indexer_topk_windows(
              logits,
-@@ -1583,6 +1649,7 @@ def _musa_fill_exact_sparse_indexer_indices_capture(
+@@ -1583,6 +1652,7 @@ def _musa_fill_exact_sparse_indexer_indices_capture(
      max_model_len: int,
      topk_indices_buffer: torch.Tensor,
      use_fp4_cache: bool,
@@ -239,7 +242,7 @@ index a1b9da3883..e1b2c6e301 100644
  ) -> torch.Tensor:
      # Avoid logger calls in fallback forward paths; these functions may be
      # reached while TorchDynamo/CUDA Graph capture is active.
-@@ -1611,6 +1678,7 @@ def _musa_fill_exact_sparse_indexer_indices_capture(
+@@ -1611,6 +1681,7 @@ def _musa_fill_exact_sparse_indexer_indices_capture(
              topk_tokens,
              head_dim,
              max_model_len,
@@ -247,7 +250,7 @@ index a1b9da3883..e1b2c6e301 100644
          ):
              raise RuntimeError(
                  "No graph-safe MUSA decode indexer top-k path for this indexer "
-@@ -1688,6 +1756,7 @@ def _musa_fill_exact_sparse_indexer_indices(
+@@ -1688,6 +1759,7 @@ def _musa_fill_exact_sparse_indexer_indices(
      topk_indices_buffer: torch.Tensor,
      use_fp4_cache: bool,
      use_musa_materialized_prefill: bool = False,
@@ -255,7 +258,7 @@ index a1b9da3883..e1b2c6e301 100644
  ) -> torch.Tensor:
      if _musa_try_fill_all_sparse_indexer_indices(
          hidden_states,
-@@ -1709,6 +1778,7 @@ def _musa_fill_exact_sparse_indexer_indices(
+@@ -1709,6 +1781,7 @@ def _musa_fill_exact_sparse_indexer_indices(
              max_model_len,
              topk_indices_buffer,
              use_fp4_cache,
@@ -263,7 +266,7 @@ index a1b9da3883..e1b2c6e301 100644
          )
  
      if use_fp4_cache or isinstance(q_quant, tuple):
-@@ -1809,6 +1879,7 @@ def _musa_fill_exact_sparse_indexer_indices(
+@@ -1809,6 +1882,7 @@ def _musa_fill_exact_sparse_indexer_indices(
              topk_tokens,
              head_dim,
              max_model_len,
@@ -271,7 +274,7 @@ index a1b9da3883..e1b2c6e301 100644
          ):
              if q_deq is None:
                  q_deq = q_quant.to(torch.float32)
-@@ -2351,6 +2422,7 @@ def sparse_attn_indexer(
+@@ -2351,6 +2425,7 @@ def sparse_attn_indexer(
              max_model_len,
              use_fp4_cache,
              candidate_write,
@@ -279,7 +282,7 @@ index a1b9da3883..e1b2c6e301 100644
          ):
              return topk_indices_buffer
          return _musa_fill_exact_sparse_indexer_indices(
-@@ -2364,6 +2436,7 @@ def sparse_attn_indexer(
+@@ -2364,6 +2439,7 @@ def sparse_attn_indexer(
              max_model_len,
              topk_indices_buffer,
              use_fp4_cache,
@@ -287,7 +290,7 @@ index a1b9da3883..e1b2c6e301 100644
          )
      if has_prefill:
          prefill_metadata = attn_metadata_narrowed.prefill
-@@ -2938,6 +3011,7 @@ class SparseAttnIndexer(CustomOp):
+@@ -2938,6 +3014,7 @@ class SparseAttnIndexer(CustomOp):
                      self.topk_indices_buffer,
                      self.use_fp4_cache,
                      self.use_musa_materialized_prefill,
