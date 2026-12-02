@@ -9,17 +9,31 @@ import torch
 tilelang.set_log_level("WARNING")
 
 
+_SPARSE_MLA_PASS_CONFIGS = {
+    tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
+    tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+    tilelang.PassConfigKey.TL_ENABLE_REDUCE_BURST: False,
+}
+for _pass_key, _pass_val in (
+    ("TL_ENABLE_MUSA_BURST", True),
+    ("TL_DISABLE_SAFE_MEMORY_ACCESS", True),
+    ("TL_DISABLE_INDEX_TYPE_PROMOTION", True),
+):
+    if hasattr(tilelang.PassConfigKey, _pass_key):
+        _SPARSE_MLA_PASS_CONFIGS[getattr(tilelang.PassConfigKey, _pass_key)] = _pass_val
+
+
 @functools.lru_cache(maxsize=16)
 @tilelang.jit(
     out_idx=[-1],
-    pass_configs={
-        tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
-        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
-        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
-        tilelang.PassConfigKey.TL_ENABLE_REDUCE_BURST: False,
-    },
+    target="musa",
+    pass_configs=_SPARSE_MLA_PASS_CONFIGS,
     compile_flags=[
+        "-Od3",
         "-fmusa-flush-denormals-to-zero",
+        "-fno-signed-zeros",
+        "-fno-strict-aliasing",
         "-mllvm",
         "-misched=mtgpu-max-ilp",
         "-mllvm",
@@ -31,15 +45,7 @@ tilelang.set_log_level("WARNING")
         "-mllvm",
         "-misched-recompute-slotindex=1",
         "-mllvm",
-        "-mtgpu-combine-instr-with-burst=1",
-        "-mllvm",
         "-mtgpu-combine-fop-instr=1",
-        "-fno-signed-zeros",
-        "-fno-strict-aliasing",
-        "-mllvm",
-        "-mtgpu-load-cluster-mutation=1",
-        "-mllvm",
-        "--num-dwords-of-load-in-mutation=64",
     ],
 )
 def musa_sparse_attention_fwd_kernel_v1(
@@ -101,7 +107,7 @@ def musa_sparse_attention_fwd_kernel_v1(
             KV_shared = T.alloc_shared([BI, D], dtype)
             K_tail_shared = T.alloc_shared([BI, D_tail], dtype)
             mask = T.alloc_fragment([BI], "bool")
-            kv_indices = T.alloc_fragment([BI], "int32")
+            kv_indices = T.alloc_shared([BI], "int32")
             acc_o = T.alloc_fragment([H_per_block, D], accum_dtype)
             acc_s = T.alloc_fragment([H_per_block, BI], accum_dtype)
             S_shared = T.alloc_shared([H_per_block, BI], dtype)
