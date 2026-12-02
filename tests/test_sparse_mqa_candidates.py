@@ -329,8 +329,13 @@ def test_logits_topk_uses_the_configured_backend(
     calls = scoring_calls.namespace["_topk"].call_args_list
     assert calls[-1].args[-1] == topk_backend
     if candidate_write:
-        # Candidate blocks are ranked on FP32 block scores by the native selector.
-        assert len(calls) == 2 and len(calls[0].args) == 4
+        assert len(calls) == 2
+        assert calls[0].kwargs == {
+            "topk_backend": topk_backend,
+            "candidate_producer": True,
+        }
+        assert calls[1].kwargs == {"candidate_producer": True}
+        assert calls[0].args[0].dtype == calls[1].args[0].dtype == "bf16"
 
 
 def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatch):
@@ -361,9 +366,10 @@ def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatc
     dispatch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dispatch)
     namespace = {
-        "torch": SimpleNamespace(int32="int32"),
+        "torch": SimpleNamespace(int32="int32", bfloat16="bf16"),
         "musa_ops": SimpleNamespace(deepseek_v4_sparse_indexer_topk_decode=native),
         "use_deep_select": dispatch.use_deep_select,
+        "DEEP_SELECT_WIDTH_LIMIT": dispatch.DEEP_SELECT_WIDTH_LIMIT,
     }
     exec(compile(ast.fix_missing_locations(tree), str(MODULE), "exec"), namespace)
     logits = _tensor((3, 48), "bf16")
@@ -390,6 +396,26 @@ def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatc
     namespace["_topk"](logits, ends, wide_dtype, 16, "deep_select")
     native.assert_called_with(logits, ends, wide_dtype, 16)
     selector.assert_called_once()
+
+    # At 1M context both producer selections exceed the width threshold.
+    for width, k in ((131072, 2048), (1048576, 512)):
+        selector.reset_mock()
+        native.reset_mock()
+        namespace["_topk"](
+            _tensor((9, width), "bf16"),
+            _tensor((9,), "int32"),
+            _tensor((9, k), "int32"),
+            k,
+            "deep_select",
+            candidate_producer=True,
+        )
+        assert [
+            (call.args[0].shape, call.args[4:]) for call in selector.call_args_list
+        ] == [
+            ((8, width), (k, width)),
+            ((1, width), (k, width)),
+        ]
+        native.assert_not_called()
 
 
 @pytest.mark.parametrize("topk", [1, 13, 512, 2048])

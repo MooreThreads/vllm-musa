@@ -4,7 +4,10 @@ import torch
 from vllm.triton_utils import tl, triton
 
 from vllm_musa import _custom_ops as musa_ops
-from vllm_musa.kernels.sparse_mqa_dispatch import use_deep_select
+from vllm_musa.kernels.sparse_mqa_dispatch import (
+    DEEP_SELECT_WIDTH_LIMIT,
+    use_deep_select,
+)
 
 # Logits are BF16, which halves the memory traffic of scoring and selection.
 _LOGITS_BYTES = 2
@@ -65,12 +68,37 @@ def _topk(
     output: torch.Tensor,
     topk: int,
     topk_backend: str = "auto",
+    *,
+    candidate_producer: bool = False,
 ) -> None:
-    if use_deep_select(topk_backend, logits.shape[1], output.dtype == torch.int32):
+    if (
+        use_deep_select(
+            topk_backend,
+            logits.shape[1],
+            output.dtype == torch.int32,
+            candidate_producer=candidate_producer,
+        )
+        # The adapter requires 32-byte aligned int32 output rows.
+        and output.stride(0) % 8 == 0
+        and output.storage_offset() % 8 == 0
+    ):
         from vllm.model_executor.layers.indexer_topk import get_indexer_topk
 
         # One int32 length per logits row is the dispatcher's ragged form.
-        get_indexer_topk(topk_backend)(logits, ends, 1, output, topk, logits.shape[1])
+        select = get_indexer_topk(topk_backend)
+        rows, width = logits.shape
+        # Wide BF16 inputs with more than eight rows can enter compact12.
+        # Split only the batch dimension so each row sees its full key range.
+        if (
+            width >= DEEP_SELECT_WIDTH_LIMIT
+            and rows > 8
+            and logits.dtype == torch.bfloat16
+        ):
+            for start in range(0, rows, 8):
+                batch = slice(start, start + 8)
+                select(logits[batch], ends[batch], 1, output[batch], topk, width)
+        else:
+            select(logits, ends, 1, output, topk, width)
         return
     musa_ops.deepseek_v4_sparse_indexer_topk_decode(logits, ends, output, topk)
 
@@ -114,11 +142,16 @@ def select_candidate_blocks(
     block_size: int,
     output: torch.Tensor,
     row_repeat: int = 1,
+    topk_backend: str = "auto",
 ) -> None:
     """Publish visible blocks in token order, keeping the newest block pinned."""
     rows, width = logits.shape
     num_blocks = triton.cdiv(width, block_size)
-    scores = torch.empty((rows, num_blocks), device=logits.device, dtype=torch.float32)
+    # Align score rows without exposing padding as candidate blocks.
+    row_stride = triton.cdiv(num_blocks, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
+    scores = torch.empty((rows, row_stride), device=logits.device, dtype=logits.dtype)[
+        :, :num_blocks
+    ]
     counts = torch.empty((rows,), device=logits.device, dtype=torch.int32)
     _candidate_block_scores_kernel[(rows, triton.cdiv(num_blocks, 32))](
         logits,
@@ -137,7 +170,14 @@ def select_candidate_blocks(
         32,
     )
     columns = torch.empty(output.shape, device=output.device, dtype=output.dtype)
-    _topk(scores, counts, columns, output.shape[1])
+    _topk(
+        scores,
+        counts,
+        columns,
+        output.shape[1],
+        topk_backend=topk_backend,
+        candidate_producer=True,
+    )
     _store_candidate_blocks_kernel[(rows,)](
         scores,
         columns,
@@ -453,11 +493,25 @@ def _score_and_select_rows(
         candidates_identity_when_full,
     )
     if candidate_write:
-        select_candidate_blocks(logits, None, lengths, candidate_block_size, candidates)
+        select_candidate_blocks(
+            logits,
+            None,
+            lengths,
+            candidate_block_size,
+            candidates,
+            topk_backend=topk_backend,
+        )
     elif not sparse:
         apply_candidate_mask(logits, None, lengths, candidates, candidate_block_size)
     if candidate_write:
-        _topk(logits, lengths, output, output.shape[1], topk_backend)
+        _topk(
+            logits,
+            lengths,
+            output,
+            output.shape[1],
+            topk_backend,
+            candidate_producer=True,
+        )
         return
     columns = torch.empty_like(output)
     _topk(logits, ends, columns, output.shape[1], topk_backend)

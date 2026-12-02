@@ -47,8 +47,9 @@ select each row's top-k with the MUSA radix kernels
 [DeepSelect](https://github.com/MooreThreads/DeepSelect) on S5000 instead. It is
 built into `vllm._deepselect_C` and dispatched by vLLM's `SparseIndexerTopk`.
 The backend covers decode and the DeepSeek-V4.1 candidate indexer for logits
-rows of fewer than 65536 keys; wider rows and windowed prefill selection keep
-the MUSA kernels.
+rows of fewer than 65536 keys. The candidate producer also uses DeepSelect for
+block and token selection on wider rows. Other wide rows and windowed prefill
+selection keep the MUSA kernels.
 
 ## Native builds and ccache
 

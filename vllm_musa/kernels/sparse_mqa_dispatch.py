@@ -7,12 +7,17 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
-# The BF16 kernel the pinned DeepSelect picks for rows of this many logits can
-# leave top-k slots unwritten on mp_31; such rows keep the MUSA selector.
+# The pinned BF16 operator has shown incorrect results on wide inputs on mp_31.
 DEEP_SELECT_WIDTH_LIMIT = 65536
 
 
-def use_deep_select(topk_backend: str, width: int, int32_indices: bool) -> bool:
+def use_deep_select(
+    topk_backend: str,
+    width: int,
+    int32_indices: bool,
+    *,
+    candidate_producer: bool = False,
+) -> bool:
     """Whether ``topk_backend`` selects a ``width``-logit row with DeepSelect.
 
     The dispatcher selects into an int32 index buffer, which is what every
@@ -20,7 +25,8 @@ def use_deep_select(topk_backend: str, width: int, int32_indices: bool) -> bool:
     """
     return (
         topk_backend == "deep_select"
-        and width < DEEP_SELECT_WIDTH_LIMIT
+        and 0 < width < 2**23
+        and (width < DEEP_SELECT_WIDTH_LIMIT or candidate_producer)
         and int32_indices
     )
 
