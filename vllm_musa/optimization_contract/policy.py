@@ -9,6 +9,7 @@ consumer.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -357,7 +358,20 @@ def will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
     ):
         return False
     cg_mode = getattr(comp, "cudagraph_mode", None)
-    return not (cg_mode is not None and not cg_mode.has_piecewise_cudagraphs())
+    if cg_mode is None:
+        spec_config = getattr(vllm_config, "speculative_config", None)
+        use_dflash = getattr(spec_config, "use_dflash", None)
+        is_dflash = spec_config is not None and (
+            use_dflash()
+            if callable(use_dflash)
+            else getattr(spec_config, "method", None) == "dflash"
+        )
+        return not (
+            is_dflash
+            and bool(getattr(spec_config, "num_speculative_tokens", None))
+            and os.environ.get("VLLM_MUSA_DFLASH_FULL_WRAP", "1") != "0"
+        )
+    return bool(cg_mode.has_piecewise_cudagraphs())
 
 
 def _quant_config_may_use_fp8(vllm_config: Any) -> bool:

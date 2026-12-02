@@ -926,18 +926,27 @@ class MtmlMUSAPlatform(MUSAPlatformBase):
     @classmethod
     @cache
     @with_mtml_context
-    def get_device_capability(cls, device_id: int = 0) -> DeviceCapability | None:
+    def _get_physical_device_capability(
+        cls, physical_device_id: int = 0
+    ) -> DeviceCapability | None:
         try:
-            # XXX (MUSA): CUDA uses physical device ids
-            # (cls.device_id_to_physical_device_id(device_id)), but
-            # torch.musa.get_device_capability uses logical device ids when
-            # MUSA_VISIBLE_DEVICES is set. Since pymtml doesn't do remapping, so
-            # we can only use device_id here.
-            handle = pynvml.nvmlDeviceGetHandleByIndex(device_id)
+            handle = pynvml.nvmlDeviceGetHandleByIndex(physical_device_id)
             major, minor = pynvml.nvmlDeviceGetCudaComputeCapability(handle)
             return DeviceCapability(major=major, minor=minor)
-        except RuntimeError:
+        except (RuntimeError, pynvml.NVMLError):
             return None
+
+    @classmethod
+    def get_device_capability(cls, device_id: int = 0) -> DeviceCapability | None:
+        physical_device_id = cls.device_id_to_physical_device_id(device_id)
+        return cls._get_physical_device_capability(physical_device_id)
+
+    get_device_capability.__func__.cache_clear = (  # type: ignore[attr-defined]
+        _get_physical_device_capability.__func__.cache_clear  # type: ignore[attr-defined]
+    )
+    get_device_capability.__func__.cache_info = (  # type: ignore[attr-defined]
+        _get_physical_device_capability.__func__.cache_info  # type: ignore[attr-defined]
+    )
 
     @classmethod
     def has_device_capability(
@@ -1170,7 +1179,7 @@ class NonMtmlMUSAPlatform(MUSAPlatformBase):
 
     @classmethod
     def is_fully_connected(cls, physical_device_ids: list[int]) -> bool:
-        logger.exception(
+        logger.warning(
             "MtLink detection not possible, as context support was"
             " not found. Assuming no MtLink available."
         )

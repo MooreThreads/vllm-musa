@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for physical GPU capability mapping, DFlash piecewise routing, and QKV."""
+
+from __future__ import annotations
+
+import ast
+import os
+from functools import cache
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORM = ROOT / "vllm_musa/platform.py"
+POLICY = ROOT / "vllm_musa/optimization_contract/policy.py"
+GATED_QKV = ROOT / "vllm_musa/ir/gated_qkv.py"
+
+
+def test_mtml_platform_maps_logical_device_id_to_physical_and_caches_by_physical() -> (
+    None
+):
+    source = PLATFORM.read_text(encoding="utf-8")
+    assert "physical_device_id = cls.device_id_to_physical_device_id(device_id)" in (
+        source
+    )
+    assert "return cls._get_physical_device_capability(physical_device_id)" in source
+    assert "except (RuntimeError, pynvml.NVMLError):" in source
+
+    non_mtml = source[source.index("class NonMtmlMUSAPlatform") :]
+    assert "logger.exception(" not in non_mtml
+    assert "logger.warning(" in non_mtml
+
+
+def test_dflash_full_wrap_excluded_from_piecewise_before_config_coercion(
+    monkeypatch,
+) -> None:
+    tree = ast.parse(POLICY.read_text(encoding="utf-8"))
+    fn_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "will_capture_piecewise_cudagraph"
+    )
+    ns = {"Any": object, "os": os}
+    exec(
+        compile(ast.Module(body=[fn_node], type_ignores=[]), str(POLICY), "exec"),
+        ns,
+    )
+    will_capture = ns["will_capture_piecewise_cudagraph"]
+
+    base_cfg = SimpleNamespace(
+        model_config=SimpleNamespace(enforce_eager=False),
+        compilation_config=SimpleNamespace(mode=None, cudagraph_mode=None),
+        speculative_config=None,
+    )
+    assert will_capture(base_cfg) is True
+
+    dflash_cfg = SimpleNamespace(
+        model_config=SimpleNamespace(enforce_eager=False),
+        compilation_config=SimpleNamespace(mode=None, cudagraph_mode=None),
+        speculative_config=SimpleNamespace(
+            use_dflash=lambda: True, num_speculative_tokens=8
+        ),
+    )
+    monkeypatch.delenv("VLLM_MUSA_DFLASH_FULL_WRAP", raising=False)
+    assert will_capture(dflash_cfg) is False
+
+    monkeypatch.setenv("VLLM_MUSA_DFLASH_FULL_WRAP", "0")
+    assert will_capture(dflash_cfg) is True
+
+
+def test_gated_qkv_uses_current_device_when_index_is_none() -> None:
+    source = GATED_QKV.read_text(encoding="utf-8")
+    assert "packed_qkv.device.index or 0" not in source
+    assert "torch.musa.current_device()" in source
+
+
+def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> None:
+    pytest.importorskip("torch")
+    import sys
+
+    if "vllm_musa.platform" in sys.modules:
+        del sys.modules["vllm_musa.platform"]
+
+    class CustomNVMLError(Exception):
+        pass
+
+    queried_indices: list[int] = []
+    caps_by_phys = {0: (2, 1), 1: (2, 2), 3: (3, 1)}
+
+    fake_pymtml = SimpleNamespace(
+        NVMLError=CustomNVMLError,
+        NVML_P2P_CAPS_INDEX_NVLINK=0,
+        NVML_P2P_STATUS_OK=0,
+        nvmlInit=lambda: None,
+        nvmlShutdown=lambda: None,
+        nvmlDeviceGetCount=lambda: 4,
+        nvmlDeviceGetName=lambda h: f"MTT-{h}",
+        nvmlDeviceGetHandleByIndex=lambda idx: (queried_indices.append(idx), idx)[1],
+        nvmlDeviceGetCudaComputeCapability=lambda h: (
+            (_ for _ in ()).throw(CustomNVMLError("bad gpu"))
+            if h not in caps_by_phys
+            else caps_by_phys[h]
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "pymtml", fake_pymtml)
+    from vllm_musa.platform import MtmlMUSAPlatform
+
+    MtmlMUSAPlatform.get_device_capability.cache_clear()
+    monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "3,1")
+    cap0 = MtmlMUSAPlatform.get_device_capability(0)
+    cap1 = MtmlMUSAPlatform.get_device_capability(1)
+    assert (cap0.major, cap0.minor) == (3, 1)
+    assert (cap1.major, cap1.minor) == (2, 2)
+    assert queried_indices == [3, 1]
+
+    # Changing MUSA_VISIBLE_DEVICES in-process must not return stale logical index 0.
+    monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "1,3")
+    cap0_after = MtmlMUSAPlatform.get_device_capability(0)
+    assert (cap0_after.major, cap0_after.minor) == (2, 2)
+    # Physical GPU 1 was already cached!
+    assert queried_indices == [3, 1]
+
+    # Unmapped physical GPU raising NVMLError returns None cleanly.
+    monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "2")
+    assert MtmlMUSAPlatform.get_device_capability(0) is None
+    assert cache is not None
