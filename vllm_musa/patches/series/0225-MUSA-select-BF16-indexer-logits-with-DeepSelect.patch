@@ -13,11 +13,11 @@ alignment, so the backend applies without a layout fallback. Rows wider than
 DeepSelect's exact range, windowed prefill selection and the fused
 score-and-select kernels keep the MUSA selectors.
 ---
- vllm/model_executor/layers/sparse_attn_indexer.py | 87 +++++++++++++++++++++--
+ .../layers/sparse_attn_indexer.py             | 87 +++++++++++++++++--
  1 file changed, 82 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index a1b9da3883..025216ffea 100644
+index 9820edf6af..a76604221a 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
 @@ -24,6 +24,7 @@ from vllm.distributed import (
