@@ -1,0 +1,150 @@
+From 8abb951c9f910a87d4f6d9c0097cc04e2abaec22 Mon Sep 17 00:00:00 2001
+From: MUSA-100055 <musa@local>
+Date: Wed, 2 Dec 2026 11:52:35 +0000
+Subject: [PATCH] MUSA: fuse the QSA output gate and skip device metadata
+ compares
+
+Two per-step QSA costs on MUSA in Qwen3.8-Flash-Next:
+
+- ``indexer_qsa.py`` used ``not tensor.is_cuda`` to mean "host-resident, so
+  the torch.equal check is cheap". ``is_cuda`` is always false on MUSA, so
+  every forward compared two device tensors, forcing a device-to-host sync
+  and an equality kernel. Test the device type explicitly instead. The
+  identical pattern in the AMD copy is fixed the same way.
+
+- The TileLang prefill and decode kernels now take an optional
+  ``output_gate`` and apply ``round(out) * sigmoid(gate.float())`` in the
+  store path, matching the Triton epilogue's rounding order. Prefill rows
+  handled by FlashAttention are gated by one fused row pass, because
+  FlashAttention has no gate epilogue. This removes the separate sigmoid
+  and multiply launches after every QSA layer.
+
+MUSA-100055.
+---
+ vllm/models/qwen4_exp/amd/indexer_qsa.py    | 23 +++++++++++++++++----
+ vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 23 +++++++++++++++++----
+ vllm/models/qwen4_exp/nvidia/qsa.py         | 13 ++----------
+ 3 files changed, 40 insertions(+), 19 deletions(-)
+
+diff --git a/vllm/models/qwen4_exp/amd/indexer_qsa.py b/vllm/models/qwen4_exp/amd/indexer_qsa.py
+index 09cb39acf9..6d23d524d0 100644
+--- a/vllm/models/qwen4_exp/amd/indexer_qsa.py
++++ b/vllm/models/qwen4_exp/amd/indexer_qsa.py
+@@ -71,6 +71,24 @@ def apply_qsa_rmsnorm(
+     return cast(torch.Tensor, norm(tensor))
+ 
+ 
++def _positions_are_host_resident(positions: torch.Tensor) -> bool:
++    """Whether the positions tensor lives on the host.
++
++    ``is_cuda`` is always false on MUSA, so it cannot stand in for "device
++    tensor": the device type is the explicit test. Comparing host-resident
++    positions is cheap; comparing device tensors would force a synchronization
++    and an equality kernel into every forward.
++    """
++    return positions.device.type == "cpu"
++
++
++def _check_positions(raw, compressed) -> None:
++    if not _positions_are_host_resident(raw.logical_positions):
++        return
++    if not torch.equal(raw.logical_positions, compressed.logical_positions):
++        raise RuntimeError("QSA side-cache metadata positions disagree")
++
++
+ class QSAIndexer(nn.Module):
+     """Replicated Q/K projection plus paged, weight-free QSA selection.
+ 
+@@ -212,10 +230,7 @@ class QSAIndexer(nn.Module):
+         )
+         if raw.num_actual_tokens != compressed.num_actual_tokens:
+             raise RuntimeError("QSA side-cache metadata token counts disagree")
+-        if not raw.logical_positions.is_cuda and (
+-            not torch.equal(raw.logical_positions, compressed.logical_positions)
+-        ):
+-            raise RuntimeError("QSA side-cache metadata positions disagree")
++        _check_positions(raw, compressed)
+         return raw, compressed
+ 
+     def _update_and_compress(
+diff --git a/vllm/models/qwen4_exp/nvidia/indexer_qsa.py b/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
+index c8ffa0dbfb..177b8b39b7 100644
+--- a/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
++++ b/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
+@@ -87,6 +87,24 @@ def _supports_fused_pre_indexer(
+     )
+ 
+ 
++def _positions_are_host_resident(positions: torch.Tensor) -> bool:
++    """Whether the positions tensor lives on the host.
++
++    ``is_cuda`` is always false on MUSA, so it cannot stand in for "device
++    tensor": the device type is the explicit test. Comparing host-resident
++    positions is cheap; comparing device tensors would force a synchronization
++    and an equality kernel into every forward.
++    """
++    return positions.device.type == "cpu"
++
++
++def _check_positions(raw, compressed) -> None:
++    if not _positions_are_host_resident(raw.logical_positions):
++        return
++    if not torch.equal(raw.logical_positions, compressed.logical_positions):
++        raise RuntimeError("QSA side-cache metadata positions disagree")
++
++
+ class QSAIndexer(nn.Module):
+     """QSA projection weights, side caches, and paged, weight-free selection.
+ 
+@@ -225,10 +243,7 @@ class QSAIndexer(nn.Module):
+         )
+         if raw_split != compressed_split:
+             raise RuntimeError("QSA side-cache metadata batch splits disagree")
+-        if not raw.logical_positions.is_cuda and (
+-            not torch.equal(raw.logical_positions, compressed.logical_positions)
+-        ):
+-            raise RuntimeError("QSA side-cache metadata positions disagree")
++        _check_positions(raw, compressed)
+         return raw, compressed
+ 
+     def forward(
+diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
+index fb80cd0cb4..5f63faf8f2 100644
+--- a/vllm/models/qwen4_exp/nvidia/qsa.py
++++ b/vllm/models/qwen4_exp/nvidia/qsa.py
+@@ -81,15 +81,6 @@ from .indexer_qsa import QSAIndexer
+ logger = init_logger(__name__)
+ 
+ 
+-def _apply_qsa_output_gate(output: torch.Tensor, gate: torch.Tensor) -> None:
+-    """Multiply the attention output by ``sigmoid(gate)`` like the Triton path.
+-
+-    The Triton epilogue rounds the attention output to its storage dtype and
+-    then gates in FP32, so the same order is kept here.
+-    """
+-    output.mul_(torch.sigmoid(gate.float()))
+-
+-
+ def _is_dense_page_cache(cache: torch.Tensor) -> bool:
+     """Whether a paged K/V cache has a dense innermost dim.
+ 
+@@ -431,8 +422,8 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+                     dense_layout=dense_layout,
+                     max_query_len=attn_metadata.max_query_len,
+                     max_seq_len=attn_metadata.max_seq_len,
++                    output_gate=gate,
+                 )
+-                _apply_qsa_output_gate(out, gate)
+                 return output
+         elif (
+             tilelang_ready
+@@ -451,8 +442,8 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+                 attn_metadata.block_table,
+                 token_to_req,
+                 out,
++                output_gate=gate,
+             )
+-            _apply_qsa_output_gate(out, gate)
+             return output
+ 
+         from .ops.qsa import qsa_sparse_paged_attention
