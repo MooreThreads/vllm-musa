@@ -18,9 +18,9 @@ def can_overlap_shared_experts(
         prefers_feature,
     )
 
-    if not isinstance(quant_method, MusaW4AFp8MoEMethod):
-        return False
-    return prefers_feature(
-        config,
-        OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP,
-    )
+    if isinstance(quant_method, MusaW4AFp8MoEMethod):
+        return prefers_feature(
+            config,
+            OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP,
+        )
+    return prefers_feature(config, OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)

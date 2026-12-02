@@ -73,6 +73,7 @@ class OptimizationFeature(str, Enum):
     QWEN35_VISION_ROTARY_BF16 = "qwen3.5_3.6.vision_rotary_bf16"
     GLM5_SPARSE_MLA_MATE_PREFILL = "glm5.sparse_mla_mate_prefill"
     GLM5_EAGER_MCCL_INIT = "glm5.eager_mccl_init"
+    GLM5_SHARED_EXPERT_OVERLAP = "glm5.shared_expert_overlap"
     PADDLEOCR_VL_ROTARY = "paddleocr_vl.rotary"
 
 

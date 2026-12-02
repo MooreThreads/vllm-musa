@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Mon, 16 Nov 2026 12:41:17 +0800
+Subject: [PATCH] MUSA: fuse MLA projection RMSNorm
+
+---
+ vllm/model_executor/models/deepseek_v2.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
+index dfe60e7b79..27b4e1df2d 100644
+--- a/vllm/model_executor/models/deepseek_v2.py
++++ b/vllm/model_executor/models/deepseek_v2.py
+@@ -1224,6 +1224,7 @@ class DeepseekV2MLAAttention(nn.Module):
+             # the V1 proposer. A frozen True would leave the draft reading a
+             # never-written topk buffer.
+             skip_topk=_skip_topk and not is_mtp_layer,
++            fuse_qkv_rmsnorm=self.q_lora_rank is not None,
+             non_causal_multi_token_decode=non_causal_multi_token_decode,
+             # Do not skip scoring for MTP layers: their top-k buffer may be
+             # reused by later draft iterations through index sharing.
