@@ -64,7 +64,14 @@ class _FakeTensor:
             expected *= max(dimension, 1)
         return True
 
-    def __getitem__(self, index: slice | tuple[slice, slice]) -> _FakeTensor:
+    def item(self) -> int:
+        assert self.ndim == 0 and self._values is not None
+        return self._values[0]
+
+    def __getitem__(self, index: slice | int | tuple[slice, slice]) -> _FakeTensor:
+        if isinstance(index, int):
+            assert self.ndim == 1 and self._values is not None
+            return _FakeTensor((), self.dtype, values=(self._values[index],))
         if isinstance(index, tuple):
             # A leading-columns view keeps the row stride of its base.
             rows, columns = index
@@ -237,6 +244,9 @@ def _host_functions() -> dict:
             bfloat16="bf16",
             int32="int32",
             int64="int64",
+            get_device_module=Mock(
+                return_value=SimpleNamespace(is_current_stream_capturing=lambda: False)
+            ),
             arange=_arange,
             cumsum=_cumsum,
             empty=lambda shape, *, device, dtype: _tensor(shape, dtype, device=device),
@@ -999,6 +1009,53 @@ def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
         "_paged_grouped_mqa_kernel"
     ].__getitem__.assert_called_once_with((2, 4))
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("lens", "capturing"), [((2, 1), False), ((4, 3), False), ((5, 1), True)]
+)
+def test_grouped_decode_declines_unverified_row_count(scoring_calls, lens, capturing):
+    namespace = scoring_calls.namespace
+    namespace["torch"].get_device_module.return_value.is_current_stream_capturing = (
+        lambda: capturing
+    )
+    if capturing:
+        namespace["torch"].cumsum = Mock(side_effect=AssertionError("host check"))
+    logits = namespace["try_grouped_decode_logits"](
+        _tensor((6, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((6, 32), "fp32"),
+        _tensor((6, 4), "int32"),
+        _tensor((6,), "int32"),
+        256,
+        1,
+        _tensor((2,), "int32", values=lens),
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
+def test_mate_wrong_logits_shape_warns_and_falls_back(scoring_calls):
+    namespace = scoring_calls.namespace
+    expected = (2, 256)
+    namespace["_mate_paged_mqa_logits"] = lambda: Mock(
+        return_value=_tensor((2, 255), "fp32")
+    )
+    logits = namespace["_try_deepgemm_dense_logits"](
+        _tensor((2, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((2, 32), "fp32"),
+        _tensor((2, 4), "int32"),
+        None,
+        _tensor((2,), "int32"),
+        expected[1],
+        1,
+        0,
+        _tensor((2, 2), "int32"),
+    )
+    assert logits is None
+    namespace["logger"].warning_once.assert_called_once()
+    assert namespace["logger"].warning_once.call_args.args[1:] == ((2, 255), expected)
 
 
 @pytest.mark.parametrize(("head_dim", "cache_width"), [(64, 132), (128, 68)])

@@ -571,6 +571,11 @@ def _try_deepgemm_dense_logits(
         )
         return None
     if logits.ndim != 2 or logits.shape[0] < rows or logits.shape[1] < width:
+        logger.warning_once(
+            "MATE paged MQA logits shape %s, expected at least %s; using Triton.",
+            tuple(logits.shape),
+            (rows, width),
+        )
         return None
     if logits.shape == (rows, width):
         return logits
@@ -615,9 +620,17 @@ def try_grouped_decode_logits(
     ):
         return None
 
-    request_ends = (
-        torch.cumsum(per_req_decode_lens, dim=0, dtype=torch.int32) if ragged else None
-    )
+    request_ends = None
+    if ragged:
+        # A captured graph cannot branch on a device scalar. Use the per-row
+        # fallback there so replay also covers batches with different lengths.
+        device_module = torch.get_device_module(query.device)
+        is_capturing = getattr(device_module, "is_current_stream_capturing", None)
+        if is_capturing is None or is_capturing():
+            return None
+        request_ends = torch.cumsum(per_req_decode_lens, dim=0, dtype=torch.int64)
+        if request_ends[-1].item() != total_rows:
+            return None
     logits = torch.empty((rows, width), device=query.device, dtype=torch.float32)
     _paged_grouped_mqa_kernel[(stop_request - first_request, triton.cdiv(width, 64))](
         query,
