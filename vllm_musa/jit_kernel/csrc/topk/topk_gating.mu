@@ -22,9 +22,7 @@ constexpr int kWarpSize = 32;
 constexpr int kWarpsPerCta = 4;
 
 __device__ __forceinline__ float sanitize_logit(float val) {
-  return (__float_as_uint(val) == 0xff800000u || val < kMaskedLogit)
-             ? kMaskedLogit
-             : val;
+  return fmaxf(val, kMaskedLogit);
 }
 
 __device__ __forceinline__ float stable_sigmoid(float x) {
@@ -126,13 +124,13 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_warp_kernel(
 
   float selected_sum = 0.0f;
   for (int k_idx = 0; k_idx < topk; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = probs[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = probs[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -195,13 +193,13 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_sigmoid_warp_kernel(
 
   float selected_sum = 0.0f;
   for (int k_idx = 0; k_idx < topk; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = choice[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = choice[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -264,13 +262,13 @@ __global__ __launch_bounds__(
 
   float selected_sum = 0.0f;
   for (int k_idx = 0; k_idx < topk; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = logits[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = logits[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -349,13 +347,13 @@ __global__ __launch_bounds__(
   float selected_sum = 0.0f;
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = probs[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = probs[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -434,13 +432,13 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_warp_sha
   float selected_sum = 0.0f;
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = probs[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = probs[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -509,13 +507,13 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_renorm_w
 
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = logits[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = logits[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -590,13 +588,13 @@ __global__ __launch_bounds__(
   int selected_ids[TopK];
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = logits[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = logits[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -685,13 +683,13 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_renorm_h
 
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = logits[0];
+    int max_idx = lane_in_row;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane_in_row + i * ThreadsPerRow;
       const float val = logits[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -771,14 +769,14 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_half_e1024_no_bi
 
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = logits[0];
+    int max_idx = lane * 2;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int pair_idx = i >> 1;
       const int expert = lane * 2 + pair_idx * (kWarpSize * 2) + (i & 1);
       const float val = logits[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
@@ -855,13 +853,13 @@ __global__ __launch_bounds__(
   float selected_sum = 0.0f;
 #pragma unroll
   for (int k_idx = 0; k_idx < TopK; ++k_idx) {
-    float max_val = kFloatMinimum;
-    int max_idx = 0;
+    float max_val = logits[0];
+    int max_idx = lane;
 #pragma unroll
-    for (int i = 0; i < ValuesPerThread; ++i) {
+    for (int i = 1; i < ValuesPerThread; ++i) {
       const int expert = lane + i * kWarpSize;
       const float val = logits[i];
-      if (val > max_val || (val == max_val && expert < max_idx)) {
+      if (val > max_val) {
         max_val = val;
         max_idx = expert;
       }
