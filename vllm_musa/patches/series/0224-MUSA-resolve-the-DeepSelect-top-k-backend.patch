@@ -8,9 +8,23 @@ when the device is an mp_31 (S5000) and vllm._deepselect_C is importable. MUSA
 DeepSelect also needs the first logits row on the alignment boundary, so the
 support check covers the storage offset there.
 ---
+ vllm/config/kernel.py                      |  2 +-
  vllm/model_executor/layers/indexer_topk.py | 26 +++++++++++++++++-----
- 1 file changed, 21 insertions(+), 5 deletions(-)
+ 2 files changed, 22 insertions(+), 6 deletions(-)
 
+diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
+index 6e2d906fa3..234140103f 100644
+--- a/vllm/config/kernel.py
++++ b/vllm/config/kernel.py
+@@ -336,7 +336,7 @@ class KernelConfig:
+ 
+     - "auto": The pre-existing chain (cooperative -> persistent -> per_row);
+       the other backends are opt-in
+-    - "deep_select": Use DeepSelect kernels (SM100a/SM103a only)
++    - "deep_select": Use DeepSelect kernels (CUDA SM100a/SM103a or MUSA mp_31)
+     - "cooperative": Use vLLM's cooperative_topk kernel
+     - "persistent": Use vLLM's persistent_topk kernel
+     - "per_row": Use vLLM's top_k_per_row_decode kernel
 diff --git a/vllm/model_executor/layers/indexer_topk.py b/vllm/model_executor/layers/indexer_topk.py
 index 02c4280ea0..cde82bd696 100644
 --- a/vllm/model_executor/layers/indexer_topk.py

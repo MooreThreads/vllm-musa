@@ -88,6 +88,7 @@ jobs:
       - name: Check v1 worker import order and registration contracts
         run: python -m pytest -q tests/test_v1_worker_import_order.py tests/test_registration_architecture.py
       - name: Prepare pristine upstream checkout
+        id: pins
         shell: bash
         run: |
           set -euo pipefail
@@ -98,6 +99,16 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/vllm-pin" rev-parse HEAD)" = "$pin"
           test -z "$(git -C "$RUNNER_TEMP/vllm-pin" status --porcelain)"
           echo "PIN_REPO=$RUNNER_TEMP/vllm-pin" >> "$GITHUB_ENV"
+          source third_party/PINS
+          echo "deepselect=${DEEPSELECT_COMMIT:?}" >> "$GITHUB_OUTPUT"
+      - name: Check out pinned DeepSelect sources for adapter contract tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: MooreThreads/DeepSelect
+          ref: ${{ steps.pins.outputs.deepselect }}
+          path: third_party/deepselect
+          sparse-checkout: csrc
+          persist-credentials: false
       - name: Check packaging contracts against the upstream pin
         run: |
           python -m pytest -q tests/test_musa_docker_contract.py \

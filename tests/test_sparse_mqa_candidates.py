@@ -188,7 +188,12 @@ def _host_functions() -> dict:
         if (isinstance(node, ast.FunctionDef) and node.name in names)
         or (isinstance(node, ast.Assign) and node.targets[0].id.startswith("_LOGITS_"))
     ]
+
+    class FakeBF16(str):
+        itemsize = 2
+
     namespace = {
+        "musa_ops": SimpleNamespace(SPARSE_INDEXER_LOGITS_DTYPE=FakeBF16("bf16")),
         "os": os,
         "torch": SimpleNamespace(
             float8_e4m3fn="fp8",
@@ -358,17 +363,23 @@ def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatc
     monkeypatch.setitem(
         sys.modules,
         "vllm.model_executor.layers.indexer_topk",
-        SimpleNamespace(get_indexer_topk=get_indexer_topk),
+        SimpleNamespace(
+            get_indexer_topk=get_indexer_topk,
+            is_deep_select_supported=lambda x, k: True,
+        ),
     )
     spec = importlib.util.spec_from_file_location(
         "sparse_mqa_dispatch", MODULE.with_name("sparse_mqa_dispatch.py")
     )
     dispatch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dispatch)
+    fake_torch = SimpleNamespace(int32="int32", bfloat16="bf16", float32="fp32")
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
     namespace = {
-        "torch": SimpleNamespace(int32="int32", bfloat16="bf16"),
+        "torch": fake_torch,
         "musa_ops": SimpleNamespace(deepseek_v4_sparse_indexer_topk_decode=native),
         "use_deep_select": dispatch.use_deep_select,
+        "can_select_into": dispatch.can_select_into,
         "DEEP_SELECT_WIDTH_LIMIT": dispatch.DEEP_SELECT_WIDTH_LIMIT,
     }
     exec(compile(ast.fix_missing_locations(tree), str(MODULE), "exec"), namespace)

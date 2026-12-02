@@ -48,8 +48,7 @@ def test_series_resolves_deep_select_on_s5000() -> None:
 def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
     added = _added_lines("*-MUSA-select-BF16-indexer-logits-with-DeepSelect.patch")
     text = "\n".join(added)
-    assert "_MUSA_INDEXER_LOGITS_DTYPE = torch.bfloat16" in text
-    assert text.count("logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,") == 3
+    assert text.count("logits_dtype=_musa_custom_ops.SPARSE_INDEXER_LOGITS_DTYPE,") == 3
     assert "get_indexer_topk(topk_backend)(" in text
     # Both the row-length selector and the decode route past the fused
     # score-and-select kernels are gated on the same predicate.
@@ -141,6 +140,59 @@ def test_extension_registers_the_ops_vllm_calls(musa) -> None:
     assert [argument.name for argument in schema.arguments] == _topk_schema_arguments()
 
 
+def test_pinned_compact12_dispatch_matches_producer_split() -> None:
+    if not DEEPSELECT.is_dir():
+        pytest.skip("requires the pinned DeepSelect checkout")
+    source = " ".join((DEEPSELECT / "csrc/musa_kernels/topk.mu").read_text().split())
+    assert (
+        "compact12_topk_ok(int topk) { return topk <= 1024 || topk >= 4096; }" in source
+    )
+    assert (
+        "const bool use_compact12 = (rows > 8 && width >= 65536 && "
+        "compact12_topk_ok(topk)) || (rows == 6 && width == 16384 && topk == 512 && "
+        "end_ptr == nullptr && input_stride == width);"
+    ) in source
+
+
+@pytest.mark.parametrize(("width", "k"), [(65536, 2048), (1048576, 512)])
+def test_wide_producer_topk_matches_cpu(musa, width: int, k: int, monkeypatch) -> None:
+    torch, _ = musa
+    from vllm_musa.kernels import sparse_mqa
+
+    def unexpected_fallback(*args):
+        pytest.fail("wide candidate producer fell back to native top-k")
+
+    monkeypatch.setattr(
+        sparse_mqa.musa_ops,
+        "deepseek_v4_sparse_indexer_topk_decode",
+        unexpected_fallback,
+    )
+    rows = 9
+    cpu_logits = torch.randn(
+        (rows, width), generator=torch.Generator().manual_seed(393)
+    ).bfloat16()
+    ends = torch.tensor([width - i * 17 for i in range(rows)], dtype=torch.int32)
+    output = torch.full((rows, k), -1, dtype=torch.int32, device="musa")
+    sparse_mqa._topk(
+        cpu_logits.to("musa"),
+        ends.to("musa"),
+        output,
+        k,
+        "deep_select",
+        candidate_producer=True,
+    )
+    for scores, indices, end in zip(cpu_logits, output.cpu().long(), ends.tolist()):
+        assert ((indices >= 0) & (indices < end)).all()
+        assert indices.unique().numel() == k
+        # Ties at the BF16 cutoff can select different valid indices.
+        torch.testing.assert_close(
+            scores[indices].sort(descending=True).values,
+            scores[:end].topk(k).values,
+            rtol=0,
+            atol=0,
+        )
+
+
 @pytest.mark.parametrize("dtype_name", ["bfloat16", "float32"])
 @pytest.mark.parametrize("topk", [512, 2048])
 @pytest.mark.parametrize("rows,width", [(1, 2048), (4, 8192), (33, 16384)])
@@ -163,13 +215,19 @@ def test_deep_select_matches_the_reference_set(
 
 
 def test_misaligned_logits_are_rejected_before_the_kernel(musa) -> None:
+    from vllm_musa.kernels.sparse_mqa_dispatch import can_select_into
+
     torch, indexer_topk = musa
     selector = indexer_topk.get_indexer_topk("deep_select")
     # 2050 BF16 logits per row put the second row off the 32-byte boundary.
     logits = torch.zeros((2, 2050), dtype=torch.bfloat16, device="musa")
+    output = torch.empty((2, 512), dtype=torch.int32, device="musa")
+    assert not can_select_into(logits, output, 512)
     with pytest.raises(RuntimeError, match="violate DeepSelect's constraints"):
         selector.resolve_backend(logits, 512, 2)
     aligned = torch.zeros((3, 2048), dtype=torch.bfloat16, device="musa")
+    assert can_select_into(aligned[:2], output, 512)
+    assert not can_select_into(aligned[:2, ::2], output, 512)
     assert selector.resolve_backend(aligned, 512, 3) == "deep_select"
     with pytest.raises(RuntimeError, match="violate DeepSelect's constraints"):
         selector.resolve_backend(aligned.view(-1)[8:][: 2 * 2048].view(2, 2048), 512, 2)

@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
-# The pinned BF16 operator has shown incorrect results on wide inputs on mp_31.
+# On mp_31, wide BF16 launches with >8 rows may hit the faulty compact12 path.
+# Candidate producers bypass this width limit and _topk splits those rows.
 DEEP_SELECT_WIDTH_LIMIT = 65536
 
 
@@ -28,6 +29,21 @@ def use_deep_select(
         and 0 < width < 2**23
         and (width < DEEP_SELECT_WIDTH_LIMIT or candidate_producer)
         and int32_indices
+    )
+
+
+def can_select_into(logits, output, topk: int) -> bool:
+    import torch
+    from vllm.model_executor.layers.indexer_topk import is_deep_select_supported
+
+    return (
+        topk > 0
+        and logits.dtype in (torch.bfloat16, torch.float32)
+        and logits.stride(1) == 1
+        and is_deep_select_supported(logits, topk)
+        and output.stride(1) == 1
+        and output.stride(0) % 8 == 0
+        and output.storage_offset() % 8 == 0
     )
 
 

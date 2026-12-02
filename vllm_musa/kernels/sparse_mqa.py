@@ -6,11 +6,12 @@ from vllm.triton_utils import tl, triton
 from vllm_musa import _custom_ops as musa_ops
 from vllm_musa.kernels.sparse_mqa_dispatch import (
     DEEP_SELECT_WIDTH_LIMIT,
+    can_select_into,
     use_deep_select,
 )
 
 # Logits are BF16, which halves the memory traffic of scoring and selection.
-_LOGITS_BYTES = 2
+_LOGITS_BYTES = musa_ops.SPARSE_INDEXER_LOGITS_DTYPE.itemsize
 # DeepSelect needs consecutive logits rows 32 bytes apart.
 _LOGITS_ROW_ALIGNMENT = 32 // _LOGITS_BYTES
 
@@ -71,17 +72,12 @@ def _topk(
     *,
     candidate_producer: bool = False,
 ) -> None:
-    if (
-        use_deep_select(
-            topk_backend,
-            logits.shape[1],
-            output.dtype == torch.int32,
-            candidate_producer=candidate_producer,
-        )
-        # The adapter requires 32-byte aligned int32 output rows.
-        and output.stride(0) % 8 == 0
-        and output.storage_offset() % 8 == 0
-    ):
+    if use_deep_select(
+        topk_backend,
+        logits.shape[1],
+        output.dtype == torch.int32,
+        candidate_producer=candidate_producer,
+    ) and can_select_into(logits, output, topk):
         from vllm.model_executor.layers.indexer_topk import get_indexer_topk
 
         # One int32 length per logits row is the dispatcher's ragged form.
@@ -458,7 +454,11 @@ def _score_and_select_rows(
                 triton.next_power_of_2(candidates.shape[1]),
             )
     row_stride = triton.cdiv(width, _LOGITS_ROW_ALIGNMENT) * _LOGITS_ROW_ALIGNMENT
-    logits = torch.empty((rows, row_stride), device=query.device, dtype=torch.bfloat16)
+    logits = torch.empty(
+        (rows, row_stride),
+        device=query.device,
+        dtype=musa_ops.SPARSE_INDEXER_LOGITS_DTYPE,
+    )
     logits = logits[:, :width]
     _paged_candidate_mqa_kernel[(rows, triton.cdiv(width, 64))](
         query,
