@@ -6,7 +6,7 @@ Build-time source patches are separate from the runtime registrations in
 `vllm_musa/patches/`.
 
 The versioned sidecars in `../metadata/` are advisory indexes, not application
-instructions: `legacy-lineage.json` records the 24 v0.28 numbers without a
+instructions: `legacy-lineage.json` records the 26 v0.28 numbers without a
 separate current entry and their remaining validation; `patch-groups.json`
 assigns each current patch one primary functional owner and lists the checks
 required by that group. Cross-group `depends_on` references do not change
@@ -39,23 +39,23 @@ scoped to the exact pin, series and environment.
 
 The first 162 patches follow the v0.28 source-patch ancestry, including
 follow-up changes carried in independent v0.32 patches. This is not a
-one-to-one legacy series: 24 of the 192 old patch numbers have no separate
+one-to-one legacy series: 26 of the 192 old patch numbers have no separate
 entry. Five independently maintainable changes that were folded into earlier
 entries now follow their prerequisites at the old relative positions: old
 `0084`, `0111`, `0112`, `0122`, and `0146`. Other same-file changes stay
 together when they implement one coupled adaptation; for example, the fixed
 MUSA SSD autotune configurations and the Nemotron shape-specific tile
-selection in `0139` share the autotune configuration contract. Missing old
+selection in `0137` share the autotune configuration contract. Missing old
 numbers may be upstreamed, superseded, canceled by later patches, folded into
 a coherent adaptation, or unresolved; the dispositions below distinguish
 these cases instead of treating a missing number as proof of missing code.
 The original base patch was divided by file and hunk ancestry. This pass keeps
 that ancestry order but combines only changes that implement one independently
 maintainable feature: custom all-reduce (`0037`),
-rejection-sampler scalarization (`0109`), and DeepSeek-V4 FP8 expert
-dtype/scale resolution (`0129`). Eight v0.32 native/compatibility adaptations
-follow (`0158`–`0165`), then 42 new or updated v0.32 features
-(`0166`–`0202`). The original cross-version
+rejection-sampler scalarization (`0108`), and DeepSeek-V4 FP8 expert
+dtype/scale resolution (`0127`). Eight v0.32 native/compatibility adaptations
+follow (`0156`–`0163`), then 42 new or updated v0.32 features
+(`0164`–`0199`). The original cross-version
 DeepSeek-V4/V4.1 aux-stream patch stays in the new group because its v0.28
 segment depends on later v0.32 attention changes; old `0110` remains in the
 legacy group. Old `0137` (Mooncake P/D dedicated Mamba pools) and `0192`
@@ -63,9 +63,9 @@ legacy group. Old `0137` (Mooncake P/D dedicated Mamba pools) and `0192`
 their v0.32 behavior still requires separate review. The historical observations
 below describe the earlier baseline, not a measured failure of these follow-ups.
 The DeepSeek-V4.1 W4AFP8 adaptation and overlap follow-ups are carried as
-`0203`–`0204` after this baseline, and the Qwen4Exp QSA migration as
-`0205`–`0210`, with the QSA `block_m` tile fix as `0215` and the per-step
-draft-token D2H binding as `0217`. `0217` carries two upstream correctness
+`0200`–`0201` after this baseline, and the Qwen4Exp QSA migration as
+`0202`–`0207`, with the QSA `block_m` tile fix as `0212` and the per-step
+draft-token D2H binding as `0214`. `0214` carries two upstream correctness
 fixes (#63219 per-request draft retention, #66081 non-deferred retrieval)
 that postdate v0.32.0, plus the MUSA per-copy stream/event rotation; the
 patch body records when the entry can be dropped at a pin bump.
@@ -73,20 +73,20 @@ Hardware validation remains required.
 
 A patch may update several files when they form one atomic feature. The grouped
 entries are intentionally multi-file: `0037` contains
-`csrc/custom_all_reduce.cu` and `.cuh`; `0109` contains the coupled rejection
-sampler Triton changes; and `0129` contains the DeepSeek-V4 MTP, model, and
+`csrc/custom_all_reduce.cu` and `.cuh`; `0108` contains the coupled rejection
+sampler Triton changes; and `0127` contains the DeepSeek-V4 MTP, model, and
 DSpark dtype/scale changes. The four runtime/ABI changes at `0058`–`0061`
 remain separate because each has an independent build and rollback boundary.
 This avoids both a monolithic base patch and artificial one-file fragments.
 
-v0.28 0065: superseded by the compiler fix (`0167`), which applies the
+v0.28 0065: superseded by the compiler fix (`0165`), which applies the
 Triton grouping directly. v0.28 0177: superseded by the staged indexer
-dispatcher (`0186`), which replaces the original top-k call directly. Neither
+dispatcher (`0183`), which replaces the original top-k call directly. Neither
 intermediate patch has its own entry. This records the final v0.32 source
 result, not equivalence across all v0.28 runtime paths.
 
-The 24 old numbers without their own entry are accounted for below. The
-comparison is against the pinned vLLM tree after all 204 patches, not a
+The 26 old numbers without their own entry are accounted for below. The
+comparison is against the pinned vLLM tree after the full series, not a
 model-level regression. “Folded” identifies the owner of the final source
 change, not proof of equivalent runtime behavior. A blocked/unverified row is
 not a canceled feature and must not be restored verbatim without an adapted
@@ -94,28 +94,30 @@ contract and regression.
 
 | v0.28 | Disposition / v0.32 source evidence | Validation still needed |
 | --- | --- | --- |
-| `0065` | Intermediate Triton grouping is directly provided by compiler fix `0172`. | No separate intermediate patch needed. |
+| `0065` | Intermediate Triton grouping is directly provided by compiler fix `0165`. | No separate intermediate patch needed. |
 | `0069` | Sparse MLA zero-offset allocation is absent: `kv_cache_utils.py` now packs per-spec `offset=byte_offset` into shared tensors, exposed by `kv_cache_interface.py` as strided views. | MATE sparse decode with multiple blocks and a nonzero spec offset; do not force zero offset on the shared allocation. |
 | `0088` | Installed pinned-vLLM planner APIs (CPU-only, MUSA predicate forced) expose dedicated-pool accounting inconsistent with shared-pool precheck, override and auto-fit. A probe derived from a local 64-layer Qwen3.5 dense config (48 linear, 16 full-attention layers; TP=8, BF16; no prefix cache; model-length cap 2048; `max_num_seqs=4`) computes GDN state shapes and dtypes with vLLM calculators: Mamba page 204,288 bytes and attention page 65,536 bytes before LBNHC unification. Grouping produces three bare 16-layer Mamba groups and one 16-layer attention group (pages unified to 204,288 bytes), so separate pools are eligible. At 120,000,000 bytes the shared-pool precheck passes (114,401,280 bytes plus a 3,268,608-byte null block), but planning yields just 21 attention blocks (20 usable); default full-ISL admission fails for a 2048-token prompt needing 32 attention blocks. At 156,000,000 bytes the planner yields 32 (31 usable) and admission still fails; at 160,000,000 bytes it yields 33 (32 usable) and admission succeeds. The earlier 16-token Mamba-block-size fixture's first-chunk refusal was an unsupported `none`-mode artifact. Two ranks use the minimum budget consistently; a 129-block override can be rejected by shared-pool accounting despite fitting dedicated-pool geometry. Connectors exclude separate pooling. | Align dedicated-pool memory/override/auto-fit checks with actual per-pool allocations and null blocks; run a fully instantiated Qwen model config and MUSA scheduler/model regression. Config-derived CPU specs with offline mocks are not model-serving proof. |
 | `0089` | The 288-thread small-batch MoE alignment scan was not carried into the relocated `csrc/moe/moe_align_sum_kernels.cu` (1024-thread path). | Performance opportunity, not an established correctness failure; profile small-batch Qwen MoE first. |
 | `0090` | Folded into DeepSeek-V4 attention `0014` (small-M FP32 score GEMM dispatch). | Check the model's score path on MUSA. |
-| `0093` | Folded into sparse-compressor `0138` (C4 indexer compression). | Check the DeepSeek-V4 C4 path on MUSA. |
-| `0114` | Old regular-ABI `csrc/cuda_view.cu` is replaced by `0163`'s `csrc/musa_cuda_view.cu` and `_C` registration; `setup.py` builds both regular-ABI sources. | Native build/import and pinned-memory CPU-offload view smoke; not a source-level no-op. |
+| `0093` | Folded into sparse-compressor `0131` (C4 indexer compression). | Check the DeepSeek-V4 C4 path on MUSA. |
+| `0108` | Qwen3-VL vision-block graph capture was carried from v0.28 and is canceled on v0.32: the vision encoder runs the ordinary path, so there is no capturing entry. | Qwen3-VL/Qwen3.5 multimodal smoke on the ordinary encoder path. |
+| `0114` | Old regular-ABI `csrc/cuda_view.cu` is replaced by `0156`'s `csrc/musa_cuda_view.cu` and `_C` registration; `setup.py` builds both regular-ABI sources. | Native build/import and pinned-memory CPU-offload view smoke; not a source-level no-op. |
 | `0115` | Relocated MoE helper includes belong to the regular-ABI MoE build adaptation `0061`. | Native extension build. |
 | `0116` | Pinned `csrc/torch_bindings.cpp` registers `_C_cuda_utils` schemas and implementations; `setup.py` links `cuda_utils_kernels.cu` into the stable extension. | Native build and op invocation. |
-| `0118` | Folded into Triton/Gluon import compatibility `0105`. | Import with the installed Triton distribution. |
+| `0118` | Folded into Triton/Gluon import compatibility `0103`. | Import with the installed Triton distribution. |
 | `0119` | The v0.32 runner already passes `num_scheduled_tokens_np` and `batch_req_state.is_prefilling_np` to `_musa_select_uniform_decode_model_inputs`; the Qwen hook checks both arrays' shapes, values and prefill state. | Source call contract matches; run Qwen uniform decode including fallback/priming. |
-| `0126` | Chained rejection predicate is folded into scalarized rejection patch `0111`. | Speculative rejection test on MUSA. |
-| `0129` | Scalarized stochastic rejection predicate is folded into scalarized rejection patch `0111`. | Speculative rejection test on MUSA. |
+| `0126` | Chained rejection predicate is folded into scalarized rejection patch `0108`. | Speculative rejection test on MUSA. |
+| `0129` | Scalarized stochastic rejection predicate is folded into scalarized rejection patch `0108`. | Speculative rejection test on MUSA. |
+| `0131` | The DeepSeek-V4 Model Runner V1 pin was carried from v0.28 and is canceled on v0.32: DeepseekV32, DeepseekV4 and GlmMoeDsa now default to Model Runner V2. | DeepSeek-V4.1 and GLM-5.3 on Model Runner V2, including MTP with async scheduling and PP2. |
 | `0137` | Dedicated Mamba pools with Mooncake were **not** restored: `_musa_separate_pool_eligible` excludes all KV connectors. The Mooncake store scheduler still owns the coordinator's shared `block_pool`. | Connector-to-pool ownership routing and hybrid P/D validation before admission. |
 | `0139` | Pinned `ModelConfig._get_transformers_backend_cls` guards empty `self.architectures` before indexing, covering the old nested-config failure. | Nested Transformers model-config test. |
-| `0140` | Coupled SSD shape-key/pruning and tile adaptation lives in `0137`; splitting the fixed autotune table would leave a temporary single-tile contract. | SSD shape and model test. |
+| `0140` | Coupled SSD shape-key/pruning and tile adaptation lives in `0130`; splitting the fixed autotune table would leave a temporary single-tile contract. | SSD shape and model test. |
 | `0148` | MTP metadata ownership is folded into proposer `0030`. | Async MTP lifecycle test. |
 | `0158` | Recent-indexer metadata removal is an intermediate change canceled by the later attention-layer adaptation. | Check final learned-indexer dispatch; do not replay the temporary deletion. |
-| `0161` | Learned decode graph guard belongs to MUSA attention-layer adaptation `0174`. | Captured DeepSeek-V4 learned-indexer decode. |
-| `0162` | Learned paged-MQA decode belongs to sparse indexer `0013`/`0080`. | Captured DeepSeek-V4 paged-MQA decode. |
+| `0161` | Learned decode graph guard belongs to MUSA attention-layer adaptation `0167`. | Captured DeepSeek-V4 learned-indexer decode. |
+| `0162` | Learned paged-MQA decode belongs to sparse indexer `0013`/`0079`. | Captured DeepSeek-V4 paged-MQA decode. |
 | `0175` | Pinned `gather_batch_req_state` now sets `prefill_runs_as_decode_np` for a one-token extension over existing context (excluding PCP), passes `decode_graph_eligible` to graph selection, and keeps `has_prefill` for input preparation. | Existing final-prompt graph test needs installed vLLM; confirm padded-draft and PCP cases on MUSA. |
-| `0177` | Intermediate top-k selector is replaced directly by staged indexer dispatch `0192`. | No separate intermediate patch needed. |
+| `0177` | Intermediate top-k selector is replaced directly by staged indexer dispatch `0183`. | No separate intermediate patch needed. |
 | `0186` | Pinned `triton_w4a16_gemm` calls `torch.ops.vllm.triton_w4a16_gemm`; its registered implementation chooses M-dependent tiles and split-K at invocation. | Compile/capture with distinct runtime M values; source registration alone does not prove tile correctness. |
 | `0192` | Old hybrid attention page-64/alignment fast path has no proven equivalent across the new grouping and Mamba layouts. | Supported hybrid configuration, group pages/addresses and MUSA model run. |
 
@@ -227,135 +229,131 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0095-perf-specialize-Qwen3.6-BF16-W1-tile-at-C25.patch` | v0.28 0105 | perf: specialize Qwen3.6 BF16 W1 tile at C25 |
 | `0096-MUSA-preserve-DeepSeek-V4-MTP-sparse-prefill-headroo.patch` | v0.28 0106 | preserve DeepSeek-V4 MTP sparse-prefill headroom |
 | `0097-MUSA-fence-DeepSeek-V4-MTP-mixed-prefill-queues.patch` | v0.28 0107 | fence DeepSeek-V4 MTP mixed prefill queues |
-| `0098-perf-capture-Qwen3-VL-vision-blocks-on-MUSA.patch` | v0.28 0108 | perf: capture Qwen3-VL vision blocks on MUSA |
-| `0099-fix-avoid-CUDA-FA2-import-on-MUSA.patch` | v0.28 0109 | fix: avoid CUDA FA2 import on MUSA |
-| `0100-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec.patch` | v0.28 0110 | keep DeepSeek-V4 aux-stream overlap in FULL decode graphs |
-| `0101-MUSA-enable-Qwen3.5-shared-fold-for-TP-only-MoE.patch` | v0.28 0111 | enable Qwen3.5 shared fold for TP-only MoE |
-| `0102-MUSA-bind-Qwen3.5-folded-shared-gate-to-router.patch` | v0.28 0112 | bind Qwen3.5 folded shared gate to router |
-| `0103-MUSA-fuse-Qwen3.5-QK-mRoPE-cache-update.patch` | v0.28 0113 | fuse Qwen3.5 QK mRoPE cache update |
-| `0104-MUSA-tolerate-Triton-without-experimental-Gluon.patch` | v0.28 0117 | tolerate Triton without experimental Gluon |
-| `0105-MUSA-hash-fused-MoE-on-Triton-3.2.patch` | v0.28 0120 | hash fused MoE on Triton 3.2 |
-| `0106-MUSA-skip-CUDA-only-FA4-warmup.patch` | v0.28 0121 | skip CUDA-only FA4 warmup |
-| `0107-MUSA-restore-component-memory-accounting-for-profili.patch` | v0.28 0123 | restore component memory accounting for profiling |
-| `0108-MUSA-route-DSV4-prenorm-through-MATE-DeepGEMM.patch` | v0.28 0124 | route DSV4 prenorm through MATE DeepGEMM |
-| `0109-MUSA-make-rejection-sampling-predicates-scalar-on-Tr.patch` | v0.28 0125 + v0.28 0127 + v0.28 0128 | MUSA: make rejection sampling predicates scalar on Triton |
-| `0110-MUSA-keep-DeepSeek-V4-on-MRV1-by-default.patch` | v0.28 0131 | keep DeepSeek-V4 on MRV1 by default |
-| `0111-MUSA-keep-DeepSeek-V4-hc_head-on-fused-TileLang.patch` | v0.28 0132 | keep DeepSeek-V4 hc_head on fused TileLang |
-| `0112-MUSA-make-DeepEP-Buffer-shutdown-cleanup-compatible.patch` | v0.28 0133 | make DeepEP Buffer shutdown cleanup compatible |
-| `0113-MUSA-bypass-grouped-DeepGEMM-UE8M0-cast-on-MATE-0.2..patch` | v0.28 0134 | bypass grouped DeepGEMM UE8M0 cast on MATE 0.2.6 |
-| `0114-MUSA-fix-DeepSeek-OCR-tokenizer-and-vision-precision.patch` | v0.28 0135 | fix DeepSeek-OCR tokenizer and vision precision |
-| `0115-MUSA-support-KV-first-FlashAttention-in-Mooncake.patch` | v0.28 0136 | support KV-first FlashAttention in Mooncake |
-| `0116-MUSA-share-Triton-version-check.patch` | v0.28 0141 | share-Triton-version-check |
-| `0117-MUSA-mamba2-ssd-concrete-optional-pointer.patch` | v0.28 0142 | mamba2-ssd-concrete-optional-pointer |
-| `0118-MUSA-mamba2-ssd-gated-fp32-dot.patch` | v0.28 0143 | mamba2-ssd-gated-fp32-dot |
-| `0119-MUSA-pass-Mamba2-graph-metadata.patch` | v0.28 0144 | pass-Mamba2-graph-metadata |
-| `0120-MUSA-v1-avoid-prefill-uniform-decode-collision.patch` | v0.28 0145 | v1-avoid-prefill-uniform-decode-collision |
-| `0121-MUSA-give-Mamba-SSD-initial-state-concrete-strides.patch` | v0.28 0146 | give Mamba SSD initial state concrete strides |
-| `0122-MUSA-disable-naive-moe-on-triton32.patch` | v0.28 0147 | disable-naive-moe-on-triton32 |
-| `0123-MUSA-fix-Triton-chained-boolean-in-Mamba-postprocess.patch` | v0.28 0149 | fix-Triton-chained-boolean-in-Mamba-postprocess |
-| `0124-MUSA-use-MUSA-event-for-async-MTP-state-readiness.patch` | v0.28 0150 | use-MUSA-event-for-async-MTP-state-readiness |
-| `0125-MUSA-keep-DSV4-learned-indexer-on-graph-capture.patch` | v0.28 0151 | keep DSV4 learned indexer on graph capture |
-| `0126-MUSA-use-stream-waits-for-DSV4-overlap-hand-off.patch` | v0.28 0152 | use stream waits for DSV4 overlap hand-off |
-| `0127-MUSA-dispatch-DeepSeek-V4-DSpark-context-KV-insert.patch` | v0.28 0153 | dispatch DeepSeek-V4 DSpark context KV insert |
-| `0128-MUSA-provide-typed-optional-pointers-for-DSpark-reje.patch` | v0.28 0154 | provide typed optional pointers for DSpark rejection sampler |
-| `0129-MUSA-resolve-DeepSeek-V4-FP8-expert-dtype-and-scales.patch` | v0.28 0155 + v0.28 0156 + v0.28 0157 | MUSA: resolve DeepSeek-V4 FP8 expert dtype and scales consistently |
-| `0130-MUSA-keep-DSV4-learned-indexer-dispatch.patch` | v0.28 0159 | keep DSV4 learned indexer dispatch |
-| `0131-MUSA-keep-DSV4-learned-indexer-on-graph-decode.patch` | v0.28 0160 | keep DSV4 learned indexer on graph decode |
-| `0132-MUSA-mamba2-ssd-nemotron-prefill-tile.patch` | v0.28 0163 | mamba2 ssd nemotron prefill tile |
-| `0133-MUSA-dispatch-DeepSeek-V4-sparse-compressor-to-nativ.patch` | v0.28 0164 | dispatch DeepSeek-V4 sparse compressor to native op |
-| `0134-MUSA-fuse-DeepSeek-V4-save_partial-into-native-compr.patch` | v0.28 0165 | fuse DeepSeek-V4 save_partial into native compressor |
-| `0135-MUSA-mrope-interleave-via-strided-copy.patch` | v0.28 0166 | mrope-interleave-via-strided-copy |
-| `0136-MUSA-vllm.model_executor.layers.fused_moe.router.gat.patch` | v0.28 0167 | vllm.model_executor.layers.fused_moe.router.gate_linear |
-| `0137-MUSA-vllm.model_executor.layers.fused_moe.fused_moe.patch` | v0.28 0168 | vllm.model_executor.layers.fused_moe.fused_moe |
-| `0138-MUSA-vllm.v1.attention.ops.triton_unified_attention.patch` | v0.28 0169 | vllm.v1.attention.ops.triton_unified_attention |
-| `0139-MUSA-bound-DSV4-long-prefill-indexer-logits.patch` | v0.28 0170 | bound DSV4 long-prefill indexer logits |
-| `0140-MUSA-enable-GLM-5-models-with-eager-MCCL-init-and-GL.patch` | v0.28 0171 | enable GLM-5 models with eager MCCL init and GLM sparse dispatch, including MUSA-only `is_glm_dsa` metadata forwarding without phase metadata |
-| `0141-MUSA-rotate-V2-output-copy-streams.patch` | v0.28 0172 continued | rotate V2 output copy streams |
-| `0142-MUSA-skip-Prometheus-observe-for-connectors-without-.patch` | v0.28 0173 continued | skip Prometheus observe for connectors without metrics |
-| `0143-MUSA-perf-musa-extend-DSV4-score-DeepGEMM-to-decode-.patch` | v0.28 0174 continued | perf(musa): extend DSV4 score DeepGEMM to decode batches |
-| `0144-MUSA-pass-the-SwiGLU-clamp-through-functional-fused_.patch` | v0.28 0176 continued | pass the SwiGLU clamp through functional fused_experts |
-| `0145-MUSA-shorten-the-DFlash-input-prep-padding-tail.patch` | v0.28 0178 continued | shorten the DFlash input-prep padding tail |
-| `0146-MUSA-route-DeepSeek-V4-prefill-score-GEMM-to-DeepGEM.patch` | v0.28 0179 continued | route DeepSeek-V4 prefill score GEMM to DeepGEMM |
-| `0147-MUSA-split-multi-request-indexer-prefill-chunks-per-.patch` | v0.28 0180 continued | split multi-request indexer prefill chunks per request |
-| `0148-MUSA-enable-AWQ-GPTQ-W4A16-via-the-Triton-kernel.patch` | v0.28 0181 continued | enable AWQ/GPTQ W4A16 via the Triton kernel |
-| `0149-MUSA-constrain-the-Triton-W4A16-wide-tile.patch` | v0.28 0182 continued | constrain the Triton W4A16 wide tile |
-| `0150-MUSA-run-the-Triton-W4A16-kernel-tests-on-MUSA.patch` | v0.28 0183 continued | run the Triton W4A16 kernel tests on MUSA |
-| `0151-MUSA-use-a-block-size-the-MUSA-backend-supports.patch` | v0.28 0184 continued | use a block size the MUSA backend supports |
-| `0152-MUSA-split-K-on-the-W4A16-kernel-for-decode-speed.patch` | v0.28 0185 continued | split K on the W4A16 kernel for decode speed |
-| `0153-MUSA-route-small-M-W4A16-GEMMs-to-the-cheap-unpack.patch` | v0.28 0187 continued | route small-M W4A16 GEMMs to the cheap unpack |
-| `0154-MUSA-decode-tile-for-the-widest-W4A16-projection.patch` | v0.28 0188 continued | decode tile for the widest W4A16 projection |
-| `0155-MUSA-hook-PaddleOCR-VL-rotary-fast-path.patch` | v0.28 0189 continued | hook PaddleOCR-VL rotary fast path |
-| `0156-MUSA-add-minimal-MinerU-Qwen2-VL-rotary-dispatch.patch` | v0.28 0190 continued | add minimal MinerU Qwen2-VL rotary dispatch |
-| `0157-MUSA-OvisOCR2-model-local-rotary-route.patch` | v0.28 0191 continued | OvisOCR2 model-local rotary route |
-| `0158-MUSA-register-regular-ABI-native-view-op.patch` | v0.32 native adaptation | register regular-ABI native view op |
-| `0159-MUSA-select-MUSA-owned-graph-capture-streams.patch` | v0.32 native adaptation | select MUSA-owned graph capture streams |
-| `0160-MUSA-accept-MUSA-profiler-activity.patch` | v0.32 native adaptation | accept MUSA profiler activity |
-| `0161-MUSA-reuse-FP8-input-scale-during-graph-capture.patch` | v0.32 native adaptation | reuse FP8 input scale during graph capture |
-| `0162-MUSA-accept-MUSA-online-quantization-capability.patch` | v0.32 native adaptation | accept MUSA online quantization capability |
-| `0163-MUSA-skip-unavailable-MUSA-Triton-warmup-hook.patch` | v0.32 native adaptation | skip unavailable MUSA Triton warmup hook |
-| `0164-MUSA-export-attention-compatibility-helpers.patch` | v0.32 native adaptation | export attention compatibility helpers |
-| `0165-MUSA-forward-attention-capture-metadata.patch` | v0.32 native adaptation | forward attention capture metadata |
-| `0166-MUSA-skip-unsafe-v2-warmup-for-Qwen3.5-family.patch` | v0.32 new/updated | skip unsafe v2 warmup for Qwen3.5 family |
-| `0167-MUSA-split-chained-boolean-operators-in-Triton-kerne.patch` | v0.32 new/updated | split chained boolean operators in Triton kernels |
-| `0168-MUSA-zero-padded-heads-in-the-BF16-sparse-MLA-prefil.patch` | v0.32 new/updated | zero padded heads in the BF16 sparse MLA prefill |
-| `0169-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch` | v0.32 new/updated | carry the DeepSeek-V4 MUSA paths onto the attention layer |
-| `0170-MUSA-fix-warmup-and-runner-helper-references.patch` | v0.32 new/updated | fix warmup and runner helper references |
-| `0171-MUSA-keep-MoE-shared-experts-on-the-compute-stream.patch` | v0.32 new/updated | keep MoE shared experts on the compute stream |
-| `0172-MUSA-keep-V2-only-configurations-on-Model-Runner-V2.patch` | v0.32 new/updated | keep V2-only configurations on Model Runner V2 |
-| `0173-MUSA-compile-the-watermark-Philox-helper-on-Triton-3.patch` | v0.32 new/updated | compile the watermark Philox helper on Triton 3.2 |
-| `0174-MUSA-enable-DeepSeek-V4.1-Engram-on-MUSA.patch` | v0.32 new/updated | enable DeepSeek-V4.1 Engram on MUSA |
-| `0175-MUSA-route-DeepSeek-V4.1-attention-through-the-MUSA-.patch` | v0.32 new/updated | route DeepSeek-V4.1 attention through the MUSA paths |
-| `0176-MUSA-route-the-delayed-mHC-pre-blocks-to-the-MUSA-pr.patch` | v0.32 new/updated | route the delayed mHC pre blocks to the MUSA provider |
-| `0177-MUSA-load-the-DeepSeek-V4.1-ratio-2-compressor-rows-.patch` | v0.32 new/updated | load the DeepSeek-V4.1 ratio-2 compressor rows separately |
-| `0178-MUSA-load-DeepSeek-V4-FP8-experts-with-their-own-blo.patch` | v0.32 new/updated | load DeepSeek-V4 FP8 experts with their own block size |
-| `0179-MUSA-claim-DeepSeek-V4.1-checkpoints-for-the-DeepSee.patch` | v0.32 new/updated | claim DeepSeek-V4.1 checkpoints for the DeepSeek-V4 FP8 config |
-| `0180-MUSA-load-the-MoE-top-k-gating-rows-element-by-eleme.patch` | v0.32 new/updated | load the MoE top-k gating rows element by element |
-| `0181-MUSA-score-decode-indexer-keys-of-any-cache-block-si.patch` | v0.32 new/updated | score decode indexer keys of any cache block size in graphs |
-| `0182-MUSA-score-prefill-indexer-rows-in-batches.patch` | v0.32 new/updated | score prefill indexer rows in batches |
-| `0183-MUSA-run-fine-block-FP8-linears-through-the-MUSA-blo.patch` | v0.32 new/updated | run fine-block FP8 linears through the MUSA block GEMV |
-| `0184-MUSA-score-prefill-indexer-rows-with-the-FP8-MQA-log.patch` | v0.32 new/updated | score prefill indexer rows with the FP8 MQA logits kernel |
-| `0185-MUSA-score-decode-indexer-keys-with-FP8-dot-products.patch` | v0.32 new/updated | score decode indexer keys with FP8 dot products |
-| `0186-MUSA-select-indexer-top-k-with-the-staged-radix-kern.patch` | v0.32 new/updated | select indexer top-k with the staged radix kernel |
-| `0187-MUSA-insert-the-DeepSeek-V4.1-DSpark-context-KV-with.patch` | v0.32 new/updated | insert the DeepSeek-V4.1 DSpark context KV with the MUSA op |
-| `0188-MUSA-fold-the-DeepSeek-V4-shared-expert-into-the-rou.patch` | v0.32 new/updated | fold the DeepSeek-V4 shared expert into the routed FP8 experts |
-| `0189-MUSA-run-the-DeepSeek-V4.1-Engram-wkv-projection-row.patch` | v0.32 new/updated | run the DeepSeek-V4.1 Engram wkv projection row-parallel |
-| `0190-MUSA-share-the-DeepSeek-V4.1-decode-plan-across-KV-c.patch` | v0.32 new/updated | share the DeepSeek-V4.1 decode plan across KV-cache groups |
-| `0191-MUSA-let-the-DeepSeek-V4-router-read-the-BF16-gate-o.patch` | v0.32 new/updated | let the DeepSeek-V4 router read the BF16 gate output |
-| `0192-MUSA-map-the-DeepSeek-V4.1-decode-top-k-once-per-ind.patch` | v0.32 new/updated | map the DeepSeek-V4.1 decode top-k once per index source |
-| `0193-MUSA-let-adaptive-verification-trim-the-flattened-DS.patch` | v0.32 new/updated | let adaptive verification trim the flattened DSA indexer decode |
-| `0194-MUSA-profile-adaptive-verification-costs-in-the-real.patch` | v0.32 new/updated | profile adaptive verification costs in the real graph capture |
-| `0195-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec.patch` | v0.32 new/updated | keep DeepSeek-V4 aux-stream overlap in FULL decode graphs |
-| `0196-MUSA-run-on-Python-3.10.patch` | v0.32 new/updated | run on Python 3.10 |
-| `0197-MUSA-keep-the-allocator-settings-while-loading-weigh.patch` | v0.32 new/updated | keep the allocator settings while loading weights |
-
-| `0198-MUSA-run-the-DiffusionGemma-read-tests-on-MUSA.patch` | v0.32 upstream update | run the DiffusionGemma read tests on MUSA |
-| `0199-MUSA-handle-expandable-segments-around-graph-capture.patch` | v0.32 upstream update | handle expandable segments around graph capture |
-| `0200-MUSA-route-Mamba2-SSD-to-FlashInfer.patch` | v0.32 new | route the Mamba2 SSD/`--mamba-backend flashinfer` prefill to MATE's `flashinfer.mamba` |
-| `0201-MUSA-initialize-the-Mamba2-profiling-output.patch` | v0.32 new | initialize the supplied Mamba2 output during the profiling run |
-| `0202-MUSA-default-DeepSeek-OCR-vision-attention-to-Triton.patch` | v0.28 0194 follow-up | DeepSeek-OCR defaults to Triton on MUSA only when no encoder backend is configured. All explicit backend choices and non-MUSA behavior are preserved. |
-| `0203-MUSA-enable-DeepSeek-V41-packed-W4AFP8-experts.patch` | v0.32 W4AFP8 adaptation | register MUSA `w4afp8` in `get_quantization_config` and return packed INT4 from DeepSeek-V4.1 expert dtype resolution; export from the applied vLLM commits with `musa_sync regen` |
-| `0204-MUSA-overlap-validated-W4AFP8-shared-experts.patch` | v0.32 W4AFP8 optimization | enable contract-gated MUSA shared-expert overlap and synchronize events with the MUSA current stream |
-| `0205-MUSA-route-Qwen4Exp-QSA-through-the-MUSA-backend.patch` | v0.32 new/updated | route Qwen4Exp QSA through the MUSA backend |
-| `0206-MUSA-fix-Qwen4Exp-Triton-3.2-compatibility.patch` | v0.32 new/updated | fix Qwen4Exp Triton 3.2 compatibility (PLE pointers, QSA metadata kernel, indexer block sizes, top-k fallback) |
-| `0207-MUSA-pin-QSA-sparse-attention-to-four-warps.patch` | v0.32 new/updated | pin QSA sparse attention to four warps |
-| `0208-MUSA-bound-the-QSA-cached-rotary-positions.patch` | v0.32 new/updated | bound the QSA cached rotary positions |
-| `0209-MUSA-use-native-QSA-fast-top-k.patch` | v0.32 new/updated | use the native MUSA QSA fast top-k kernel |
-| `0210-MUSA-route-QSA-prefill-to-TileLang.patch` | v0.32 new/updated | dispatch QSA prefill to the TileLang sparse paged GQA kernel and prewarm it before capture |
-| `0211-MUSA-keep-fused-MoE-even_Ks-loads-in-bounds.patch` | v0.32 new/updated | mask the fused MoE even_Ks A/B loads under the MUSA pipeliner |
-| `0212-enable-indexer-row-sharding-and-bound-candidate.patch` | v0.32 new/updated | reuse total-row TP sharding on MUSA and bound candidate block scoring/top-k by visible row lengths |
-| `0213-score-only-DSV4.1-candidate-keys.patch` | v0.32 new/updated | route FP8 two-level indexers through paged candidate-only MQA scoring; specialize V2 graphs at the contract's fixed 32768-token context cutoff |
-| `0214-MUSA-insert-sparse-indexer-K-cache-before-native-dis.patch` | v0.32 new/updated | insert native indexer K cache before exact sparse dispatch; preserve external writes, PCP/MTP gathering and warmup handling. |
-| `0215-MUSA-pad-the-QSA-BLOCK_M-8-wmma-tile-to-16.patch` | v0.32 new/updated | pad the QSA `block_m == 8` tile to 16 so group sizes 5-8 leave the unimplemented MUSA `mthreads_wmma` layout, while 1/2/4 keep their current tiles |
-| `0216-MUSA-carry-shared-indexer-top-k-through-generic-PP.patch` | v0.32 new/updated | carry shared indexer top-k through generic pipeline-parallel transport |
-| `0217-MUSA-bind-draft-token-D2H-copies-per-step.patch` | v0.32 new/updated | retain drafts per request and give each D2H copy its own stream/event, so a non-structured batch cannot erase live drafts and a later step's wait cannot delay an earlier copy; retrieve non-deferred structured-output drafts before the grammar bitmask |
-| `0218-MUSA-drop-top_k_per_row-from-the-MUSA-build.patch` | v0.32 new/updated | hide the `top_k_per_row_prefill/decode` schemas and stop compiling their `sampler.cu` kernels under `USE_MUSA`; the native indexer top-k kernels remain the only MUSA route |
-| `0219-MUSA-select-MCCL-in-the-shared-library-resolver.patch` | v0.32 MUSA communication compatibility | select MCCL in the shared library resolver when no library path is specified |
-| `0220-MUSA-create-a-dedicated-non-default-current-stream.patch` | v0.32 MUSA graph and stream compatibility | create a dedicated non-default current stream on cold lookup via `is_cuda_alike()` |
-| `0221-MUSA-broadcast-MRv2-PP-sampled-outputs-over-Gloo.patch` | v0.32 MUSA V2 pipeline parallelism | add `PPCPUBroadcastRelay` (`VLLM_PP_CPU_BROADCAST`, enabled on MUSA by default) and drain pending work on runner shutdown |
-| `0222-MUSA-fuse-MLA-projection-RMSNorm.patch` | v0.32 MUSA MLA | Fuse query and KV RMSNorm after their input projections when query LoRA is present. |
-| `0223-MUSA-enable-fused-indexer-query-RoPE-FP8-by-default.patch` | v0.32 MUSA sparse attention | Fuse indexer-query RoPE and FP8 on eligible MUSA inputs; preserve existing shape, dtype and scale checks. |
-| `0224-MUSA-resolve-the-DeepSelect-top-k-backend.patch` | v0.32 DeepSelect indexer top-k | let `SparseIndexerTopk` resolve `sparse_indexer_topk_backend="deep_select"` on an mp_31 MUSA device and check the logits storage offset there |
-| `0225-MUSA-select-BF16-indexer-logits-with-DeepSelect.patch` | v0.32 DeepSelect indexer top-k | score indexer logits in BF16 with MATE MQA and the Triton paged scorer; with the `deep_select` backend select decode logits through `SparseIndexerTopk` below DeepSelect's row-width limit and pass the backend to the DSV4.1 candidate indexer |
+| `0098-fix-avoid-CUDA-FA2-import-on-MUSA.patch` | v0.28 0109 | fix: avoid CUDA FA2 import on MUSA |
+| `0099-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec.patch` | v0.28 0110 | keep DeepSeek-V4 aux-stream overlap in FULL decode graphs |
+| `0100-MUSA-enable-Qwen3.5-shared-fold-for-TP-only-MoE.patch` | v0.28 0111 | enable Qwen3.5 shared fold for TP-only MoE |
+| `0101-MUSA-bind-Qwen3.5-folded-shared-gate-to-router.patch` | v0.28 0112 | bind Qwen3.5 folded shared gate to router |
+| `0102-MUSA-fuse-Qwen3.5-QK-mRoPE-cache-update.patch` | v0.28 0113 | fuse Qwen3.5 QK mRoPE cache update |
+| `0103-MUSA-tolerate-Triton-without-experimental-Gluon.patch` | v0.28 0117 | tolerate Triton without experimental Gluon |
+| `0104-MUSA-hash-fused-MoE-on-Triton-3.2.patch` | v0.28 0120 | hash fused MoE on Triton 3.2 |
+| `0105-MUSA-skip-CUDA-only-FA4-warmup.patch` | v0.28 0121 | skip CUDA-only FA4 warmup |
+| `0106-MUSA-restore-component-memory-accounting-for-profili.patch` | v0.28 0123 | restore component memory accounting for profiling |
+| `0107-MUSA-route-DSV4-prenorm-through-MATE-DeepGEMM.patch` | v0.28 0124 | route DSV4 prenorm through MATE DeepGEMM |
+| `0108-MUSA-make-rejection-sampling-predicates-scalar-on-Tr.patch` | v0.28 0125 + v0.28 0127 + v0.28 0128 | MUSA: make rejection sampling predicates scalar on Triton |
+| `0109-MUSA-keep-DeepSeek-V4-hc_head-on-fused-TileLang.patch` | v0.28 0132 | keep DeepSeek-V4 hc_head on fused TileLang |
+| `0110-MUSA-make-DeepEP-Buffer-shutdown-cleanup-compatible.patch` | v0.28 0133 | make DeepEP Buffer shutdown cleanup compatible |
+| `0111-MUSA-bypass-grouped-DeepGEMM-UE8M0-cast-on-MATE-0.2..patch` | v0.28 0134 | bypass grouped DeepGEMM UE8M0 cast on MATE 0.2.6 |
+| `0112-MUSA-fix-DeepSeek-OCR-tokenizer-and-vision-precision.patch` | v0.28 0135 | fix DeepSeek-OCR tokenizer and vision precision |
+| `0113-MUSA-support-KV-first-FlashAttention-in-Mooncake.patch` | v0.28 0136 | support KV-first FlashAttention in Mooncake |
+| `0114-MUSA-share-Triton-version-check.patch` | v0.28 0141 | share-Triton-version-check |
+| `0115-MUSA-mamba2-ssd-concrete-optional-pointer.patch` | v0.28 0142 | mamba2-ssd-concrete-optional-pointer |
+| `0116-MUSA-mamba2-ssd-gated-fp32-dot.patch` | v0.28 0143 | mamba2-ssd-gated-fp32-dot |
+| `0117-MUSA-pass-Mamba2-graph-metadata.patch` | v0.28 0144 | pass-Mamba2-graph-metadata |
+| `0118-MUSA-v1-avoid-prefill-uniform-decode-collision.patch` | v0.28 0145 | v1-avoid-prefill-uniform-decode-collision |
+| `0119-MUSA-give-Mamba-SSD-initial-state-concrete-strides.patch` | v0.28 0146 | give Mamba SSD initial state concrete strides |
+| `0120-MUSA-disable-naive-moe-on-triton32.patch` | v0.28 0147 | disable-naive-moe-on-triton32 |
+| `0121-MUSA-fix-Triton-chained-boolean-in-Mamba-postprocess.patch` | v0.28 0149 | fix-Triton-chained-boolean-in-Mamba-postprocess |
+| `0122-MUSA-use-MUSA-event-for-async-MTP-state-readiness.patch` | v0.28 0150 | use-MUSA-event-for-async-MTP-state-readiness |
+| `0123-MUSA-keep-DSV4-learned-indexer-on-graph-capture.patch` | v0.28 0151 | keep DSV4 learned indexer on graph capture |
+| `0124-MUSA-use-stream-waits-for-DSV4-overlap-hand-off.patch` | v0.28 0152 | use stream waits for DSV4 overlap hand-off |
+| `0125-MUSA-dispatch-DeepSeek-V4-DSpark-context-KV-insert.patch` | v0.28 0153 | dispatch DeepSeek-V4 DSpark context KV insert |
+| `0126-MUSA-provide-typed-optional-pointers-for-DSpark-reje.patch` | v0.28 0154 | provide typed optional pointers for DSpark rejection sampler |
+| `0127-MUSA-resolve-DeepSeek-V4-FP8-expert-dtype-and-scales.patch` | v0.28 0155 + v0.28 0156 + v0.28 0157 | MUSA: resolve DeepSeek-V4 FP8 expert dtype and scales consistently |
+| `0128-MUSA-keep-DSV4-learned-indexer-dispatch.patch` | v0.28 0159 | keep DSV4 learned indexer dispatch |
+| `0129-MUSA-keep-DSV4-learned-indexer-on-graph-decode.patch` | v0.28 0160 | keep DSV4 learned indexer on graph decode |
+| `0130-MUSA-mamba2-ssd-nemotron-prefill-tile.patch` | v0.28 0163 | mamba2 ssd nemotron prefill tile |
+| `0131-MUSA-dispatch-DeepSeek-V4-sparse-compressor-to-nativ.patch` | v0.28 0164 | dispatch DeepSeek-V4 sparse compressor to native op |
+| `0132-MUSA-fuse-DeepSeek-V4-save_partial-into-native-compr.patch` | v0.28 0165 | fuse DeepSeek-V4 save_partial into native compressor |
+| `0133-MUSA-mrope-interleave-via-strided-copy.patch` | v0.28 0166 | mrope-interleave-via-strided-copy |
+| `0134-MUSA-vllm.model_executor.layers.fused_moe.router.gat.patch` | v0.28 0167 | vllm.model_executor.layers.fused_moe.router.gate_linear |
+| `0135-MUSA-vllm.model_executor.layers.fused_moe.fused_moe.patch` | v0.28 0168 | vllm.model_executor.layers.fused_moe.fused_moe |
+| `0136-MUSA-vllm.v1.attention.ops.triton_unified_attention.patch` | v0.28 0169 | vllm.v1.attention.ops.triton_unified_attention |
+| `0137-MUSA-bound-DSV4-long-prefill-indexer-logits.patch` | v0.28 0170 | bound DSV4 long-prefill indexer logits |
+| `0138-MUSA-enable-GLM-5-models-with-eager-MCCL-init-and-GL.patch` | v0.28 0171 | enable GLM-5 models with eager MCCL init and GLM sparse dispatch, including MUSA-only `is_glm_dsa` metadata forwarding without phase metadata |
+| `0139-MUSA-rotate-V2-output-copy-streams.patch` | v0.28 0172 continued | rotate V2 output copy streams |
+| `0140-MUSA-skip-Prometheus-observe-for-connectors-without-.patch` | v0.28 0173 continued | skip Prometheus observe for connectors without metrics |
+| `0141-MUSA-perf-musa-extend-DSV4-score-DeepGEMM-to-decode-.patch` | v0.28 0174 continued | perf(musa): extend DSV4 score DeepGEMM to decode batches |
+| `0142-MUSA-pass-the-SwiGLU-clamp-through-functional-fused_.patch` | v0.28 0176 continued | pass the SwiGLU clamp through functional fused_experts |
+| `0143-MUSA-shorten-the-DFlash-input-prep-padding-tail.patch` | v0.28 0178 continued | shorten the DFlash input-prep padding tail |
+| `0144-MUSA-route-DeepSeek-V4-prefill-score-GEMM-to-DeepGEM.patch` | v0.28 0179 continued | route DeepSeek-V4 prefill score GEMM to DeepGEMM |
+| `0145-MUSA-split-multi-request-indexer-prefill-chunks-per-.patch` | v0.28 0180 continued | split multi-request indexer prefill chunks per request |
+| `0146-MUSA-enable-AWQ-GPTQ-W4A16-via-the-Triton-kernel.patch` | v0.28 0181 continued | enable AWQ/GPTQ W4A16 via the Triton kernel |
+| `0147-MUSA-constrain-the-Triton-W4A16-wide-tile.patch` | v0.28 0182 continued | constrain the Triton W4A16 wide tile |
+| `0148-MUSA-run-the-Triton-W4A16-kernel-tests-on-MUSA.patch` | v0.28 0183 continued | run the Triton W4A16 kernel tests on MUSA |
+| `0149-MUSA-use-a-block-size-the-MUSA-backend-supports.patch` | v0.28 0184 continued | use a block size the MUSA backend supports |
+| `0150-MUSA-split-K-on-the-W4A16-kernel-for-decode-speed.patch` | v0.28 0185 continued | split K on the W4A16 kernel for decode speed |
+| `0151-MUSA-route-small-M-W4A16-GEMMs-to-the-cheap-unpack.patch` | v0.28 0187 continued | route small-M W4A16 GEMMs to the cheap unpack |
+| `0152-MUSA-decode-tile-for-the-widest-W4A16-projection.patch` | v0.28 0188 continued | decode tile for the widest W4A16 projection |
+| `0153-MUSA-hook-PaddleOCR-VL-rotary-fast-path.patch` | v0.28 0189 continued | hook PaddleOCR-VL rotary fast path |
+| `0154-MUSA-add-minimal-MinerU-Qwen2-VL-rotary-dispatch.patch` | v0.28 0190 continued | add minimal MinerU Qwen2-VL rotary dispatch |
+| `0155-MUSA-OvisOCR2-model-local-rotary-route.patch` | v0.28 0191 continued | OvisOCR2 model-local rotary route |
+| `0156-MUSA-register-regular-ABI-native-view-op.patch` | v0.32 native adaptation | register regular-ABI native view op |
+| `0157-MUSA-select-MUSA-owned-graph-capture-streams.patch` | v0.32 native adaptation | select MUSA-owned graph capture streams |
+| `0158-MUSA-accept-MUSA-profiler-activity.patch` | v0.32 native adaptation | accept MUSA profiler activity |
+| `0159-MUSA-reuse-FP8-input-scale-during-graph-capture.patch` | v0.32 native adaptation | reuse FP8 input scale during graph capture |
+| `0160-MUSA-accept-MUSA-online-quantization-capability.patch` | v0.32 native adaptation | accept MUSA online quantization capability |
+| `0161-MUSA-skip-unavailable-MUSA-Triton-warmup-hook.patch` | v0.32 native adaptation | skip unavailable MUSA Triton warmup hook |
+| `0162-MUSA-export-attention-compatibility-helpers.patch` | v0.32 native adaptation | export attention compatibility helpers |
+| `0163-MUSA-forward-attention-capture-metadata.patch` | v0.32 native adaptation | forward attention capture metadata |
+| `0164-MUSA-skip-unsafe-v2-warmup-for-Qwen3.5-family.patch` | v0.32 new/updated | skip unsafe v2 warmup for Qwen3.5 family |
+| `0165-MUSA-split-chained-boolean-operators-in-Triton-kerne.patch` | v0.32 new/updated | split chained boolean operators in Triton kernels |
+| `0166-MUSA-zero-padded-heads-in-the-BF16-sparse-MLA-prefil.patch` | v0.32 new/updated | zero padded heads in the BF16 sparse MLA prefill |
+| `0167-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch` | v0.32 new/updated | carry the DeepSeek-V4 MUSA paths onto the attention layer |
+| `0168-MUSA-fix-warmup-and-runner-helper-references.patch` | v0.32 new/updated | fix warmup and runner helper references |
+| `0169-MUSA-keep-MoE-shared-experts-on-the-compute-stream.patch` | v0.32 new/updated | keep MoE shared experts on the compute stream |
+| `0170-MUSA-compile-the-watermark-Philox-helper-on-Triton-3.patch` | v0.32 new/updated | compile the watermark Philox helper on Triton 3.2 |
+| `0171-MUSA-enable-DeepSeek-V4.1-Engram-on-MUSA.patch` | v0.32 new/updated | enable DeepSeek-V4.1 Engram on MUSA |
+| `0172-MUSA-route-DeepSeek-V4.1-attention-through-the-MUSA-.patch` | v0.32 new/updated | route DeepSeek-V4.1 attention through the MUSA paths |
+| `0173-MUSA-route-the-delayed-mHC-pre-blocks-to-the-MUSA-pr.patch` | v0.32 new/updated | route the delayed mHC pre blocks to the MUSA provider |
+| `0174-MUSA-load-the-DeepSeek-V4.1-ratio-2-compressor-rows-.patch` | v0.32 new/updated | load the DeepSeek-V4.1 ratio-2 compressor rows separately |
+| `0175-MUSA-load-DeepSeek-V4-FP8-experts-with-their-own-blo.patch` | v0.32 new/updated | load DeepSeek-V4 FP8 experts with their own block size |
+| `0176-MUSA-claim-DeepSeek-V4.1-checkpoints-for-the-DeepSee.patch` | v0.32 new/updated | claim DeepSeek-V4.1 checkpoints for the DeepSeek-V4 FP8 config |
+| `0177-MUSA-load-the-MoE-top-k-gating-rows-element-by-eleme.patch` | v0.32 new/updated | load the MoE top-k gating rows element by element |
+| `0178-MUSA-score-decode-indexer-keys-of-any-cache-block-si.patch` | v0.32 new/updated | score decode indexer keys of any cache block size in graphs |
+| `0179-MUSA-score-prefill-indexer-rows-in-batches.patch` | v0.32 new/updated | score prefill indexer rows in batches |
+| `0180-MUSA-run-fine-block-FP8-linears-through-the-MUSA-blo.patch` | v0.32 new/updated | run fine-block FP8 linears through the MUSA block GEMV |
+| `0181-MUSA-score-prefill-indexer-rows-with-the-FP8-MQA-log.patch` | v0.32 new/updated | score prefill indexer rows with the FP8 MQA logits kernel |
+| `0182-MUSA-score-decode-indexer-keys-with-FP8-dot-products.patch` | v0.32 new/updated | score decode indexer keys with FP8 dot products |
+| `0183-MUSA-select-indexer-top-k-with-the-staged-radix-kern.patch` | v0.32 new/updated | select indexer top-k with the staged radix kernel |
+| `0184-MUSA-insert-the-DeepSeek-V4.1-DSpark-context-KV-with.patch` | v0.32 new/updated | insert the DeepSeek-V4.1 DSpark context KV with the MUSA op |
+| `0185-MUSA-fold-the-DeepSeek-V4-shared-expert-into-the-rou.patch` | v0.32 new/updated | fold the DeepSeek-V4 shared expert into the routed FP8 experts |
+| `0186-MUSA-run-the-DeepSeek-V4.1-Engram-wkv-projection-row.patch` | v0.32 new/updated | run the DeepSeek-V4.1 Engram wkv projection row-parallel |
+| `0187-MUSA-share-the-DeepSeek-V4.1-decode-plan-across-KV-c.patch` | v0.32 new/updated | share the DeepSeek-V4.1 decode plan across KV-cache groups |
+| `0188-MUSA-let-the-DeepSeek-V4-router-read-the-BF16-gate-o.patch` | v0.32 new/updated | let the DeepSeek-V4 router read the BF16 gate output |
+| `0189-MUSA-map-the-DeepSeek-V4.1-decode-top-k-once-per-ind.patch` | v0.32 new/updated | map the DeepSeek-V4.1 decode top-k once per index source |
+| `0190-MUSA-let-adaptive-verification-trim-the-flattened-DS.patch` | v0.32 new/updated | let adaptive verification trim the flattened DSA indexer decode |
+| `0191-MUSA-profile-adaptive-verification-costs-in-the-real.patch` | v0.32 new/updated | profile adaptive verification costs in the real graph capture |
+| `0192-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec.patch` | v0.32 new/updated | keep DeepSeek-V4 aux-stream overlap in FULL decode graphs |
+| `0193-MUSA-run-on-Python-3.10.patch` | v0.32 new/updated | run on Python 3.10 |
+| `0194-MUSA-keep-the-allocator-settings-while-loading-weigh.patch` | v0.32 new/updated | keep the allocator settings while loading weights |
+| `0195-MUSA-run-the-DiffusionGemma-read-tests-on-MUSA.patch` | v0.32 upstream update | run the DiffusionGemma read tests on MUSA |
+| `0196-MUSA-handle-expandable-segments-around-graph-capture.patch` | v0.32 upstream update | handle expandable segments around graph capture |
+| `0197-MUSA-route-Mamba2-SSD-to-FlashInfer.patch` | v0.32 new | route the Mamba2 SSD/`--mamba-backend flashinfer` prefill to MATE's `flashinfer.mamba` |
+| `0198-MUSA-initialize-the-Mamba2-profiling-output.patch` | v0.32 new | initialize the supplied Mamba2 output during the profiling run |
+| `0199-MUSA-default-DeepSeek-OCR-vision-attention-to-Triton.patch` | v0.28 0194 follow-up | DeepSeek-OCR defaults to Triton on MUSA only when no encoder backend is configured. All explicit backend choices and non-MUSA behavior are preserved. |
+| `0200-MUSA-enable-DeepSeek-V41-packed-W4AFP8-experts.patch` | v0.32 W4AFP8 adaptation | register MUSA `w4afp8` in `get_quantization_config` and return packed INT4 from DeepSeek-V4.1 expert dtype resolution; export from the applied vLLM commits with `musa_sync regen` |
+| `0201-MUSA-overlap-validated-W4AFP8-shared-experts.patch` | v0.32 W4AFP8 optimization | enable contract-gated MUSA shared-expert overlap and synchronize events with the MUSA current stream |
+| `0202-MUSA-route-Qwen4Exp-QSA-through-the-MUSA-backend.patch` | v0.32 new/updated | route Qwen4Exp QSA through the MUSA backend |
+| `0203-MUSA-fix-Qwen4Exp-Triton-3.2-compatibility.patch` | v0.32 new/updated | fix Qwen4Exp Triton 3.2 compatibility (PLE pointers, QSA metadata kernel, indexer block sizes, top-k fallback) |
+| `0204-MUSA-pin-QSA-sparse-attention-to-four-warps.patch` | v0.32 new/updated | pin QSA sparse attention to four warps |
+| `0205-MUSA-bound-the-QSA-cached-rotary-positions.patch` | v0.32 new/updated | bound the QSA cached rotary positions |
+| `0206-MUSA-use-native-QSA-fast-top-k.patch` | v0.32 new/updated | use the native MUSA QSA fast top-k kernel |
+| `0207-MUSA-route-QSA-prefill-to-TileLang.patch` | v0.32 new/updated | dispatch QSA prefill to the TileLang sparse paged GQA kernel and prewarm it before capture |
+| `0208-MUSA-keep-fused-MoE-even_Ks-loads-in-bounds.patch` | v0.32 new/updated | mask the fused MoE even_Ks A/B loads under the MUSA pipeliner |
+| `0209-enable-indexer-row-sharding-and-bound-candidate.patch` | v0.32 new/updated | reuse total-row TP sharding on MUSA and bound candidate block scoring/top-k by visible row lengths |
+| `0210-score-only-DSV4.1-candidate-keys.patch` | v0.32 new/updated | route FP8 two-level indexers through paged candidate-only MQA scoring; specialize V2 graphs at the contract's fixed 32768-token context cutoff |
+| `0211-MUSA-insert-sparse-indexer-K-cache-before-native-dis.patch` | v0.32 new/updated | insert native indexer K cache before exact sparse dispatch; preserve external writes, PCP/MTP gathering and warmup handling. |
+| `0212-MUSA-pad-the-QSA-BLOCK_M-8-wmma-tile-to-16.patch` | v0.32 new/updated | pad the QSA `block_m == 8` tile to 16 so group sizes 5-8 leave the unimplemented MUSA `mthreads_wmma` layout, while 1/2/4 keep their current tiles |
+| `0213-MUSA-carry-shared-indexer-top-k-through-generic-PP.patch` | v0.32 new/updated | carry shared indexer top-k through generic pipeline-parallel transport |
+| `0214-MUSA-bind-draft-token-D2H-copies-per-step.patch` | v0.32 new/updated | retain drafts per request and give each D2H copy its own stream/event, so a non-structured batch cannot erase live drafts and a later step's wait cannot delay an earlier copy; retrieve non-deferred structured-output drafts before the grammar bitmask |
+| `0215-MUSA-drop-top_k_per_row-from-the-MUSA-build.patch` | v0.32 new/updated | hide the `top_k_per_row_prefill/decode` schemas and stop compiling their `sampler.cu` kernels under `USE_MUSA`; the native indexer top-k kernels remain the only MUSA route |
+| `0216-MUSA-select-MCCL-in-the-shared-library-resolver.patch` | v0.32 MUSA communication compatibility | select MCCL in the shared library resolver when no library path is specified |
+| `0217-MUSA-create-a-dedicated-non-default-current-stream.patch` | v0.32 MUSA graph and stream compatibility | create a dedicated non-default current stream on cold lookup via `is_cuda_alike()` |
+| `0218-MUSA-broadcast-MRv2-PP-sampled-outputs-over-Gloo.patch` | v0.32 MUSA V2 pipeline parallelism | add `PPCPUBroadcastRelay` (`VLLM_PP_CPU_BROADCAST`, enabled on MUSA by default) and drain pending work on runner shutdown |
+| `0219-MUSA-fuse-MLA-projection-RMSNorm.patch` | v0.32 MUSA MLA | Fuse query and KV RMSNorm after their input projections when query LoRA is present. |
+| `0220-MUSA-enable-fused-indexer-query-RoPE-FP8-by-default.patch` | v0.32 MUSA sparse attention | Fuse indexer-query RoPE and FP8 on eligible MUSA inputs; preserve existing shape, dtype and scale checks. |
+| `0221-MUSA-resolve-the-DeepSelect-top-k-backend.patch` | v0.32 DeepSelect indexer top-k | let `SparseIndexerTopk` resolve `sparse_indexer_topk_backend="deep_select"` on an mp_31 MUSA device and check the logits storage offset there |
+| `0222-MUSA-select-BF16-indexer-logits-with-DeepSelect.patch` | v0.32 DeepSelect indexer top-k | score indexer logits in BF16 with MATE MQA and the Triton paged scorer; with the `deep_select` backend select decode logits through `SparseIndexerTopk` below DeepSelect's row-width limit and pass the backend to the DSV4.1 candidate indexer |
 
 The GLM5 DSA contract (GLM-5.2 and GLM-5.3) prefers shared expert
 overlap for BF16 models with FP8 quantization, using the existing auxiliary stream
@@ -372,7 +370,7 @@ Candidate-only scoring is selected whenever its width is smaller than the dense
 window, and eligible prefill query rows are sharded across TP ranks. These
 decisions do not require environment-variable overrides.
 
-Currently **225 patches** and **2 upstream entries** in `upstream/`.
+Currently **222 patches** and **2 upstream entries** in `upstream/`.
 
 The candidate is rebased onto vllm-musa `a1153f9f` with the same immutable
 vLLM pin. Independent application of upstream's original 58-patch chain and
@@ -381,14 +379,14 @@ the 210-patch rebase described above gives tree
 This is source equivalence, not a MUSA runtime-readiness claim. Offline replay,
 round-trip, metadata and source-contract validation must be repeated after edits.
 
-The source-equivalence result above predates `0202`, `0203`, and `0204`; it is
+The source-equivalence result above predates `0199`, `0200`, and `0201`; it is
 not current evidence for the W4AFP8 branch.
 
-`0202` applies after `0114` and sets the encoder backend in
+`0199` applies after `0112` and sets the encoder backend in
 `DeepseekOCRForCausalLM.__init__` before constructing the vision tower, only
 when `mm_encoder_attn_backend` is unset on MUSA. Explicit choices, including
 `FLASH_ATTN`, are not overridden or rejected by this model patch. It retains
-`0114`'s FP32 vision conversion and delegates backend selection and
+`0112`'s FP32 vision conversion and delegates backend selection and
 logging to the existing `MMEncoderAttention` path. It does not add another
 ViT selector call or change platform-wide policy.
 
@@ -415,7 +413,7 @@ entry. Each directory is numbered from `0001` on its own. The series carries ups
 top-k across PP boundaries, as
 `upstream/0001-Carry-the-shared-indexer-top-k-across-pipeline-stage.patch`.
 This backport includes minimum pin-ABI conflict adaptation and is not verbatim
-upstream; generic PP transport adaptation remains the independent MUSA `0216`
+upstream; generic PP transport adaptation remains the independent MUSA `0213`
 entry.
 
 The series carries upstream commits

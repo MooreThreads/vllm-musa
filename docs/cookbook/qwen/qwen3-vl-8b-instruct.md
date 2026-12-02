@@ -32,8 +32,6 @@ Vision-language recipe for a single S5000 GPU.
 ## Launching the server
 
 ```bash
-export VLLM_MUSA_QWEN3_VL_VISION_CUDAGRAPH=1
-
 CAPTURE_SIZES="$(seq -s, 1 256)"
 
 vllm serve /models/Qwen3-VL-8B-Instruct \

@@ -19,8 +19,8 @@ def _series_patch(number: str) -> Path:
     return matches[0]
 
 
-SERIES_PATCH = _series_patch("0133")
-FUSED_SAVE_PATCH = _series_patch("0134")
+SERIES_PATCH = _series_patch("0131")
+FUSED_SAVE_PATCH = _series_patch("0132")
 
 
 def _bf16_roundtrip(value: float) -> float:

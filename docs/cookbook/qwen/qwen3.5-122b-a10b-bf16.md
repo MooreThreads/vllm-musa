@@ -60,8 +60,6 @@ vllm serve /models/Qwen3.5-122B-A10B \
 ### Launching the server
 
 ```bash
-export VLLM_MUSA_QWEN3_VL_VISION_CUDAGRAPH=1
-
 CAPTURE_SIZES="$(seq -s, 4 4 512)"
 
 vllm serve /models/Qwen3.5-122B-A10B \
@@ -89,8 +87,6 @@ vllm serve /models/Qwen3.5-122B-A10B \
 - `--mm-encoder-attn-backend FLASH_ATTN` routes the multimodal encoder's
   attention through FlashAttention; the text-only profile omits it because
   no encoder runs in that scenario.
-- `VLLM_MUSA_QWEN3_VL_VISION_CUDAGRAPH=1` enables CUDA graphs for the vision
-  encoder in the multimodal profile.
 - `--mm-processor-cache-gb 8` gives the multimodal processor an 8 GiB cache
   of already-processed inputs, so repeated images skip reprocessing.
 - `--mm-processor-cache-type shm` keeps that cache in shared memory so all

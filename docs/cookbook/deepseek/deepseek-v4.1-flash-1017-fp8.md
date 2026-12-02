@@ -51,7 +51,6 @@ The MUSA-converted FP8 checkpoint is available from
 
 ```bash
 export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_USE_V2_MODEL_RUNNER=1
 
 vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --trust-remote-code \
@@ -79,7 +78,6 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
 
 ```bash
 export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_USE_V2_MODEL_RUNNER=1
 
 vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --trust-remote-code \

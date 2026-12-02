@@ -39,7 +39,7 @@ def test_attention_dispatch_keeps_learned_indexer_only() -> None:
 
 def test_graph_decode_uses_learned_indexer_not_recent_window() -> None:
     patch = (
-        SERIES / "0169-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch"
+        SERIES / "0167-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch"
     ).read_text()
     source = INDEXER.read_text()
 
@@ -53,7 +53,7 @@ def test_graph_decode_uses_learned_indexer_not_recent_window() -> None:
 
 def test_graph_decode_length_gate_never_host_syncs() -> None:
     additions = _additions(
-        SERIES / "0169-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch"
+        SERIES / "0167-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch"
     )
 
     assert "def _musa_decode_seq_len_fits_native_contract(" in additions

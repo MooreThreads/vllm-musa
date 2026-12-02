@@ -44,7 +44,7 @@ def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
 def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
     base = _read_patch(SERIES / "0076-MUSA-add-gated-QKV-RMSNorm-MRoPE-IR.patch")
     op = _patch_section(base, "vllm/ir/ops/gated_qkv.py")
-    caller = _read_patch(SERIES / "0103-MUSA-fuse-Qwen3.5-QK-mRoPE-cache-update.patch")
+    caller = _read_patch(SERIES / "0102-MUSA-fuse-Qwen3.5-QK-mRoPE-cache-update.patch")
     section = _patch_section(caller, "vllm/model_executor/models/qwen3_next.py")
 
     assert '@register_op(activations=["packed_qkv"])' in op

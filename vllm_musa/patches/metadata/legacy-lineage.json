@@ -5,7 +5,7 @@
       "legacy_id": "0065",
       "disposition": "superseded",
       "owners": [
-        "0167"
+        "0165"
       ],
       "rationale": "Compiler fix provides the final Triton grouping directly.",
       "validation_required": "No separate intermediate patch; test Triton compilation."
@@ -44,16 +44,23 @@
       "legacy_id": "0093",
       "disposition": "folded",
       "owners": [
-        "0133"
+        "0131"
       ],
       "rationale": "Sparse-compressor adaptation owns C4 indexer compression.",
       "validation_required": "Check DeepSeek-V4 C4 on MUSA."
     },
     {
+      "legacy_id": "0108",
+      "disposition": "canceled",
+      "owners": [],
+      "rationale": "Qwen3-VL vision-block graph capture was carried from v0.28 and is canceled on v0.32: the vision encoder runs the ordinary path.",
+      "validation_required": "Qwen3-VL/Qwen3.5 multimodal smoke on the ordinary encoder path."
+    },
+    {
       "legacy_id": "0114",
       "disposition": "superseded",
       "owners": [
-        "0158"
+        "0156"
       ],
       "rationale": "Regular-ABI MUSA view implementation and registration replace the old CUDA view source.",
       "validation_required": "Native build/import and pinned-memory CPU-offload view smoke."
@@ -78,7 +85,7 @@
       "legacy_id": "0118",
       "disposition": "folded",
       "owners": [
-        "0104"
+        "0103"
       ],
       "rationale": "Triton and Gluon import compatibility lives in the current guard.",
       "validation_required": "Import with the installed Triton distribution."
@@ -94,7 +101,7 @@
       "legacy_id": "0126",
       "disposition": "folded",
       "owners": [
-        "0109"
+        "0108"
       ],
       "rationale": "Chained rejection predicate is part of scalarized rejection.",
       "validation_required": "Speculative rejection test on MUSA."
@@ -103,10 +110,17 @@
       "legacy_id": "0129",
       "disposition": "folded",
       "owners": [
-        "0109"
+        "0108"
       ],
       "rationale": "Stochastic rejection predicate is part of scalarized rejection.",
       "validation_required": "Speculative rejection test on MUSA."
+    },
+    {
+      "legacy_id": "0131",
+      "disposition": "canceled",
+      "owners": [],
+      "rationale": "The DeepSeek-V4 Model Runner V1 pin was carried from v0.28 and is canceled on v0.32: DeepseekV32, DeepseekV4 and GlmMoeDsa default to Model Runner V2.",
+      "validation_required": "DeepSeek-V4.1 and GLM-5.3 on Model Runner V2, including MTP with async scheduling and PP2."
     },
     {
       "legacy_id": "0137",
@@ -126,7 +140,7 @@
       "legacy_id": "0140",
       "disposition": "folded",
       "owners": [
-        "0132"
+        "0130"
       ],
       "rationale": "SSD shape-key pruning and tile selection share the fixed autotune contract.",
       "validation_required": "SSD shape and model test."
@@ -151,7 +165,7 @@
       "legacy_id": "0161",
       "disposition": "folded",
       "owners": [
-        "0169"
+        "0167"
       ],
       "rationale": "Attention-layer adaptation owns the learned decode graph guard.",
       "validation_required": "Captured DeepSeek-V4 learned-indexer decode."
@@ -177,7 +191,7 @@
       "legacy_id": "0177",
       "disposition": "superseded",
       "owners": [
-        "0186"
+        "0183"
       ],
       "rationale": "Staged indexer dispatch directly replaces the intermediate top-k selector.",
       "validation_required": "No separate intermediate patch; test staged indexer on MUSA."

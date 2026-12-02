@@ -32,6 +32,7 @@ def _flash_base_config(
     mtp_draft: bool = False,
     cache_dtype: str = "fp8",
     async_scheduling: bool = True,
+    v2_model_runner: bool = False,
 ):
     architectures = ["DeepSeekV4MTPModel" if mtp_draft else "DeepseekV4ForCausalLM"]
     model_type = "deepseek_mtp" if mtp_draft else "deepseek_v4"
@@ -70,6 +71,7 @@ def _flash_base_config(
         enforce_eager=False,
     )
     return SimpleNamespace(
+        use_v2_model_runner=v2_model_runner,
         model_config=model_config,
         parallel_config=SimpleNamespace(
             tensor_parallel_size=tp,
@@ -387,6 +389,53 @@ def test_tp8_mtp_target_prefers_sparse_prefill_fixes() -> None:
 
     config.parallel_config.disable_custom_all_reduce = True
     assert deepseek_v4_mtp_sparse_prefill_headroom_bytes(config) == 537_067_520
+
+
+def test_tp8_mtp_queue_fence_is_scoped_to_the_v1_runner() -> None:
+    config = _flash_base_config(
+        speculative=True,
+        max_num_seqs=64,
+        cache_dtype="fp8_ds_mla",
+    )
+
+    config.use_v2_model_runner = False
+    contract = resolve_optimization_contract(config)
+    assert contract.supports(
+        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
+    )
+    assert contract.prefers(
+        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
+    )
+
+    config.use_v2_model_runner = True
+    contract = resolve_optimization_contract(config)
+    assert contract.profile == "deepseek_v4.tp8_flash_base_mtp"
+    assert not contract.supports(
+        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
+    )
+    assert not contract.prefers(
+        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
+    )
+
+
+def test_mtp_queue_fence_is_absent_without_a_runner_hint() -> None:
+    config = _flash_base_config(
+        speculative=True,
+        max_num_seqs=64,
+        cache_dtype="fp8_ds_mla",
+    )
+    # No runner information at all: the resolver falls back to the platform
+    # default, Model Runner V2, so the V1-only fence is not advertised.
+    del config.use_v2_model_runner
+
+    contract = resolve_optimization_contract(config)
+    assert contract.profile == "deepseek_v4.tp8_flash_base_mtp"
+    assert not contract.supports(
+        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
+    )
+    assert not contract.prefers(
+        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
+    )
 
 
 def test_tp8_mtp_multibatch_syncs_only_prefill_or_mixed_steps() -> None:

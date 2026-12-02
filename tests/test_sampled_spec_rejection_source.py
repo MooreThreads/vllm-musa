@@ -84,8 +84,8 @@ def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
         "(accepted_length < num_draft_tokens)):"
     ) in kernel
 
-    greedy = _series_patch(109)
-    block_verification = _series_patch(109)
+    greedy = _series_patch(108)
+    block_verification = _series_patch(108)
 
     for source, count in ((greedy, 3), (block_verification, 3)):
         assert (
@@ -101,7 +101,7 @@ def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
 
 
 def test_mrv2_rejection_avoids_chained_runtime_predicates() -> None:
-    source = _series_patch(109)
+    source = _series_patch(108)
 
     assert (
         "+    if USE_BLOCK_VERIFICATION and ((not is_greedy) & "
@@ -110,6 +110,6 @@ def test_mrv2_rejection_avoids_chained_runtime_predicates() -> None:
 
 
 def test_mrv2_rejection_resampler_uses_v028_gumbel_signature() -> None:
-    source = _series_patch(109)
+    source = _series_patch(108)
 
     assert "residual_logits,\n         block,\n+        block," in source

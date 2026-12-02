@@ -134,6 +134,7 @@ class ExecutionSignature:
     enable_expert_parallel: bool = False
     enable_eplb: bool = False
     enable_dbo: bool = False
+    v2_model_runner: bool = True
 
 
 @dataclass(frozen=True, slots=True)

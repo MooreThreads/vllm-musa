@@ -254,6 +254,7 @@ def _execution_signature(
         batch_invariant_enabled = False
 
     return ExecutionSignature(
+        v2_model_runner=bool(getattr(vllm_config, "use_v2_model_runner", True)),
         tensor_parallel_size=size("tensor_parallel_size"),
         pipeline_parallel_size=size("pipeline_parallel_size"),
         data_parallel_size=size("data_parallel_size"),

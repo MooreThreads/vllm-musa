@@ -13,7 +13,7 @@ SERIES = ROOT / "vllm_musa" / "patches" / "series"
 METADATA = ROOT / "vllm_musa" / "patches" / "metadata"
 
 #: Number of current top-level patch files; bump it with the series.
-SERIES_LENGTH = 225
+SERIES_LENGTH = 222
 spec = importlib.util.spec_from_file_location(
     "patch_metadata", ROOT / "tools" / "patch_metadata.py"
 )
@@ -79,7 +79,7 @@ def test_real_series_has_exact_coverage():
     assert result.errors == []
     assert result.patch_count == SERIES_LENGTH
     assert len(list(SERIES.glob("*.patch"))) == SERIES_LENGTH
-    assert result.omission_count == 24
+    assert result.omission_count == 26
     assert result.group_count > 1
 
 
