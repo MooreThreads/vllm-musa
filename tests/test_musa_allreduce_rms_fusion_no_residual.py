@@ -194,6 +194,7 @@ def test_mixed_residual_and_no_residual_fx_graph_fuses_both_on_torch() -> None:
         # Simulate MusaAllReduceRMSNormFusionPass.__call__: manual residual rewrite
         # (when device == "musa") followed by self.patterns.apply(graph).
         dummy_pass = object.__new__(MusaAllReduceRMSNormFusionPass)
+        dummy_pass.pass_name = "musa_allreduce_rmsnorm_fusion"
         dummy_pass.disabled = False
         dummy_pass.jit_comm_id = 7
         dummy_pass.comm_id = 7

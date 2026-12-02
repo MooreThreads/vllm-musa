@@ -20,6 +20,10 @@ constexpr int kInvalidExpert = 0x7fffffff;
 constexpr int kWarpSize = 32;
 constexpr int kWarpsPerCta = 4;
 
+__device__ __forceinline__ bool is_finite_f32(float x) {
+  return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u;
+}
+
 __device__ __forceinline__ float stable_sigmoid(float x) {
   const bool positive = x >= 0.0f;
   const float z = __expf(positive ? -x : x);
@@ -115,19 +119,14 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_warp_kernel(
 
   static_assert(ValuesPerThread <= 32, "selected_mask requires <= 32 values");
   const float row_max = warp_max(thread_max);
-  const bool finite_max = isfinite(row_max);
+  const bool finite_max = is_finite_f32(row_max);
   float thread_sum = 0.0f;
 #pragma unroll
   for (int i = 0; i < ValuesPerThread; ++i) {
-    probs[i] = finite_max ? __expf(probs[i] - row_max) : 0.0f;
-    thread_sum += probs[i];
+    thread_sum += finite_max ? __expf(probs[i] - row_max) : 0.0f;
   }
   const float row_sum = warp_sum(thread_sum);
   const float inv_row_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
-#pragma unroll
-  for (int i = 0; i < ValuesPerThread; ++i) {
-    probs[i] *= inv_row_sum;
-  }
 
   uint32_t selected_mask = 0u;
   float selected_sum = 0.0f;
@@ -150,9 +149,11 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_warp_kernel(
 
     if (lane == 0) {
       const int out_idx = row * topk + k_idx;
-      topk_weights[out_idx] = max_val;
+      const float prob =
+          finite_max ? __expf(max_val - row_max) * inv_row_sum : 0.0f;
+      topk_weights[out_idx] = prob;
       topk_ids[out_idx] = max_idx;
-      selected_sum += max_val;
+      selected_sum += prob;
     }
 
 #pragma unroll
@@ -194,11 +195,10 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_sigmoid_warp_kernel(
 #pragma unroll
   for (int i = 0; i < ValuesPerThread; ++i) {
     const int expert = lane + i * kWarpSize;
-    float val = stable_sigmoid(to_float(gating_output[row * NumExperts + expert]));
-    if (has_correction_bias) {
-      val += correction_bias[expert];
-    }
-    choice[i] = val;
+    const float raw_val = to_float(gating_output[row * NumExperts + expert]);
+    choice[i] = has_correction_bias
+                    ? stable_sigmoid(raw_val) + correction_bias[expert]
+                    : raw_val;
   }
 
   uint32_t selected_mask = 0u;
@@ -221,7 +221,8 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_sigmoid_warp_kernel(
     warp_argmax(max_val, max_idx);
 
     const float selected_prob =
-        has_correction_bias ? max_val - correction_bias[max_idx] : max_val;
+        has_correction_bias ? max_val - correction_bias[max_idx]
+                            : stable_sigmoid(max_val);
     if (lane == 0) {
       const int out_idx = row * topk + k_idx;
       topk_weights[out_idx] = selected_prob;
@@ -352,19 +353,14 @@ __global__ __launch_bounds__(
 
   static_assert(ValuesPerThread <= 32, "selected_mask requires <= 32 values");
   const float row_max = warp_max(thread_max);
-  const bool finite_max = isfinite(row_max);
+  const bool finite_max = is_finite_f32(row_max);
   float thread_sum = 0.0f;
 #pragma unroll
   for (int i = 0; i < ValuesPerThread; ++i) {
-    probs[i] = finite_max ? __expf(probs[i] - row_max) : 0.0f;
-    thread_sum += probs[i];
+    thread_sum += finite_max ? __expf(probs[i] - row_max) : 0.0f;
   }
   const float row_sum = warp_sum(thread_sum);
   const float inv_row_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
-#pragma unroll
-  for (int i = 0; i < ValuesPerThread; ++i) {
-    probs[i] *= inv_row_sum;
-  }
 
   uint32_t selected_mask = 0u;
   float selected_sum = 0.0f;
@@ -388,9 +384,11 @@ __global__ __launch_bounds__(
 
     if (lane == 0) {
       const int out_idx = row * TopK + k_idx;
-      topk_weights[out_idx] = max_val;
+      const float prob =
+          finite_max ? __expf(max_val - row_max) * inv_row_sum : 0.0f;
+      topk_weights[out_idx] = prob;
       topk_ids[out_idx] = max_idx;
-      selected_sum += max_val;
+      selected_sum += prob;
     }
 
 #pragma unroll
@@ -443,19 +441,14 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_warp_sha
   }
 
   const float row_max = warp_max(thread_max);
-  const bool finite_max = isfinite(row_max);
+  const bool finite_max = is_finite_f32(row_max);
   float thread_sum = 0.0f;
 #pragma unroll
   for (int i = 0; i < ValuesPerThread; ++i) {
-    probs[i] = finite_max ? __expf(probs[i] - row_max) : 0.0f;
-    thread_sum += probs[i];
+    thread_sum += finite_max ? __expf(probs[i] - row_max) : 0.0f;
   }
   const float row_sum = warp_sum(thread_sum);
   const float inv_row_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
-#pragma unroll
-  for (int i = 0; i < ValuesPerThread; ++i) {
-    probs[i] *= inv_row_sum;
-  }
 
   uint32_t selected_mask = 0u;
   float selected_sum = 0.0f;
@@ -479,9 +472,11 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_warp_sha
 
     if (lane == 0) {
       const int out_idx = row * OutTopK + k_idx;
-      topk_weights[out_idx] = max_val;
+      const float prob =
+          finite_max ? __expf(max_val - row_max) * inv_row_sum : 0.0f;
+      topk_weights[out_idx] = prob;
       topk_ids[out_idx] = max_idx;
-      selected_sum += max_val;
+      selected_sum += prob;
     }
 
 #pragma unroll
@@ -571,7 +566,7 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_renorm_w
 
   if (lane == 0) {
     const float selected_max = selected_logits[0];
-    const bool finite_max = isfinite(selected_max);
+    const bool finite_max = is_finite_f32(selected_max);
     selected_logits[0] = finite_max ? 1.0f : 0.0f;
     float selected_sum = selected_logits[0];
 #pragma unroll
@@ -653,7 +648,7 @@ __global__ __launch_bounds__(
 
   if (lane == 0) {
     const float selected_max = selected_logits[0];
-    const bool finite_max = isfinite(selected_max);
+    const bool finite_max = is_finite_f32(selected_max);
     selected_logits[0] = finite_max ? 1.0f : 0.0f;
     float selected_sum = selected_logits[0];
 #pragma unroll
@@ -748,7 +743,7 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_renorm_h
 
   if (lane_in_row == 0) {
     const float selected_max = selected_logits[0];
-    const bool finite_max = isfinite(selected_max);
+    const bool finite_max = is_finite_f32(selected_max);
     selected_logits[0] = finite_max ? 1.0f : 0.0f;
     float selected_sum = selected_logits[0];
 #pragma unroll
@@ -838,7 +833,7 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_half_e1024_no_bi
 
   if (lane == 0) {
     const float selected_max = selected_logits[0];
-    const bool finite_max = isfinite(selected_max);
+    const bool finite_max = is_finite_f32(selected_max);
     selected_logits[0] = finite_max ? 1.0f : 0.0f;
     float selected_sum = selected_logits[0];
 #pragma unroll
@@ -952,6 +947,7 @@ __global__ void topk_block_kernel(
   const int row_base = row * num_experts;
 
   float val = kFloatMinimum;
+  float sig = 0.0f;
   if (tid < num_experts) {
     val = to_float(gating_output[row_base + tid]);
     if constexpr (IsSoftmax) {
@@ -962,10 +958,15 @@ __global__ void topk_block_kernel(
         val = tanhf(val / moe_softcapping) * moe_softcapping;
       }
     } else {
-      val = stable_sigmoid(val);
+      sig = stable_sigmoid(val);
     }
   }
-  logits_or_probs[tid] = val;
+  logits_or_probs[tid] = IsSoftmax ? val : sig;
+  choice[tid] =
+      (tid < num_experts)
+          ? (IsSoftmax ? val
+                       : (has_correction_bias ? sig + correction_bias[tid] : val))
+          : kFloatMinimum;
   reduce_vals[tid] = (tid < num_experts) ? val : kFloatMinimum;
   reduce_idxs[tid] = tid;
   __syncthreads();
@@ -979,7 +980,7 @@ __global__ void topk_block_kernel(
     }
 
     const float row_max = reduce_vals[0];
-    const bool finite_max = isfinite(row_max);
+    const bool finite_max = is_finite_f32(row_max);
     float prob = 0.0f;
     if (tid < num_experts && finite_max) {
       prob = __expf(logits_or_probs[tid] - row_max);
@@ -999,15 +1000,6 @@ __global__ void topk_block_kernel(
     const float inv_row_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
     if (tid < num_experts) {
       logits_or_probs[tid] *= inv_row_sum;
-      choice[tid] = logits_or_probs[tid];
-    } else {
-      choice[tid] = kFloatMinimum;
-    }
-  } else {
-    if (tid < num_experts) {
-      choice[tid] = has_correction_bias ? val + correction_bias[tid] : val;
-    } else {
-      choice[tid] = kFloatMinimum;
     }
   }
 

@@ -304,7 +304,7 @@ def test_qk_mrope_4d_paged_kv_cache_strides_and_bounds(case: QkMropeCase) -> Non
             device=device,
             dtype=torch.bfloat16,
         )
-        key_cache, value_cache = kv_cache.transpose(1, 2).split(case.head_dim, dim=-1)
+        key_cache, value_cache = kv_cache[:, 0], kv_cache[:, 1]
         q_out = torch.empty_like(q)
         if with_k_out:
             k_out = torch.empty_like(k)
