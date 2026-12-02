@@ -101,17 +101,23 @@ def _reference_sets(torch, scores, seq_lens, topk: int) -> list[list[int]]:
     return sets
 
 
+def _musa_torch():
+    torch = pytest.importorskip("torch")
+    if not (hasattr(torch, "musa") and torch.musa.is_available()):
+        pytest.skip("MUSA-only test")
+    return torch
+
+
+@pytest.mark.parametrize("logits_dtype", ["float32", "bfloat16"])
 @pytest.mark.parametrize("index_dtype", ["int32", "int64"])
 @pytest.mark.parametrize("topk", [512, 2048])
 @pytest.mark.parametrize(
     "kind", ["normal", "relu_sum", "ties", "constant", "narrow", "neg_zero"]
 )
 def test_dsv4_topk_matches_the_shared_kernel(
-    kind: str, index_dtype: str, topk: int
+    kind: str, index_dtype: str, topk: int, logits_dtype: str
 ) -> None:
-    torch = pytest.importorskip("torch")
-    if not (hasattr(torch, "musa") and torch.musa.is_available()):
-        pytest.skip("MUSA-only test")
+    torch = _musa_torch()
     from vllm_musa import _custom_ops as musa_ops
 
     dtype = getattr(torch, index_dtype)
@@ -125,7 +131,8 @@ def test_dsv4_topk_matches_the_shared_kernel(
             lambda row: (0, 1, topk - 1, topk, topk + 1, 4097, 8192)[row],
         ),
     ):
-        scores = _scores(torch, kind, rows, width, gen)
+        # BF16 rounding makes exact ties at the threshold the common case.
+        scores = _scores(torch, kind, rows, width, gen).to(getattr(torch, logits_dtype))
         seq_lens = torch.tensor(
             [lens(r) for r in range(rows)], dtype=torch.int32, device="musa"
         )
@@ -140,3 +147,33 @@ def test_dsv4_topk_matches_the_shared_kernel(
         if kind in ("normal", "relu_sum", "constant", "narrow"):
             # Without signed zeros the output matches the shared kernel bit for bit.
             assert torch.equal(dsv4, shared)
+
+
+@pytest.mark.parametrize("logits_dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("topk", [512, 2048])
+@pytest.mark.parametrize("kind", ["normal", "relu_sum", "constant", "narrow"])
+def test_windowed_topk_keeps_the_lowest_tied_positions(
+    kind: str, topk: int, logits_dtype: str
+) -> None:
+    torch = _musa_torch()
+    from vllm_musa import _custom_ops as musa_ops
+
+    gen = torch.Generator(device="musa").manual_seed(1)
+    rows, width = 9, 16384
+    scores = _scores(torch, kind, rows, width, gen).to(getattr(torch, logits_dtype))
+    starts = [0, 1, 37, 4096, 0, 8000, 100, 0, 5]
+    ends = [width, width - 3, 37 + topk, 4096 + topk + 1, 0, 16000, 9000, topk, 16001]
+    row_starts = torch.tensor(starts, dtype=torch.int32, device="musa")
+    row_ends = torch.tensor(ends, dtype=torch.int32, device="musa")
+    out = torch.full((rows, topk), -7, dtype=torch.int32, device="musa")
+    musa_ops.sparse_indexer_topk(scores, row_starts, row_ends, out, topk)
+
+    for row, (start, end) in enumerate(zip(starts, ends)):
+        length = end - start
+        values = out[row].cpu().tolist()
+        if length <= topk:
+            assert values == list(range(length)) + [-1] * (topk - length)
+            continue
+        window = scores[row, start:end].float().cpu()
+        expected = torch.sort(-window, stable=True).indices[:topk]
+        assert sorted(values) == sorted(expected.tolist())
