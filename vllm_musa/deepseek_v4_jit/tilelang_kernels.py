@@ -1021,6 +1021,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
     n_splits: int,
     hc_mult: int = 4,
     pass_config: str = "aggressive_index32",
+    rms_numel: int | None = None,
 ):
     """``mhc_pre_decode_norm_fuse_kernel`` for the delayed pre-mix variant.
 
@@ -1028,6 +1029,8 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
     sublayer, and the pre-mix computed from this residual is written to
     ``next_pre_mix``.
     """
+    if rms_numel is None:
+        rms_numel = hc_mult * hidden_size
     num_tokens = T.dynamic("num_tokens")
     hc_mult3 = hc_mult * (2 + hc_mult)
     n_cols = hc_mult3 + 1
@@ -1099,7 +1102,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
                 if role == 0:
                     if tx < hc_mult:
                         rms_for_layer = T.rsqrt(
-                            col_sums[hc_mult3] / float(hc_mult * hidden_size) + rms_eps
+                            col_sums[hc_mult3] / float(rms_numel) + rms_eps
                         )
                         next_pre_mix[token_id, tx] = (
                             T.sigmoid(
@@ -1189,9 +1192,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
                         mixes = T.alloc_fragment((hc_mult3,), T.float32)
                         T.clear(mixes)
                         rms[0] = col_sums[hc_mult3]
-                        rms[0] = T.rsqrt(
-                            rms[0] / float(hc_mult * hidden_size) + rms_eps
-                        )
+                        rms[0] = T.rsqrt(rms[0] / float(rms_numel) + rms_eps)
                         for j in T.Parallel(hc_mult3):
                             mixes[j] = col_sums[j] * rms[0]
                         T.copy(mixes, mixes_shared, disable_tma=True)

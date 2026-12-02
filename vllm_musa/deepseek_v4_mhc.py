@@ -400,7 +400,16 @@ def _mhc_pre_delayed_with_aux(
 
         aux = mhc_collapse(residual)
     if x is not None and pre_mix is None and residual.dim() == 3:
-        broadcast = _mhc_pre_delayed_broadcast_inputs(residual, fn)
+        use_h_projection = (
+            residual.shape[1:] == (4, 5120)
+            and x.shape == (residual.shape[0], 5120)
+            and x.dtype == torch.bfloat16
+            and x.device == residual.device
+            and x.is_contiguous()
+        )
+        broadcast = _mhc_pre_delayed_broadcast_inputs(
+            residual, fn, use_h_projection=use_h_projection
+        )
         if broadcast is not None and _mhc_pre_delayed_decode_norm_fuse_supported(
             residual, broadcast[1], norm_weight
         ):
@@ -418,10 +427,12 @@ def _mhc_pre_delayed_with_aux(
                     broadcast[1],
                     norm_weight,
                     norm_eps,
+                    broadcast_x=x if use_h_projection else None,
                 ), aux
             except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
                 logger.warning_once(
-                    "Fused broadcast mHC decode pre unavailable: %s", exc
+                    "Broadcast delayed mHC decode norm-fuse unavailable: %s",
+                    exc,
                 )
     if x is None and pre_mix is None and residual.dim() == 3:
         # Without a carried pre-mix the layer input is copy 0 of the stream: the
@@ -538,16 +549,23 @@ def _stream_is_capturing() -> bool:
 def _mhc_pre_delayed_broadcast_inputs(
     residual: torch.Tensor,
     fn: torch.Tensor,
+    *,
+    use_h_projection: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
-    """Full-width fn and identity pre-mix for a stream of identical copies.
+    """Projection weights and identity pre-mix for identical residual streams.
 
     With every copy equal, ``fn / hc`` repeated per copy mixes like the
     broadcast ``fn`` on one copy, and the identity pre-mix selects copy 0.
-    Both are built outside graph capture and reused.
+    The H-wide path uses the original broadcast weights directly.
     """
     num_tokens, hc_mult, hidden_size = residual.shape
     if fn.dim() != 2 or fn.shape[-1] != hidden_size or fn.dtype != torch.float32:
         return None
+    identity = _identity_pre_mix(residual)
+    if identity is None:
+        return None
+    if use_h_projection:
+        return fn, identity
     # Keyed by the tensor's version counter, so an in-place weight update rebuilds it.
     cached = getattr(fn, "_musa_hc_full_fn", None)
     if (
@@ -561,9 +579,6 @@ def _mhc_pre_delayed_broadcast_inputs(
     else:
         full_fn = (fn / hc_mult).repeat(1, hc_mult).contiguous()
         fn._musa_hc_full_fn = (fn._version, full_fn)
-    identity = _identity_pre_mix(residual)
-    if identity is None:
-        return None
     return full_fn, identity
 
 
@@ -622,15 +637,19 @@ def _mhc_pre_delayed_decode_norm_fuse(
     pre_mix: torch.Tensor,
     norm_weight: torch.Tensor,
     norm_eps: float,
+    *,
+    broadcast_x: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Split-K prenorm GEMM plus one kernel for the mixes, next pre-mix and normed
     input."""
     num_tokens, hc_mult, hidden_size = residual.shape
+    proj_input = residual.view(num_tokens, -1) if broadcast_x is None else broadcast_x
+    projection_k = proj_input.shape[1]
     hc_mult3 = hc_mult * (2 + hc_mult)
     if (
         fn.dtype != torch.float32
         or not fn.is_contiguous()
-        or fn.shape != (hc_mult3, hc_mult * hidden_size)
+        or fn.shape != (hc_mult3, projection_k)
         or hc_scale.dtype != torch.float32
         or hc_scale.shape != (3,)
         or hc_base.dtype != torch.float32
@@ -639,15 +658,13 @@ def _mhc_pre_delayed_decode_norm_fuse(
         raise NotImplementedError("unsupported delayed mHC pre parameters")
     from vllm_musa.kernels.mhc_prenorm import mhc_prenorm_fma, mhc_prenorm_fma_config
 
-    fma_config = mhc_prenorm_fma_config(num_tokens, hc_mult * hidden_size, hc_mult3)
+    fma_config = mhc_prenorm_fma_config(num_tokens, projection_k, hc_mult3)
     if fma_config is not None:
-        gemm_out_mul, gemm_out_sqrsum = mhc_prenorm_fma(
-            residual.view(num_tokens, hc_mult * hidden_size), fn, fma_config
-        )
+        gemm_out_mul, gemm_out_sqrsum = mhc_prenorm_fma(proj_input, fn, fma_config)
     else:
-        split_k = _mhc_pre_decode_norm_fuse_split_k(num_tokens, hc_mult * hidden_size)
+        split_k = _mhc_pre_decode_norm_fuse_split_k(num_tokens, projection_k)
         gemm_out_mul, gemm_out_sqrsum = _mhc_prenorm_gemm_sqrsum_deepgemm(
-            residual,
+            proj_input,
             fn,
             split_k=split_k,
         )
@@ -675,6 +692,7 @@ def _mhc_pre_delayed_decode_norm_fuse(
         sinkhorn_repeat,
         n_splits=gemm_out_mul.shape[0],
         hc_mult=hc_mult,
+        rms_numel=projection_k,
     )(
         gemm_out_mul,
         gemm_out_sqrsum,
