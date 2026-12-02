@@ -7,8 +7,6 @@ from __future__ import annotations
 import torch
 from vllm.logger import init_logger
 
-from vllm_musa.utils.environ import MHC_COLLAPSE_TRITON_ENABLED
-
 logger = init_logger(__name__)
 
 
@@ -339,61 +337,6 @@ def _mhc_pre_delayed_with_aux(
 ) -> tuple[
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor | None
 ]:
-    if (
-        x is None
-        and MHC_COLLAPSE_TRITON_ENABLED
-        and residual.ndim == 3
-        and residual.shape[1:] == (4, 5120)
-        and residual.shape[0] > _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
-        and residual.device.type == "musa"
-        and residual.dtype == torch.bfloat16
-        and pre_mix is not None
-        and pre_mix.shape == residual.shape[:2]
-        and pre_mix.dtype == torch.float32
-        and norm_weight is not None
-        and norm_weight.shape == (5120,)
-        and norm_weight.dtype == torch.bfloat16
-        and fn.shape == (24, 20480)
-        and fn.dtype == torch.float32
-        and hc_base.shape == (24,)
-        and hc_scale.shape == (3,)
-        and hc_scale.dtype == hc_base.dtype == torch.float32
-        and sinkhorn_repeat > 0
-        and all(
-            t.device == residual.device
-            for t in (fn, hc_scale, hc_base, pre_mix, norm_weight)
-        )
-    ):
-        try:
-            from vllm_musa.kernels.mhc_delayed_prefill import delayed_prefill_epilogue
-
-            tokens = residual.shape[0]
-            residual = residual.contiguous()
-            split_k = _get_mhc_pre_deepgemm_split_k(tokens, 20480)
-            mixes, squares = _mhc_prenorm_gemm_sqrsum_deepgemm(
-                residual, fn, split_k=split_k
-            )
-            aux = residual.new_empty((tokens, 5120)) if capture_aux else None
-            outputs = delayed_prefill_epilogue(
-                residual,
-                pre_mix.contiguous(),
-                norm_weight.contiguous(),
-                mixes,
-                squares,
-                hc_scale.contiguous(),
-                hc_base.contiguous(),
-                rms_eps,
-                hc_pre_eps,
-                hc_sinkhorn_eps,
-                hc_post_mult_value,
-                sinkhorn_repeat,
-                norm_eps,
-                aux,
-            )
-            return outputs, aux
-        except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
-            logger.warning_once("Delayed mHC prefill epilogue unavailable: %s", exc)
-
     aux = None
     if capture_aux:
         from vllm_musa.kernels.mhc_collapse import mhc_collapse
@@ -743,6 +686,7 @@ def _mhc_pre_delayed_big_fuse(
         hc_sinkhorn_eps,
         hc_post_mult_value,
         sinkhorn_repeat,
+        mixes_only=residual.shape[0] > _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS,
     )
     rms = torch.rsqrt(sqrsum.sum(dim=0) / float(hc_mult * hidden_size) + rms_eps)
     pre_logits = mixes[:, :, :hc_mult].sum(dim=0) * rms.unsqueeze(-1) * hc_scale[0]
@@ -1381,6 +1325,8 @@ def _mhc_pre_deepgemm_big_fuse_run(
     hc_sinkhorn_eps: float,
     hc_post_mult_value: float,
     sinkhorn_repeat: int,
+    *,
+    mixes_only: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fused mHC pre on token-flat outputs, plus the split-K prenorm partials."""
     assert residual.dtype == torch.bfloat16
@@ -1447,8 +1393,9 @@ def _mhc_pre_deepgemm_big_fuse_run(
         dtype=torch.float32,
         device=residual.device,
     )
+    # Delayed pre consumes the carried mix. Its kernel has no layer output.
     layer_input = torch.empty(
-        (num_tokens, hidden_size),
+        (num_tokens, 0 if mixes_only else hidden_size),
         dtype=torch.bfloat16,
         device=residual.device,
     )
@@ -1492,6 +1439,7 @@ def _mhc_pre_deepgemm_big_fuse_run(
         threads=threads,
         hidden_block=hidden_block,
         pass_config=pass_config,
+        **({"mixes_only": True} if mixes_only else {}),
     )(
         gemm_out_mul,
         gemm_out_sqrsum,

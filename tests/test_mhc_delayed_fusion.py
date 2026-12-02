@@ -44,27 +44,62 @@ def _no_fallback(*args, **kwargs):
     raise AssertionError("unexpected decomposed delayed mHC path")
 
 
-@pytest.mark.parametrize("tokens,capture_aux", [(257, False), (4096, True)])
-def test_prefill_matches_decomposed_delayed_seam(tokens, capture_aux, monkeypatch):
+@pytest.mark.parametrize("tokens,capture_aux", [(257, False), (4093, True)])
+def test_prefill_matches_decomposed_delayed_seam(
+    tokens: int, capture_aux: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     args, kwargs = _inputs(tokens)
     import torch
 
     import vllm_musa.deepseek_v4_mhc as mhc
+    from vllm_musa.kernels.mhc_collapse import mhc_collapse
 
-    monkeypatch.setattr(mhc, "MHC_COLLAPSE_TRITON_ENABLED", False)
-    expected = mhc.mhc_fused_post_pre_delayed_musa(
-        *args, **kwargs, capture_aux=capture_aux
+    run = mhc._mhc_pre_deepgemm_big_fuse_run
+
+    def full_kernel(*params, **options):
+        options["mixes_only"] = False
+        return run(*params, **options)
+
+    residual = mhc.mhc_post_musa(*args[:4])
+    with monkeypatch.context() as ctx:
+        ctx.setattr(mhc, "_mhc_pre_deepgemm_big_fuse_run", full_kernel)
+        post, comb, next_pre = mhc._mhc_pre_delayed_big_fuse(residual, *args[4:])
+    layer = mhc._apply_optional_rms_norm(
+        mhc_collapse(residual, kwargs["pre_mix"]),
+        kwargs["norm_weight"],
+        kwargs["norm_eps"],
     )
-    monkeypatch.setattr(mhc, "MHC_COLLAPSE_TRITON_ENABLED", True)
-    monkeypatch.setattr(mhc, "_mhc_pre_delayed_big_fuse", _no_fallback)
+    aux = mhc_collapse(residual) if capture_aux else residual.new_empty((0, 5120))
+    expected = (residual, post, comb, layer, next_pre, aux)
+
+    completed_modes = []
+
+    def record_kernel(*params, **options):
+        result = run(*params, **options)
+        completed_modes.append(options.get("mixes_only", False))
+        return result
+
+    monkeypatch.setattr(mhc, "_mhc_pre_deepgemm_big_fuse_run", record_kernel)
     actual = mhc.mhc_fused_post_pre_delayed_musa(
         *args, **kwargs, capture_aux=capture_aux
     )
+    assert completed_modes == [True]
     for output, reference in zip(actual, expected, strict=True):
-        if output.dtype == torch.float32:
-            torch.testing.assert_close(output, reference, rtol=2e-5, atol=2e-6)
-        else:
-            torch.testing.assert_close(output, reference, rtol=0.01, atol=1e-5)
+        torch.testing.assert_close(output, reference, rtol=0, atol=0)
+
+
+def test_256_tokens_keep_decode_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    args, kwargs = _inputs(256)
+    import torch
+
+    import vllm_musa.deepseek_v4_mhc as mhc
+
+    residual = mhc.mhc_post_musa(*args[:4])
+    expected = mhc._mhc_pre_delayed_decode_norm_fuse(residual, *args[4:], **kwargs)
+    monkeypatch.setattr(mhc, "_mhc_pre_delayed_big_fuse", _no_fallback)
+    actual = mhc.mhc_fused_post_pre_delayed_musa(*args, **kwargs)
+    for output, reference in zip(actual[1:5], expected, strict=True):
+        torch.testing.assert_close(output, reference, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("tokens", [1, 5, 8, 12, 13, 64, 256])

@@ -472,8 +472,10 @@ def mhc_pre_big_fuse_kernel(
     threads: int = 256,
     hidden_block: int = 512,
     pass_config: str = "burst",
+    mixes_only: bool = False,
 ):
     num_tokens = T.dynamic("num_tokens")
+    layer_width = 0 if mixes_only else hidden_size
     hc_mult3 = hc_mult * (2 + hc_mult)
     assert hc_mult == 4
     assert hc_mult3 <= 32
@@ -497,7 +499,7 @@ def mhc_pre_big_fuse_kernel(
             residual: T.Tensor((num_tokens, hc_mult, hidden_size), T.bfloat16),
             post_mix: T.Tensor((num_tokens, hc_mult), T.float32),
             comb_mix: T.Tensor((num_tokens, hc_mult * hc_mult), T.float32),
-            layer_input: T.Tensor((num_tokens, hidden_size), T.bfloat16),
+            layer_input: T.Tensor((num_tokens, layer_width), T.bfloat16),
         ):
             with T.Kernel(num_tokens, threads=threads) as token_id:
                 mixes_shared = T.alloc_shared((hc_mult3,), T.float32)
@@ -533,11 +535,12 @@ def mhc_pre_big_fuse_kernel(
 
                 if tx < 32:
                     cm = T.alloc_fragment((hc_mult, hc_mult), T.float32)
-                    for j in T.Parallel(hc_mult):
-                        pre_mix_shared[j] = (
-                            T.sigmoid(mixes_shared[j] * hc_scale[0] + hc_base[j])
-                            + hc_pre_eps
-                        )
+                    if not mixes_only:
+                        for j in T.Parallel(hc_mult):
+                            pre_mix_shared[j] = (
+                                T.sigmoid(mixes_shared[j] * hc_scale[0] + hc_base[j])
+                                + hc_pre_eps
+                            )
                     for j in T.Parallel(hc_mult):
                         post_mix[token_id, j] = (
                             T.sigmoid(
@@ -577,29 +580,30 @@ def mhc_pre_big_fuse_kernel(
                     for j, k in T.Parallel(hc_mult, hc_mult):
                         comb_mix[token_id, j * hc_mult + k] = cm[j, k]
 
-                T.sync_threads()
+                if not mixes_only:
+                    T.sync_threads()
 
-                for hidden_base in T.Pipelined(
-                    hidden_size // hidden_block,
-                    num_stages=1,
-                ):
-                    layer = T.alloc_fragment((hidden_block,), T.float32)
-                    T.clear(layer)
+                    for hidden_base in T.Pipelined(
+                        hidden_size // hidden_block,
+                        num_stages=1,
+                    ):
+                        layer = T.alloc_fragment((hidden_block,), T.float32)
+                        T.clear(layer)
 
-                    for hc_id in T.serial(hc_mult):
-                        pre = pre_mix_shared[hc_id]
-                        for i in T.Parallel(hidden_block):
-                            h = hidden_base * hidden_block + i
-                            layer[i] += pre * T.cast(
-                                residual[token_id, hc_id, h],
-                                T.float32,
-                            )
+                        for hc_id in T.serial(hc_mult):
+                            pre = pre_mix_shared[hc_id]
+                            for i in T.Parallel(hidden_block):
+                                h = hidden_base * hidden_block + i
+                                layer[i] += pre * T.cast(
+                                    residual[token_id, hc_id, h],
+                                    T.float32,
+                                )
 
-                    T.copy(
-                        layer,
-                        layer_input[token_id, hidden_base * hidden_block],
-                        disable_tma=True,
-                    )
+                        T.copy(
+                            layer,
+                            layer_input[token_id, hidden_base * hidden_block],
+                            disable_tma=True,
+                        )
 
         return _kernel
 
