@@ -1371,6 +1371,10 @@ def _mhc_pre_deepgemm_big_fuse_run(
 
     residual_flat = residual.view(-1, hc_mult, hidden_size)
     num_tokens = residual_flat.shape[0]
+    use_decode_split = num_tokens <= 64
+    assert not (use_decode_split and mixes_only), (
+        "the split decode kernel requires a layer output"
+    )
     split_k = _get_mhc_pre_deepgemm_split_k(num_tokens, hc_hidden_size)
     prenorm_impl = _select_mhc_pre_big_fuse_prenorm_impl(
         num_tokens,
@@ -1397,7 +1401,7 @@ def _mhc_pre_deepgemm_big_fuse_run(
         dtype=torch.float32,
         device=residual.device,
     )
-    # Delayed pre consumes the carried mix. Its kernel has no layer output.
+    # TileLang takes a tensor argument in both modes. Zero width needs no storage.
     layer_input = torch.empty(
         (num_tokens, 0 if mixes_only else hidden_size),
         dtype=torch.bfloat16,
@@ -1428,7 +1432,7 @@ def _mhc_pre_deepgemm_big_fuse_run(
 
     kernel_factory = (
         mhc_pre_big_fuse_decode_split_kernel
-        if num_tokens <= 64
+        if use_decode_split
         else mhc_pre_big_fuse_kernel
     )
     kernel_factory(
