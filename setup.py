@@ -7,22 +7,19 @@ import shutil
 import subprocess
 import sys
 import time
-from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
-# isort: off
-# Activate MUSA patches before importing the torch ecosystem.
-import torchada  # noqa: F401
-import torch  # noqa: F401
-
-# isort: on
 root = Path(__file__).parent.resolve()
 sys.path.insert(0, str(root))
 
-from setuptools import setup
-from torch.utils.cpp_extension import BuildExtension, CUDAExtension
+from setuptools import setup  # noqa: E402
+from setuptools.command.build_py import build_py  # noqa: E402
 
 from build_utils.build_info import write_build_info  # noqa: E402
+from build_utils.bundle_vllm import (  # noqa: E402
+    bundle_vllm_package,
+    find_prebuilt_extensions,
+)
 from build_utils.ccache import configure_compiler_cache  # noqa: E402
 from build_utils.git_proxy import (  # noqa: E402
     PROXY_ENV,
@@ -77,48 +74,62 @@ def _read_requirements(filename, seen=None):
     return requirements
 
 
+def _runtime_requirements() -> list[str]:
+    return _read_requirements("common.txt") + _read_requirements(
+        "vllm_runtime_transitive.txt"
+    )
+
+
+# The sdist frontend runs egg_info before sdist. Both commands can use the
+# public build-system dependencies and MANIFEST.in without loading Torch.
+if sys.argv[1:2] in (["egg_info"], ["sdist"]) and not {
+    "build",
+    "build_ext",
+    "bdist_wheel",
+    "editable_wheel",
+    "install",
+    "develop",
+}.intersection(sys.argv[2:]):
+    setup(include_package_data=False, install_requires=_runtime_requirements())
+    sys.exit(0)
+
+# isort: off
+# Activate MUSA patches before importing Torch's extension machinery.
+import torchada  # noqa: E402, F401
+from torch.utils.cpp_extension import BuildExtension, CUDAExtension  # noqa: E402
+
+# isort: on
 configure_compiler_cache(root)
 
-# Detect editable install (pip install -e .) or develop mode
-_is_editable_install = (
-    "develop" in sys.argv
-    or "editable_wheel" in sys.argv
-    or any("--editable" in arg or "-e" in arg for arg in sys.argv)
-)
+# pip runs an editable install (pip install -e .) through one of these commands.
+_is_editable_install = bool({"develop", "editable_wheel"}.intersection(sys.argv[1:]))
 
 if _is_editable_install:
     Path("vllm").mkdir(exist_ok=True)
 
 
-def develop_dynamic_library(package_name, source_dir="./", target_override=None):
+def copy_vllm_extensions_to_clone(target_dir):
     """Copy the built vllm.* .so into the editable vLLM clone -- setuptools writes
     them to repo/vllm/ or build/lib*/vllm/, not the clone, so without this
     `import vllm._C` breaks. No-op until the clone + .so exist."""
-    try:
-        if target_override is not None:
-            target_dir = Path(target_override)
-        else:
-            target_dir = Path(distribution(package_name).locate_file(package_name))
-        if not target_dir.is_dir():
-            return
-        src_dir = Path(source_dir)
-        candidates = sorted(
-            (
-                d
-                for d in (src_dir / "vllm", *src_dir.glob("build/lib*/vllm"))
-                if d.is_dir() and d.resolve() != target_dir.resolve()
-            ),
-            key=lambda d: d.stat().st_mtime,
-            reverse=True,
-        )
-        for src in candidates:
-            sos = list(src.glob("*.so"))
-            if sos:
-                for so in sos:
-                    shutil.copy2(so, target_dir)
-                break
-    except PackageNotFoundError:
-        print(f"vLLM is not installed '{package_name}'")
+    target_dir = Path(target_dir)
+    if not target_dir.is_dir():
+        return
+    candidates = sorted(
+        (
+            d
+            for d in (Path("vllm"), *Path().glob("build/lib*/vllm"))
+            if d.is_dir() and d.resolve() != target_dir.resolve()
+        ),
+        key=lambda d: d.stat().st_mtime,
+        reverse=True,
+    )
+    for src in candidates:
+        sos = list(src.glob("*.so"))
+        if sos:
+            for so in sos:
+                shutil.copy2(so, target_dir)
+            break
 
 
 class _RepoInfo:
@@ -143,6 +154,18 @@ _FLASHINFER_REPO = _RepoInfo(
     git_tag=_PINS["FLASHINFER_COMMIT"],
 )
 
+_DEEPSELECT_REPO = _RepoInfo(
+    name="deepselect",
+    git_repository="https://github.com/MooreThreads/DeepSelect.git",
+    git_tag=_PINS["DEEPSELECT_COMMIT"],
+)
+
+# The mutlass headers DeepSelect's kernels include come from its own submodule,
+# so DEEPSELECT_COMMIT pins them too.
+_MUTLASS_SUBMODULE = Path("csrc/3rdparty/mutlass")
+
+_THIRD_PARTY_REPOS = (_VLLM_REPO, _FLASHINFER_REPO, _DEEPSELECT_REPO)
+
 INCLUDE_DIRS = [
     root / "csrc",
     root / _VLLM_REPO.source_dir / "csrc",
@@ -166,9 +189,8 @@ VLLM_STABLE_CSRC_SOURCES = [
     # The stable bindings register _C_cuda_utils, so its implementation is
     # linked into _C_stable_libtorch as upstream does.
     str(_VLLM_REPO.source_dir / "csrc/cuda_utils_kernels.cu"),
-    # gptq q_gemm: GPTQ is unused by the FP8/bf16 model matrix and its CUDA half2
-    # path does not port cleanly to mcc; its gptq_gemm/gptq_shuffle impls are
-    # dropped from the stable bindings to match.
+    # gptq q_gemm is not built: the bindings leave gptq_gemm and gptq_shuffle
+    # unimplemented on MUSA, and no model in the FP8/bf16 matrix calls them.
     str(_VLLM_REPO.source_dir / "csrc/activation_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/layernorm_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/pos_encoding_kernels.cu"),
@@ -177,8 +199,8 @@ VLLM_STABLE_CSRC_SOURCES = [
     # Scaled FP8/INT8 quant kernels (dynamic_scaled_fp8_quant,
     # dynamic_per_token_scaled_fp8_quant, static/dynamic_scaled_int8_quant): the
     # dynamic paths back _custom_ops.scaled_fp8_quant / scaled_int8_quant, used by
-    # FP8/INT8 activation quantization. static_scaled_fp8_quant is also built here
-    # but stays CUDA-only (its int[] group_shape arg is unboxable on the stable ABI).
+    # FP8/INT8 activation quantization. static_scaled_fp8_quant compiles here too,
+    # but the bindings leave it unimplemented on MUSA.
     str(_VLLM_REPO.source_dir / "csrc/quantization/w8a8/fp8/common.cu"),
     str(_VLLM_REPO.source_dir / "csrc/quantization/w8a8/int8/scaled_quant.cu"),
     str(_VLLM_REPO.source_dir / "csrc/mamba/selective_scan_fwd.cu"),
@@ -236,14 +258,22 @@ VLLM_MUSA_CSRC_SOURCES = [
 ]
 
 VLLM_MOE_CSRC_SOURCES = [
-    # On MUSA the MoE kernels are built as a regular (at::Tensor) extension: the
-    # stable path needs torch::stable::sum_out with an int[] dim that torch_musa
-    # 2.9 cannot box, so the kernels use the ATen API, the bindings are a regular
-    # TORCH_LIBRARY, and moe_ops.h is at::Tensor.
+    # The series patches these kernels, moe_ops.h and the bindings to the ATen
+    # API, so they build as a regular extension and not a libtorch-stable one.
     str(_VLLM_REPO.source_dir / "csrc/moe/moe_align_sum_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softmax_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softplus_sqrt_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/torch_bindings.cpp"),
+]
+
+# One translation unit: it includes the MUSA top-k kernels and registers
+# torch.ops.deep_select, which vLLM reaches by importing vllm._deepselect_C.
+DEEPSELECT_CSRC_SOURCES = [
+    str(_DEEPSELECT_REPO.source_dir / "csrc/musa_api.mu"),
+]
+DEEPSELECT_INCLUDE_DIRS = [
+    root / _DEEPSELECT_REPO.source_dir / "csrc",
+    root / _DEEPSELECT_REPO.source_dir / _MUTLASS_SUBMODULE / "include",
 ]
 
 # =============================================================================
@@ -259,7 +289,7 @@ EXTRA_LINK_ARGS = [
 ]
 
 # `arch` is the host CPU architecture in this file.
-from torchada import arch as musa_arch
+from torchada import arch as musa_arch  # noqa: E402
 
 # MTGPU_TARGET, then TORCH_MUSA_ARCH_LIST, then the visible devices, then mp_31.
 # No device check: a build may target an arch other than the build host's.
@@ -305,20 +335,47 @@ COMPILE_ARGS = {
     "cxx": CXX_FLAGS,
 }
 
+# DeepSelect's own MUSA build flags, minus its hardcoded --offload-arch: the
+# target arch comes from TORCH_MUSA_ARCH_LIST like every other extension. Four
+# of them match MCC_FLAGS; -Od3 there would override -mtgpu-opt-level=1 here.
+DEEPSELECT_COMPILE_ARGS = {
+    "mcc": [
+        "-O3",
+        "-ffast-math",
+        "-Wno-error=address-of-temporary",
+        "-fmusa-flush-denormals-to-zero",
+        "-fno-signed-zeros",
+        "-mllvm",
+        "-mtgpu-opt-level=1",
+        "-mllvm",
+        "-mtgpu-load-store-opt=1",
+        "-mllvm",
+        "-mtgpu-fold-global-ldst=1",
+    ],
+    "cxx": ["-O3"],
+}
+
 # The libtorch-stable kernels need torchada's stable-ABI compat: force-include
 # the TORCH_BOX boxer header, define CUDA_VERSION=0 (the sm100/Blackwell fast
 # paths compile out on MUSA), and link torch_cpu (the AOTI stable-ABI shims live
-# in libtorch_cpu.so). torchada's include_paths() auto-appends the stable_compat
-# include dir, and its import patches torch_musa's stable::Tensor accessors.
-from torchada.utils.cpp_extension import stable_compat_box_header as _ta_stable_box
-from torchada.utils.cpp_extension import stable_compat_include_dir as _ta_stable_inc
+# in libtorch_cpu.so). Importing torchada patches torch_musa's stable::Tensor
+# accessors.
+from torchada.utils.cpp_extension import (  # noqa: E402
+    stable_compat_box_header as _ta_stable_box,
+)
+from torchada.utils.cpp_extension import (  # noqa: E402
+    stable_compat_include_dir as _ta_stable_inc,
+)
 
+# torchada's stable_compat header. On this torch it supplies CUDA_VERSION=0 and
+# the STD_CUDA_CHECK wrapper; its pre-2.11 boxer and ArrayRef backports are
+# version-gated off.
 _STABLE_BOX_HEADER = _ta_stable_box()
-# Explicitly add torchada's stable_compat include dir (the include_paths()
-# auto-append does not reach the torch_musa MUSAExtension compile path).
+# torchada's include_paths() does not reach the torch_musa MUSAExtension compile
+# path, so its stable_compat include dir is added here.
 STABLE_INCLUDE_DIRS = INCLUDE_DIRS + [_ta_stable_inc()]
-# Shared quantization headers use TORCH_CHECK, which torch 2.13's stable headers
-# do not provide; STD_TORCH_CHECK is the stable-ABI spelling.
+# The shared quantization headers call TORCH_CHECK; STD_TORCH_CHECK is its
+# stable-ABI spelling.
 _STABLE_TORCH_CHECK = "-DTORCH_CHECK=STD_TORCH_CHECK"
 STABLE_COMPILE_ARGS = {
     "mcc": MCC_FLAGS
@@ -368,21 +425,41 @@ EXT_MODULES = [
         extra_link_args=EXTRA_LINK_ARGS,
         py_limited_api=False,
     ),
+    CUDAExtension(
+        name="vllm._deepselect_C",
+        sources=DEEPSELECT_CSRC_SOURCES,
+        include_dirs=DEEPSELECT_INCLUDE_DIRS,
+        extra_compile_args=DEEPSELECT_COMPILE_ARGS,
+        libraries=LINK_LIBRARIES,
+        extra_link_args=EXTRA_LINK_ARGS,
+        py_limited_api=False,
+    ),
 ]
 
 
 class _CustomBuildExt(BuildExtension):
     """Custom build extension that clones third-party repositories before building."""
 
-    # A failed attempt that ran this long and received nothing did not fail
-    # transiently: the host never answered, and another attempt would wait out
-    # the same connect timeout, so the next candidate runs instead.
     _SLOW_CONNECT_FAIL_S = 120
+    _third_party_prepared = False
 
     def build_extensions(self):
-        super().build_extensions()
-        # The source tree serves editable installs; build_lib is what a wheel packs,
-        # and build_py has already copied the package there.
+        if os.environ.get("VLLM_MUSA_REUSE_PREBUILT") == "1":
+            build_lib = Path(self.build_lib)
+            extension_paths = [
+                Path(self.get_ext_fullpath(extension.name)).relative_to(build_lib)
+                for extension in self.extensions
+            ]
+            sources = find_prebuilt_extensions(
+                extension_paths, (root / _VLLM_REPO.source_dir, root)
+            )
+            print("Reusing native extensions from the prepared source tree")
+            for extension_path, source in sources.items():
+                output = build_lib / extension_path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, output)
+        else:
+            super().build_extensions()
         package_dirs = {root / "vllm_musa"}
         if self.build_lib and (Path(self.build_lib) / "vllm_musa").is_dir():
             package_dirs.add(Path(self.build_lib) / "vllm_musa")
@@ -478,7 +555,7 @@ class _CustomBuildExt(BuildExtension):
     def _clone_and_checkout(repo_path, repo_url, git_tag):
         """Materialize a repository at exactly ``git_tag``, without its history.
 
-        Both pins are immutable commits, so fetching that one commit is all the
+        Every pin is an immutable commit, so fetching that one commit is all the
         build needs. A full clone transfers the whole history -- several times
         the size of the commit being built -- and that transfer is what stalls or
         dies first on a slow link.
@@ -518,6 +595,13 @@ class _CustomBuildExt(BuildExtension):
     def _install_vllm(repo_path):
         """Install the cloned + patched vLLM (editable) against the existing torch."""
         source_dir = Path(repo_path)
+        subprocess.check_call(
+            [sys.executable, "tools/use_existing_torch.py"], cwd=source_dir
+        )
+        # Keep the editable distribution on the same dependency policy as the wheel.
+        (source_dir / "requirements" / "common.txt").write_text(
+            "\n".join(_runtime_requirements()) + "\n", encoding="utf-8"
+        )
 
         env = os.environ.copy()
         env["VLLM_TARGET_DEVICE"] = "empty"
@@ -547,43 +631,17 @@ class _CustomBuildExt(BuildExtension):
             "-v",
         ]
 
-        steps = [
-            {
-                "name": "Install vllm use existing torch",
-                "cmd": f"cd {source_dir} && python tools/use_existing_torch.py",
-                "shell": True,
-                "env": None,
-            },
-            {
-                "name": "Install vllm build requirements",
-                "cmd": [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "-r",
-                    str(source_dir / "requirements" / "build" / "cuda.txt"),
-                ],
-                "shell": False,
-                "env": None,
-            },
-            {
-                "name": "Install vllm (editable)",
-                "cmd": vllm_install_cmd,
-                "shell": False,
-                "env": env,
-            },
-        ]
-
-        for step in steps:
-            print(f"{step['name']}")
-
-            if step["shell"]:
-                print(f"Command: {step['cmd']}")
-                subprocess.check_call(step["cmd"], shell=True, env=step["env"])
-            else:
-                print(f"Command: {' '.join(step['cmd'])}")
-                subprocess.check_call(step["cmd"], env=step["env"])
+        subprocess.check_call(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                str(source_dir / "requirements" / "build" / "cuda.txt"),
+            ]
+        )
+        subprocess.check_call(vllm_install_cmd, env=env)
 
     @staticmethod
     def _apply_musa_patch_series(repo_path):
@@ -605,42 +663,115 @@ class _CustomBuildExt(BuildExtension):
         for name, status in ba.apply_patch_series(repo, series, strict=True):
             print(f"MUSA build patch: {status:16} {name}")
 
-    def run(self):
-        if os.environ.get("SKIP_THIRD_PARTY", "0") == "1":
-            print("Skipping third-party repositories cloning (SKIP_THIRD_PARTY=1)")
+    @staticmethod
+    def _init_deepselect_mutlass():
+        """Check out the mutlass submodule at the commit DeepSelect vendors.
+
+        Only that one: DeepSelect also vendors NVIDIA cutlass, which its MUSA
+        kernels never include. ``git -c`` reaches the clone this spawns, so the
+        mirror and the retry budget apply here as to every other fetch.
+        """
+        _CustomBuildExt._git_check_call_with_retries(
+            [
+                "git",
+                "submodule",
+                "update",
+                "--init",
+                "--depth",
+                "1",
+                "--",
+                str(_MUTLASS_SUBMODULE),
+            ],
+            cwd=_DEEPSELECT_REPO.source_dir,
+        )
+
+    @staticmethod
+    def _require_prepared_trees():
+        for repo in _THIRD_PARTY_REPOS:
+            if not repo.source_dir.is_dir():
+                raise RuntimeError(f"missing prepared source tree: {repo.source_dir}")
+        headers = _DEEPSELECT_REPO.source_dir / _MUTLASS_SUBMODULE / "include"
+        if not headers.is_dir():
+            raise RuntimeError(
+                f"missing prepared source tree: {headers} (check out DeepSelect's "
+                f"{_MUTLASS_SUBMODULE} submodule)"
+            )
+
+    @classmethod
+    def prepare_third_party(cls):
+        """Materialize the exact patched sources consumed by every build path."""
+        if cls._third_party_prepared:
+            return
+
+        if os.environ.get("VLLM_MUSA_REUSE_PREBUILT") == "1":
+            # This tree was already patched and compiled by the source stage.
+            # Later patches can overlap earlier hunks, so replaying the series
+            # on the final tree is not a valid substitute for preparing it once.
+            cls._require_prepared_trees()
+            cls._third_party_prepared = True
+            return
+        if os.environ.get("SKIP_THIRD_PARTY") == "1":
+            print("Using prepared third-party source trees")
+            cls._require_prepared_trees()
         else:
             proxy = resolve_proxy()
             via = f" through {proxy}" if proxy else ""
             print(f"Fetching pinned third-party sources{via}...")
-            self._clone_and_checkout(
-                _VLLM_REPO.source_dir,
-                _VLLM_REPO.git_repository,
-                _VLLM_REPO.git_tag,
-            )
-            self._clone_and_checkout(
-                _FLASHINFER_REPO.source_dir,
-                _FLASHINFER_REPO.git_repository,
-                _FLASHINFER_REPO.git_tag,
-            )
+            for repo in _THIRD_PARTY_REPOS:
+                cls._clone_and_checkout(
+                    repo.source_dir, repo.git_repository, repo.git_tag
+                )
+            cls._init_deepselect_mutlass()
             print("Third-party repositories ready.")
 
-        # patch the clone BEFORE installing, so the installed vLLM is pre-patched.
-        self._apply_musa_patch_series(_VLLM_REPO.source_dir)
+        # Patch the clone before either copying it into a wheel or exposing it
+        # through the existing editable development install.
+        cls._apply_musa_patch_series(_VLLM_REPO.source_dir)
+        cls._third_party_prepared = True
 
-        self._install_vllm(_VLLM_REPO.source_dir)
+    def run(self):
+        self.prepare_third_party()
+
+        if _is_editable_install:
+            self._install_vllm(_VLLM_REPO.source_dir)
 
         super().run()
 
 
+class _CustomBuildPy(build_py):
+    """Bundle the pinned, patched upstream vLLM package in non-editable wheels."""
+
+    def run(self):
+        super().run()
+        if _is_editable_install:
+            return
+
+        _CustomBuildExt.prepare_third_party()
+        repo = root / _VLLM_REPO.source_dir
+        source = repo / "vllm"
+        destination = Path(self.build_lib) / "vllm"
+        result = bundle_vllm_package(
+            source, destination, tag=_PINS["VLLM_TAG"], revision=_PINS["VLLM_COMMIT"]
+        )
+        print(
+            "Bundled patched vLLM package: "
+            f"files={result.files} metadata_rewrites={result.metadata_rewrites}"
+        )
+
+
 setup(
     ext_modules=EXT_MODULES,
-    cmdclass={"build_ext": _CustomBuildExt.with_options(use_ninja=True)},
+    cmdclass={
+        "build_ext": _CustomBuildExt.with_options(use_ninja=True),
+        "build_py": _CustomBuildPy,
+    },
     include_package_data=False,
-    # Runtime dependencies live in requirements/musa.txt so Docker and package
-    # metadata share one source. MUSA-private pins, including torch/torch_musa,
-    # are kept in requirements/musa_private.txt.
-    install_requires=_read_requirements("musa.txt"),
+    # Keep the default wheel installable from public indexes. Hardware-private
+    # wheels are an explicit extra because torch_musa, MATE, and FlashInfer
+    # must come from the matching MUSA index.
+    install_requires=_runtime_requirements(),
 )
 
-# place the built vllm.* extensions into the editable vLLM clone (see the function).
-develop_dynamic_library("vllm", target_override=_VLLM_REPO.source_dir / "vllm")
+# Place built vllm.* extensions into the editable vLLM checkout.
+if _is_editable_install:
+    copy_vllm_extensions_to_clone(_VLLM_REPO.source_dir / "vllm")

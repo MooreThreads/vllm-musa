@@ -59,10 +59,10 @@ context manager this patch wires. It does NOT mutate parallel_state.py
 (`PATCHES = []`); the monkey-patch targets the spec-decode proposers.
 """
 
-PATCHES: list = []  # No file mutation; the monkey-patch install is the side effect.
-
 import logging
 import os
+
+PATCHES: list = []  # No file mutation; the monkey-patch install is the side effect.
 
 _log = logging.getLogger(__name__)
 
@@ -154,7 +154,9 @@ def apply() -> None:
     # "mismatched type for valid_count". This patch file sorts
     # alphabetically before `vllm__v1__spec_decode__eagle.patch.py`, so we
     # must prime the kernel patch ourselves before importing the proposers.
-    import vllm_musa.v1.spec_decode.utils  # noqa: F401 — prime the kernel monkey-patch
+    import vllm_musa.v1.spec_decode.utils as _spec_decode_utils
+
+    _spec_decode_utils.install_hooks()
 
     try:
         from vllm.v1.spec_decode.eagle import EagleProposer

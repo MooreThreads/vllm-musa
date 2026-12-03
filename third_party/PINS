@@ -11,3 +11,7 @@ VLLM_COMMIT=5df63a7203cdb9328d824a27b682e77c7b9928be
 # validated sampling/norm source revision; bump it consciously, not in lockstep
 # with VLLM_TAG/VLLM_COMMIT.
 FLASHINFER_COMMIT=bc29697ba20b7e6bdb728ded98f04788e16ee021
+# DeepSelect is built from the MooreThreads fork, which carries the MUSA kernels
+# and the csrc/musa_api.mu registration of torch.ops.deep_select; upstream vLLM
+# pins vllm-project/DeepSelect for its CUDA build.
+DEEPSELECT_COMMIT=32557f85c067ed7f4758387bca5a340dfea90c46

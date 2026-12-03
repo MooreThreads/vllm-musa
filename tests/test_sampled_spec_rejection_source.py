@@ -42,7 +42,7 @@ def test_rejection_sampler_keeps_musa_random_kernel_compatibility() -> None:
     source = REJECTION_PATCH.read_text()
 
     assert ").to(torch.int32)" in source
-    assert "if synthetic_conditional_rates is None:" in source
+    assert "if synthetic_conditional_rates is None:" not in source
     assert "if is_greedy == 0:" in source
     assert "if is_greedy != 0:" in source
     assert "rejection_random_sample_kernel" in source
@@ -84,8 +84,8 @@ def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
         "(accepted_length < num_draft_tokens)):"
     ) in kernel
 
-    greedy = _series_patch(109)
-    block_verification = _series_patch(109)
+    greedy = _series_patch(108)
+    block_verification = _series_patch(108)
 
     for source, count in ((greedy, 3), (block_verification, 3)):
         assert (
@@ -101,15 +101,15 @@ def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
 
 
 def test_mrv2_rejection_avoids_chained_runtime_predicates() -> None:
-    source = _series_patch(109)
+    source = _series_patch(108)
 
     assert (
-        "+    if USE_BLOCK_VERIFICATION and ((not is_greedy) & (accepted_length < num_draft_tokens)):"
-        in source
+        "+    if USE_BLOCK_VERIFICATION and ((not is_greedy) & "
+        "(accepted_length < num_draft_tokens)):" in source
     )
 
 
 def test_mrv2_rejection_resampler_uses_v028_gumbel_signature() -> None:
-    source = _series_patch(109)
+    source = _series_patch(108)
 
     assert "residual_logits,\n         block,\n+        block," in source

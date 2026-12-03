@@ -200,9 +200,7 @@ class TestMUSAPlatformBase:
         from vllm.config import CUDAGraphMode
         from vllm.config.compilation import CompilationMode
 
-        from vllm_musa.platform import (
-            _should_route_quantized_piecewise_ops_native,
-        )
+        from vllm_musa.platform import _should_route_quantized_piecewise_ops_native
 
         config = SimpleNamespace(
             model_config=SimpleNamespace(enforce_eager=False),
@@ -215,15 +213,19 @@ class TestMUSAPlatformBase:
         assert not _should_route_quantized_piecewise_ops_native(config)
         config.quant_config = object()
         assert _should_route_quantized_piecewise_ops_native(config)
+        for non_fp8 in ("awq", "awq_marlin", "gptq", "gptq_marlin", "w8a8_int8"):
+            config.quant_config = SimpleNamespace(get_name=lambda n=non_fp8: n)
+            assert not _should_route_quantized_piecewise_ops_native(config)
+        for fp8_like in ("fp8", "compressed-tensors", "modelopt", "quark"):
+            config.quant_config = SimpleNamespace(get_name=lambda n=fp8_like: n)
+            assert _should_route_quantized_piecewise_ops_native(config)
         config.compilation_config.cudagraph_mode = CUDAGraphMode.FULL
         assert not _should_route_quantized_piecewise_ops_native(config)
 
     def test_fused_add_profit_boundary_splits_eligible_compile_range(self):
         import torch
 
-        from vllm_musa.platform import (
-            _configure_fused_add_rmsnorm_compile_range,
-        )
+        from vllm_musa.platform import _configure_fused_add_rmsnorm_compile_range
         from vllm_musa.tuning import FUSED_ADD_RMSNORM_MIN_ROWS
 
         config = SimpleNamespace(
@@ -568,28 +570,6 @@ class TestMUSAPlatformBase:
         del incomplete_scheduler_config.scheduler_config.max_num_seqs
         assert not _is_qwen_family_scheduler_lookup_config(incomplete_scheduler_config)
 
-    def test_qwen_fa3_scheduler_lookup_layout_version_gate(self, monkeypatch):
-        from importlib.metadata import PackageNotFoundError
-
-        from vllm_musa.v1.attention.backends import flash_attn
-
-        versions = {"mate": "0.2.4", "flash_attn_3": "0.2.4+musa"}
-        monkeypatch.setattr(flash_attn, "version", versions.__getitem__)
-        assert flash_attn._has_supported_fa3_scheduler_layout()
-
-        versions["mate"] = "0.2.5"
-        assert not flash_attn._has_supported_fa3_scheduler_layout()
-
-        versions["mate"] = "0.2.4"
-        versions["flash_attn_3"] = "0.2.4+custom"
-        assert not flash_attn._has_supported_fa3_scheduler_layout()
-
-        def missing_package(_package):
-            raise PackageNotFoundError
-
-        monkeypatch.setattr(flash_attn, "version", missing_package)
-        assert not flash_attn._has_supported_fa3_scheduler_layout()
-
     def test_supports_fp8_for_musa_3_1(self):
         """Test that FP8 is supported on MUSA capability 3.1."""
         from vllm.platforms.interface import DeviceCapability
@@ -622,7 +602,8 @@ class TestMUSAPlatformBase:
         ids=["3.2", "4.0", "2.2", "probe-none", "mtml-probe-failure"],
     )
     def test_supports_fp8_only_on_table_fp8_archs(self, capability):
-        """FP8 is an exact match on the torchada table's FP8 rows; the rest fail closed."""
+        """FP8 is an exact match on the torchada table's FP8 rows; the rest fail
+        closed."""
         from vllm.platforms.interface import DeviceCapability
 
         from vllm_musa.platform import MUSAPlatformBase
@@ -736,7 +717,8 @@ class TestMUSAPlatformBase:
 
         assert (
             AttentionBackendEnum.TURBOQUANT.get_path()
-            == "vllm_musa.v1.attention.backends.turboquant.MUSATurboQuantAttentionBackend"
+            == "vllm_musa.v1.attention.backends.turboquant."
+            "MUSATurboQuantAttentionBackend"
         )
 
     def test_get_valid_backends_includes_turboquant_for_non_mla(self):
@@ -763,7 +745,9 @@ class TestMUSAPlatformBase:
             triton_turboquant_store,
         )
 
-        import vllm_musa.v1.attention.backends.turboquant  # noqa: F401
+        from vllm_musa.v1.attention.backends import turboquant
+
+        turboquant.install_hooks()
 
         assert triton_turboquant_decode._use_fp8_e4b15(0) == 0
         assert triton_turboquant_store._use_fp8_e4b15(0) == 0
@@ -850,18 +834,34 @@ class TestNonMtmlMUSAPlatform:
 
     def test_get_device_capability(self):
         """Test get_device_capability returns DeviceCapability."""
-        with patch("torch.cuda.get_device_capability") as mock_cap:
-            mock_cap.return_value = (3, 1)
+        from vllm_musa.platform import NonMtmlMUSAPlatform
 
-            from vllm_musa.platform import NonMtmlMUSAPlatform
+        get_capability = NonMtmlMUSAPlatform.get_device_capability
+        get_capability.cache_clear()
+        try:
+            with (
+                patch("torch.musa.is_available", return_value=True),
+                patch("torch.cuda.get_device_capability", return_value=(3, 1)),
+            ):
+                cap = get_capability(0)
+            assert (cap.major, cap.minor) == (3, 1)
+        finally:
+            get_capability.cache_clear()
 
-            # Clear cache to allow re-testing
-            NonMtmlMUSAPlatform.get_device_capability.cache_clear()
+    def test_get_device_capability_without_gpu(self):
+        from vllm_musa.platform import NonMtmlMUSAPlatform
 
-            cap = NonMtmlMUSAPlatform.get_device_capability(0)
-
-            assert cap.major == 3
-            assert cap.minor == 1
+        get_capability = NonMtmlMUSAPlatform.get_device_capability
+        get_capability.cache_clear()
+        try:
+            with (
+                patch("torch.musa.is_available", return_value=False),
+                patch("torch.cuda.get_device_capability") as mock_cap,
+            ):
+                assert get_capability(0) is None
+                mock_cap.assert_not_called()
+        finally:
+            get_capability.cache_clear()
 
     def test_get_device_name(self):
         """Test get_device_name returns device name."""

@@ -49,7 +49,7 @@ def test_flashmla_q_pad_is_written_in_the_fused_kernel():
     )
     assert "q_head_padded: int = 0" in wrapper
     pad_removal = next(
-        (ROOT / "vllm_musa/patches/series").glob("0169-*.patch")
+        (ROOT / "vllm_musa/patches/series").glob("0167-*.patch")
     ).read_text()
     assert "+        return F.pad(q," in patch
     assert "-        return F.pad(q," in pad_removal

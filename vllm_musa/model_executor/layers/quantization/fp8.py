@@ -226,9 +226,9 @@ def apply(
     # always-selected slot, so extend the routing by a single column here.
     folded_shared = getattr(layer, "_musa_shared_folded", False)
     if folded_shared:
-        assert (
-            shared_experts is None and shared_experts_input is None
-        ), "folded shared expert expects shared_experts=None"
+        assert shared_experts is None and shared_experts_input is None, (
+            "folded shared expert expects shared_experts=None"
+        )
         # The Qwen3.5 runner may fuse the routed and shared gate weights
         # before routing. In that case the MUSA top-k kernel already returns
         # the extra shared column; appending it again would create a duplicate
@@ -247,7 +247,7 @@ def apply(
         layer._musa_shared_expert_id + 1 if folded_shared else layer.global_num_experts
     )
 
-    if ep_size != None and ep_size <= 1:
+    if ep_size is not None and ep_size <= 1:
         # the legacy fused_experts() path only computes routed
         # experts. For the no-overlap path used by DeepSeek-V2/V3 on MUSA, the
         # MoE runner computes shared experts separately and combines them with
@@ -291,7 +291,16 @@ def apply(
         )
 
 
-vllm_fp8.Fp8MoEMethod.maybe_roundup_sizes = maybe_roundup_sizes
-vllm_fp8.Fp8MoEMethod.create_weights = create_weights
-vllm_fp8.Fp8MoEMethod.process_weights_after_loading = process_weights_after_loading
-vllm_fp8.Fp8MoEMethod.apply = apply
+_HOOKS_INSTALLED = False
+
+
+def install_hooks() -> None:
+    """Install MUSA overrides on ``Fp8MoEMethod`` (idempotent)."""
+    global _HOOKS_INSTALLED
+    if _HOOKS_INSTALLED:
+        return
+    vllm_fp8.Fp8MoEMethod.maybe_roundup_sizes = maybe_roundup_sizes
+    vllm_fp8.Fp8MoEMethod.create_weights = create_weights
+    vllm_fp8.Fp8MoEMethod.process_weights_after_loading = process_weights_after_loading
+    vllm_fp8.Fp8MoEMethod.apply = apply
+    _HOOKS_INSTALLED = True

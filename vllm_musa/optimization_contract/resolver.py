@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from enum import Enum
 from typing import Any
 
 from transformers.integrations.heterogeneity import (
@@ -27,6 +28,8 @@ def _normalize_dtype(value: Any) -> str | None:
 def _normalize_name(value: Any) -> str | None:
     if value is None:
         return None
+    if isinstance(value, Enum):
+        return value.name.lower()
     return str(value).lower().split(".")[-1]
 
 
@@ -172,9 +175,12 @@ def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignatu
         except (AttributeError, TypeError, ValueError):
             is_hybrid = None
     layer_types = getattr(text_config, "layer_types", ()) or ()
-    if "linear_attention" in layer_types and "full_attention" in layer_types:
-        is_hybrid = True
-    elif not isinstance(is_hybrid, bool) and gdn_dim is not None:
+    if (
+        "linear_attention" in layer_types
+        and "full_attention" in layer_types
+        or not isinstance(is_hybrid, bool)
+        and gdn_dim is not None
+    ):
         is_hybrid = True
     return ModelSignature(
         family=ModelFamily.UNKNOWN,
@@ -251,6 +257,7 @@ def _execution_signature(
         batch_invariant_enabled = False
 
     return ExecutionSignature(
+        v2_model_runner=bool(getattr(vllm_config, "use_v2_model_runner", True)),
         tensor_parallel_size=size("tensor_parallel_size"),
         pipeline_parallel_size=size("pipeline_parallel_size"),
         data_parallel_size=size("data_parallel_size"),

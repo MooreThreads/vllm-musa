@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import os
 import sys
 from bisect import bisect_left, bisect_right
+from functools import cache
 from math import prod
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,7 +64,29 @@ class _FakeTensor:
             expected *= max(dimension, 1)
         return True
 
-    def __getitem__(self, index: slice) -> _FakeTensor:
+    def item(self) -> int:
+        assert self.ndim == 0 and self._values is not None
+        return self._values[0]
+
+    def __getitem__(self, index: slice | int | tuple[slice, slice]) -> _FakeTensor:
+        if isinstance(index, int):
+            assert self.ndim == 1 and self._values is not None
+            return _FakeTensor((), self.dtype, values=(self._values[index],))
+        if isinstance(index, tuple):
+            # A leading-columns view keeps the row stride of its base.
+            rows, columns = index
+            assert rows == slice(None) and self.ndim == 2 and self._values is None
+            start, stop, step = columns.indices(self.shape[1])
+            assert (start, step) == (0, 1)
+            view = _FakeTensor(
+                (self.shape[0], stop),
+                self.dtype,
+                strides=self._strides,
+                device=self.device,
+            )
+            view.base = self.base
+            view._offset = self._offset
+            return view
         if not isinstance(index, slice):
             raise TypeError("host tensor fixture supports leading-axis slices only")
         start, stop, step = index.indices(self.shape[0])
@@ -140,6 +164,35 @@ class _FakeTensor:
             device=self.device,
         )
 
+    def unsqueeze(self, axis: int) -> _FakeTensor:
+        if axis < 0:
+            axis += self.ndim + 1
+        shape = (*self.shape[:axis], 1, *self.shape[axis:])
+        return _FakeTensor(shape, self.dtype, values=self._values, device=self.device)
+
+    def expand(self, *sizes: int) -> _FakeTensor:
+        resolved = tuple(
+            cur if size == -1 else size for cur, size in zip(self.shape, sizes)
+        )
+        return _FakeTensor(resolved, self.dtype, device=self.device)
+
+
+def _cumsum(
+    tensor: _FakeTensor, dim: int = 0, *, dtype: str | None = None
+) -> _FakeTensor:
+    assert dim == 0 and tensor.ndim == 1
+    running = 0
+    out = []
+    for item in tensor.tolist():
+        running += item
+        out.append(running)
+    return _FakeTensor(
+        tensor.shape,
+        dtype or tensor.dtype,
+        values=tuple(out),
+        device=tensor.device,
+    )
+
 
 def _arange(stop: int, *, device: str, dtype: str) -> _FakeTensor:
     return _FakeTensor((stop,), dtype, values=tuple(range(stop)), device=device)
@@ -160,7 +213,13 @@ def _searchsorted(
 
 def _host_functions() -> dict:
     names = {
+        "_allocate_mqa_logits",
         "_sparse_width",
+        "_try_deepgemm_dense_logits",
+        "_fused_topk_remap_available",
+        "_mate_paged_mqa_logits",
+        "try_grouped_decode_logits",
+        "_try_fused_topk_remap",
         "_score_and_select",
         "_score_and_select_rows",
         "select_candidate_blocks",
@@ -169,17 +228,28 @@ def _host_functions() -> dict:
     nodes = [
         node
         for node in ast.parse(MODULE.read_text()).body
-        if isinstance(node, ast.FunctionDef) and node.name in names
+        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (isinstance(node, ast.Assign) and node.targets[0].id.startswith("_LOGITS_"))
     ]
+
     namespace = {
         "os": os,
+        "musa_ops": SimpleNamespace(),
+        "cache": cache,
+        "logger": Mock(),
         "torch": SimpleNamespace(
+            ops=SimpleNamespace(_C_musa_ops=SimpleNamespace()),
             float8_e4m3fn="fp8",
             uint8="uint8",
             float32="fp32",
+            bfloat16="bf16",
             int32="int32",
             int64="int64",
+            get_device_module=Mock(
+                return_value=SimpleNamespace(is_current_stream_capturing=lambda: False)
+            ),
             arange=_arange,
+            cumsum=_cumsum,
             empty=lambda shape, *, device, dtype: _tensor(shape, dtype, device=device),
             empty_like=lambda tensor: _tensor(
                 tensor.shape, tensor.dtype, device=tensor.device
@@ -219,6 +289,7 @@ def scoring_calls(monkeypatch):
         "_store_candidate_blocks_kernel",
         "_compact_candidate_blocks_kernel",
         "_paged_candidate_mqa_kernel",
+        "_paged_grouped_mqa_kernel",
         "_remap_candidate_topk_kernel",
     ):
         kernel = MagicMock()
@@ -282,6 +353,137 @@ def test_candidate_source_keeps_direct_topk_fastpath(scoring_calls):
         is scoring_calls.inputs["output"]
     )
     scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("dense_width", [64, 104, 250, 256])
+def test_logits_are_bf16_rows_on_the_deep_select_alignment(scoring_calls, dense_width):
+    scoring_calls.inputs["dense_width"] = dense_width
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    logits = scoring_calls.namespace["_topk"].call_args.args[0]
+    width = 104 if dense_width > 104 else dense_width
+    assert logits.dtype == "bf16" and logits.shape == (2, width)
+    # 16 BF16 logits span the 32 bytes DeepSelect needs between rows.
+    assert logits.stride(0) == -(-width // 16) * 16 and logits.storage_offset() == 0
+    score = scoring_calls.kernels["_paged_candidate_mqa_kernel"].call_args.args
+    assert score[8] is logits and score[17] == logits.stride(0)
+    remap = scoring_calls.kernels["_remap_candidate_topk_kernel"].call_args.args
+    assert remap[1] is logits and remap[6] == logits.stride(0)
+
+
+@pytest.mark.parametrize("candidate_write", [False, True])
+@pytest.mark.parametrize("topk_backend", ["auto", "deep_select"])
+def test_logits_topk_uses_the_configured_backend(
+    scoring_calls, candidate_write, topk_backend
+):
+    scoring_calls.inputs["candidate_write"] = candidate_write
+    if candidate_write:
+        scoring_calls.inputs["candidates"] = _tensor((2, 2048), "int32")
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs, topk_backend=topk_backend
+    )
+    calls = scoring_calls.namespace["_topk"].call_args_list
+    assert calls[-1].args[-1] == topk_backend
+    if candidate_write:
+        assert len(calls) == 2
+        assert calls[0].kwargs == {
+            "topk_backend": topk_backend,
+            "allow_wide": True,
+        }
+        assert not calls[1].kwargs
+        assert calls[0].args[0].dtype == calls[1].args[0].dtype == "bf16"
+
+
+def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatch):
+    node = next(
+        node
+        for node in ast.parse(MODULE.read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_topk"
+    )
+    tree = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__", names=[ast.alias(name="annotations")], level=0
+            ),
+            node,
+        ],
+        type_ignores=[],
+    )
+    native, selector = Mock(), Mock()
+    get_indexer_topk = Mock(return_value=selector)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.model_executor.layers.indexer_topk",
+        SimpleNamespace(
+            get_indexer_topk=get_indexer_topk,
+            is_deep_select_supported=lambda x, k: True,
+        ),
+    )
+    spec = importlib.util.spec_from_file_location(
+        "sparse_mqa_dispatch", MODULE.with_name("sparse_mqa_dispatch.py")
+    )
+    dispatch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dispatch)
+    fake_torch = SimpleNamespace(int32="int32", bfloat16="bf16", float32="fp32")
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    namespace = {
+        "torch": fake_torch,
+        "musa_ops": SimpleNamespace(deepseek_v4_sparse_indexer_topk_decode=native),
+        "use_deep_select": dispatch.use_deep_select,
+        "can_select_into": dispatch.can_select_into,
+    }
+    exec(compile(ast.fix_missing_locations(tree), str(MODULE), "exec"), namespace)
+    logits = _tensor((3, 48), "bf16")
+    ends, output = _tensor((3,), "int32"), _tensor((3, 16), "int32")
+
+    namespace["_topk"](logits, ends, output, 16)
+    native.assert_called_once_with(logits, ends, output, 16)
+    get_indexer_topk.assert_not_called()
+
+    namespace["_topk"](logits, ends, output, 16, "deep_select")
+    get_indexer_topk.assert_called_once_with("deep_select")
+    # One length per row with next_n=1 is the dispatcher's ragged form.
+    selector.assert_called_once_with(logits, ends, 1, output, 16, 48)
+    native.assert_called_once()
+
+    # Rows at DeepSelect's width limit keep the MUSA selector.
+    wide = _tensor((3, dispatch.DEEP_SELECT_WIDTH_LIMIT), "bf16")
+    namespace["_topk"](wide, ends, output, 16, "deep_select")
+    native.assert_called_with(wide, ends, output, 16)
+    selector.assert_called_once()
+
+    # So does an int64 index buffer, which the dispatcher does not accept.
+    wide_dtype = _tensor((3, 16), "int64")
+    namespace["_topk"](logits, ends, wide_dtype, 16, "deep_select")
+    native.assert_called_with(logits, ends, wide_dtype, 16)
+    selector.assert_called_once()
+
+    # Select all nine block rows in one launch even above the width limit.
+    wide_blocks = _tensor((9, 131072), "bf16")
+    block_ends = _tensor((9,), "int32")
+    block_output = _tensor((9, 2048), "int32")
+    selector.reset_mock()
+    native.reset_mock()
+    namespace["_topk"](
+        wide_blocks, block_ends, block_output, 2048, "deep_select", allow_wide=True
+    )
+    selector.assert_called_once_with(
+        wide_blocks, block_ends, 1, block_output, 2048, 131072
+    )
+    native.assert_not_called()
+
+    # Producer and consumer token selection use the same strict width limit.
+    for width in (65535, 65536, 1048576):
+        logits = _tensor((9, width), "bf16")
+        output = _tensor((9, 512), "int32")
+        selector.reset_mock()
+        native.reset_mock()
+        namespace["_topk"](logits, block_ends, output, 512, "deep_select")
+        if width < 65536:
+            selector.assert_called_once_with(logits, block_ends, 1, output, 512, width)
+            native.assert_not_called()
+        else:
+            native.assert_called_once_with(logits, block_ends, output, 512)
+            selector.assert_not_called()
 
 
 @pytest.mark.parametrize("topk", [1, 13, 512, 2048])
@@ -393,6 +595,7 @@ def _assert_score_call(
     arguments.update(call.kwargs)
     request_repeat = arguments.pop("request_repeat", 1)
     identity_when_full = arguments.pop("candidates_identity_when_full", False)
+    assert arguments.pop("topk_backend") == inputs.get("topk_backend", "auto")
     assert set(arguments) == set(names)
     scored = SimpleNamespace(**arguments)
     for name in ("query", "weights", "candidates", "output"):
@@ -445,7 +648,7 @@ def test_scoring_tiles_preserve_decode_request_row_offset(
     namespace["_score_and_select_rows"] = launch
     dense_width = 262144
     width = dense_width if candidate_write else 2048 * 8
-    tile_rows = (256 << 20) // (width * 4)
+    tile_rows = (256 << 20) // (width * 2)
     rows = tile_rows + 3
     requests = None if implicit_requests else _tensor((rows,), "int32")
     namespace["_score_and_select"](
@@ -466,7 +669,7 @@ def test_scoring_tiles_preserve_decode_request_row_offset(
     )
     assert launch.call_count == 2
     for call, start in zip(launch.call_args_list, (0, tile_rows)):
-        assert call.args[-3:] == (2, start, identity_when_full)
+        assert call.args[-4:] == (2, start, identity_when_full, "auto")
         if implicit_requests:
             assert call.args[4] is None
         else:
@@ -721,6 +924,289 @@ def test_prefill_request_mapping_uses_local_cumulative_bounds(
     )
 
 
+def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
+    candidate_call.inputs["topk_backend"] = "deep_select"
+    assert candidate_call.run(**candidate_call.inputs) is True
+    assert candidate_call.score.call_args.kwargs["topk_backend"] == "deep_select"
+
+
+@pytest.mark.parametrize("cache_block", [64, 128])
+def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
+    scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cache_block: int
+) -> None:
+    deep_logits = _tensor((2, 256), "bf16")
+    paged_mqa = Mock(return_value=deep_logits)
+    fake_deep_gemm = SimpleNamespace(
+        fp8_paged_mqa_logits=paged_mqa,
+        get_paged_mqa_logits_metadata=Mock(return_value=_tensor((9, 2), "int32")),
+        get_num_mps=lambda: 8,
+    )
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(deep_gemm=fake_deep_gemm))
+    monkeypatch.setitem(sys.modules, "mate.deep_gemm", fake_deep_gemm)
+
+    scoring_calls.inputs["candidate_write"] = True
+    scoring_calls.inputs["cache"] = _tensor((8, cache_block, 132), "uint8")
+    schedule_meta = _tensor((9, 2), "int32")
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        schedule_metadata=schedule_meta,
+    )
+    if cache_block != 64:
+        paged_mqa.assert_not_called()
+        scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_called_once()
+        return
+    paged_mqa.assert_called_once()
+    assert paged_mqa.call_args.kwargs["logits_dtype"] == "bf16"
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+    assert scoring_calls.namespace["_topk"].call_args.args[0] is deep_logits
+
+
+@pytest.mark.parametrize(
+    "error", [TypeError, ValueError, NotImplementedError, RuntimeError]
+)
+def test_mate_failure_falls_back_only_for_unsupported_calls(
+    scoring_calls, monkeypatch, error
+):
+    failing_op = Mock(side_effect=error("provider failure"))
+    monkeypatch.setitem(
+        sys.modules,
+        "mate",
+        SimpleNamespace(deep_gemm=SimpleNamespace(fp8_paged_mqa_logits=failing_op)),
+    )
+    score = scoring_calls.namespace["_score_and_select_rows"]
+    kwargs = dict(
+        scoring_calls.inputs,
+        candidate_write=True,
+        schedule_metadata=_tensor((9, 2), "int32"),
+    )
+    if error is RuntimeError:
+        with pytest.raises(RuntimeError, match="provider failure"):
+            score(**kwargs)
+        scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+    else:
+        score(**kwargs)
+        scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_called_once()
+        scoring_calls.namespace["logger"].warning_once.assert_called_once()
+
+
+def test_grouped_multiquery_decode_reuses_kv_pages_without_deepgemm(
+    scoring_calls: SimpleNamespace,
+) -> None:
+    scoring_calls.inputs.update(
+        query=_tensor((6, 32, 128), "fp8"),
+        weights=_tensor((6, 32), "fp32"),
+        block_table=_tensor((6, 4), "int32"),
+        lengths=_tensor((6,), "int32", values=(70, 71, 72, 73, 74, 90)),
+        candidates=_tensor((6, 16), "int32"),
+        output=_tensor((6, 16), "int32"),
+        dense_width=256,
+        candidate_write=True,
+    )
+    per_req_lens = _tensor((2,), "int32", values=(5, 1))
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        per_req_decode_lens=per_req_lens,
+    )
+    scoring_calls.namespace[
+        "_paged_grouped_mqa_kernel"
+    ].__getitem__.assert_called_once_with((2, 4))
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("lens", "capturing"), [((2, 1), False), ((4, 3), False), ((5, 1), True)]
+)
+def test_grouped_decode_declines_unverified_split_tile(scoring_calls, lens, capturing):
+    namespace = scoring_calls.namespace
+    namespace["torch"].get_device_module.return_value.is_current_stream_capturing = (
+        lambda: capturing
+    )
+    if capturing:
+        namespace["torch"].cumsum = Mock(side_effect=AssertionError("host check"))
+    logits = namespace["try_grouped_decode_logits"](
+        _tensor((3, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((3, 32), "fp32"),
+        _tensor((6, 4), "int32"),
+        _tensor((3,), "int32"),
+        256,
+        1,
+        _tensor((2,), "int32", values=lens),
+        row_offset=0,
+        total_rows=6,
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("capturing", [False, True])
+def test_grouped_decode_whole_ragged_batch_avoids_host_sync(
+    scoring_calls, monkeypatch, capturing
+):
+    namespace = scoring_calls.namespace
+    namespace["torch"].get_device_module.return_value.is_current_stream_capturing = (
+        lambda: capturing
+    )
+    monkeypatch.setattr(
+        _FakeTensor, "item", Mock(side_effect=AssertionError("host sync"))
+    )
+    logits = namespace["try_grouped_decode_logits"](
+        _tensor((6, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((6, 32), "fp32"),
+        _tensor((6, 4), "int32"),
+        _tensor((6,), "int32"),
+        256,
+        1,
+        _tensor((2,), "int32", values=(5, 1)),
+    )
+    assert logits.shape == (6, 256)
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_called_once()
+
+
+def test_mate_wrong_logits_shape_warns_and_falls_back(scoring_calls):
+    namespace = scoring_calls.namespace
+    expected = (2, 256)
+    namespace["_mate_paged_mqa_logits"] = lambda: Mock(
+        return_value=_tensor((2, 255), "fp32")
+    )
+    logits = namespace["_try_deepgemm_dense_logits"](
+        _tensor((2, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((2, 32), "fp32"),
+        _tensor((2, 4), "int32"),
+        None,
+        _tensor((2,), "int32"),
+        expected[1],
+        1,
+        0,
+        _tensor((2, 2), "int32"),
+    )
+    assert logits is None
+    namespace["logger"].warning_once.assert_called_once()
+    assert namespace["logger"].warning_once.call_args.args[1:] == ((2, 255), expected)
+
+
+@pytest.mark.parametrize(("head_dim", "cache_width"), [(64, 132), (128, 68)])
+def test_grouped_decode_declines_mismatched_cache_width(
+    scoring_calls, head_dim, cache_width
+):
+    logits = scoring_calls.namespace["try_grouped_decode_logits"](
+        _tensor((6, 32, head_dim), "fp8"),
+        _tensor((8, 64, cache_width), "uint8"),
+        _tensor((6, 32), "fp32"),
+        _tensor((3, 4), "int32"),
+        _tensor((6,), "int32"),
+        256,
+        2,
+        None,
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("repeat", [1, 2])
+@pytest.mark.parametrize("table_rows", [1, 4, 5, 7])
+def test_grouped_decode_declines_ambiguous_page_tables(
+    scoring_calls, repeat, table_rows
+):
+    logits = scoring_calls.namespace["try_grouped_decode_logits"](
+        _tensor((6, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((6, 32), "fp32"),
+        _tensor((table_rows, 4), "int32"),
+        _tensor((6,), "int32"),
+        256,
+        repeat,
+        _tensor((2,), "int32", values=(5, 1)) if repeat == 1 else None,
+    )
+    assert logits is None
+    scoring_calls.kernels["_paged_grouped_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("repeat", [1, 5])
+def test_grouped_decode_spans_128k_logits_tiles(scoring_calls, repeat):
+    rows = 1030
+    num_requests = rows // 5
+    per_req_lens = (
+        _tensor((num_requests,), "int32", values=(5,) * num_requests)
+        if repeat == 1
+        else None
+    )
+    scoring_calls.namespace["_score_and_select"](
+        _tensor((rows, 32, 128), "fp8"),
+        scoring_calls.inputs["cache"],
+        _tensor((rows, 32), "fp32"),
+        _tensor((rows if repeat == 1 else num_requests, 2048), "int32"),
+        None,
+        _tensor((rows,), "int32"),
+        _tensor((rows, 2048), "int32"),
+        8,
+        _tensor((rows, 512), "int32"),
+        131072,
+        True,
+        request_repeat=repeat,
+        per_req_decode_lens=per_req_lens,
+    )
+    launches = scoring_calls.kernels["_paged_grouped_mqa_kernel"].call_args_list
+    assert [call.args[-2:] for call in launches] == [(0, 1024), (1024, 6)]
+    assert launches[1].args[-3] == (204 if repeat == 5 else 0)
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+
+
+@pytest.mark.parametrize("sparse_consumer", [False, True])
+def test_fused_c_topk_remap_skips_columns_allocation_and_triton_remap(
+    scoring_calls: SimpleNamespace, sparse_consumer: bool
+) -> None:
+    fused = Mock(return_value=True)
+    scoring_calls.namespace["torch"].ops = SimpleNamespace(
+        _C_musa_ops=SimpleNamespace(deepseek_v4_sparse_indexer_topk_remap_decode=fused)
+    )
+    scoring_calls.namespace[
+        "musa_ops"
+    ].deepseek_v4_sparse_indexer_topk_remap_decode = fused
+    scoring_calls.inputs["dense_width"] = 256 if sparse_consumer else 64
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        candidates_sorted_unique=True,
+    )
+    fused.assert_called_once()
+    assert (fused.call_args.args[2] is not None) is sparse_consumer
+    assert fused.call_args.args[4] is scoring_calls.inputs["output"]
+    scoring_calls.namespace["_topk"].assert_not_called()
+    scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_not_called()
+
+
+def test_deepselect_consumer_skips_fused_radix_and_remaps_once(scoring_calls):
+    call = scoring_calls
+    inputs = dict(call.inputs, topk_backend="deep_select")
+    fused = Mock(return_value=True)
+    call.namespace["musa_ops"].deepseek_v4_sparse_indexer_topk_remap_decode = fused
+    call.namespace["_score_and_select_rows"](**inputs)
+    fused.assert_not_called()
+    selected = call.namespace["_topk"].call_args.args
+    assert selected[-1] == "deep_select"
+    remap = call.kernels["_remap_candidate_topk_kernel"]
+    remap.assert_called_once()
+    assert remap.call_args.args[0].shape == inputs["candidates"].shape
+    assert remap.call_args.args[2] is selected[2]
+    assert remap.call_args.args[3] is inputs["output"]
+
+
+def test_unsupported_fused_remap_uses_unfused_topk(scoring_calls):
+    fused = Mock(return_value=False)
+    scoring_calls.namespace["torch"].ops = SimpleNamespace(
+        _C_musa_ops=SimpleNamespace(deepseek_v4_sparse_indexer_topk_remap_decode=fused)
+    )
+    scoring_calls.namespace[
+        "musa_ops"
+    ].deepseek_v4_sparse_indexer_topk_remap_decode = fused
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    fused.assert_called_once()
+    scoring_calls.namespace["_topk"].assert_called_once()
+    scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_called_once()
+
+
 @pytest.fixture
 def musa():
     pytest.importorskip("torchada")
@@ -764,7 +1250,7 @@ def _pad_candidates_to_dense_window(torch, candidates, block_size, width):
 @pytest.mark.parametrize("cache_block", [64, 128])
 @pytest.mark.parametrize("candidate_block", [8, 16])
 @pytest.mark.parametrize("candidates_sorted_unique", [False, True])
-def test_sparse_mqa_matches_fp32_scores_and_dense_mask(
+def test_sparse_mqa_matches_reference_scores_and_dense_mask(
     musa, cache_block, candidate_block, candidates_sorted_unique
 ):
     torch, module = musa
@@ -838,11 +1324,15 @@ def test_sparse_mqa_matches_fp32_scores_and_dense_mask(
         cached *= scales[table_cpu[request].long()].reshape(-1, 1)
         scores = (query_cpu[row].float() @ cached[tokens].T).clamp_min(0)
         scores = (scores * weights_cpu[row, :, None]).sum(0)
-        order = torch.argsort(scores, descending=True, stable=True)[:16].tolist()
-        expected = {tokens[column] for column in order}
         selected = [token for token in actual[row] if token >= 0]
-        assert len(selected) == len(set(selected))
-        assert set(selected) == expected
+        assert len(selected) == len(set(selected)) == min(16, len(tokens))
+        assert set(selected) <= set(tokens)
+        # The logits are BF16: scores that round together may swap at the cut.
+        chosen = [column for column, token in enumerate(tokens) if token in selected]
+        dropped = [column for column in range(len(tokens)) if column not in chosen]
+        if dropped:
+            weakest, strongest = scores[chosen].min(), scores[dropped].max()
+            assert weakest >= strongest - 2**-7 * strongest.abs()
         assert set(actual[row]) == set(dense_rows[row])
         assert actual[row][len(selected) :] == [-1] * (16 - len(selected))
 
@@ -1050,6 +1540,7 @@ def test_remap_full_and_partial_rows_keep_prefix_and_padding(musa, dtype_name):
         output,
         device_columns.stride(0),
         output.stride(0),
+        device_logits.stride(0),
         topk,
         num_candidates,
         block_size,
@@ -1412,3 +1903,173 @@ def test_producer_canonical_order_preserves_tied_consumer_topk(
         source[:, low_block * block_size : (low_block + 1) * block_size] = 1.0
         graph.replay()
         check(low_block)
+
+
+@pytest.mark.parametrize("candidate_write", [False, True])
+@pytest.mark.parametrize("index_dtype", ["int32", "int64"])
+def test_deep_select_backend_selects_the_same_candidate_set(
+    musa, candidate_write, index_dtype
+):
+    """The DSV4.1 candidate path selects the same index set on either backend."""
+    torch, module = musa
+    from vllm.model_executor.layers import indexer_topk
+
+    if not indexer_topk._HAS_DEEP_SELECT_C:
+        pytest.fail("vllm._deepselect_C is not importable")
+    _, _, query, weights, table, cache = _paged_inputs(torch, 64)
+    query, weights, table = query.to("musa"), weights.to("musa"), table.to("musa")
+    requests = torch.tensor([0, 0, 1, 1], dtype=torch.int32, device="musa")
+    # Short, partial and full rows, all past the 16-key alignment.
+    lengths = torch.tensor([0, 17, 129, 250], dtype=torch.int32, device="musa")
+    candidates = torch.tensor([[0, 1, 2, 3, -1]] * 4, dtype=torch.int32, device="musa")
+    dtype = getattr(torch, index_dtype)
+    native = torch.full((4, 16), -99, dtype=dtype, device="musa")
+    selected = torch.empty_like(native)
+    for output, backend in ((native, "auto"), (selected, "deep_select")):
+        module._score_and_select(
+            query,
+            cache,
+            weights,
+            table,
+            requests,
+            lengths,
+            candidates,
+            8,
+            output,
+            256,
+            candidate_write,
+            candidates_sorted_unique=True,
+            topk_backend=backend,
+        )
+    for reference, actual in zip(native.cpu().tolist(), selected.cpu().tolist()):
+        assert set(reference) == set(actual)
+        count = sum(index >= 0 for index in actual)
+        assert all(index >= 0 for index in actual[:count])
+        assert actual[count:] == [-1] * (len(actual) - count)
+
+
+def test_deep_select_backend_replays_the_candidate_path_in_a_graph(musa):
+    torch, module = musa
+    from vllm.model_executor.layers import indexer_topk
+
+    if not indexer_topk._HAS_DEEP_SELECT_C:
+        pytest.fail("vllm._deepselect_C is not importable")
+    _, _, query, weights, table, cache = _paged_inputs(torch, 64)
+    query, weights, table = query.to("musa"), weights.to("musa"), table.to("musa")
+    lengths = torch.tensor([65, 67, 79, 129], dtype=torch.int32, device="musa")
+    candidates = torch.tensor(
+        [[0, 3, 7, 100, -1]] * 4, dtype=torch.int32, device="musa"
+    )
+    output = torch.empty((4, 16), dtype=torch.int32, device="musa")
+    args = (
+        query,
+        cache,
+        weights,
+        table,
+        None,
+        lengths,
+        candidates,
+        8,
+        output,
+        256,
+        False,
+    )
+    kwargs = dict(
+        candidates_sorted_unique=True, request_repeat=2, topk_backend="deep_select"
+    )
+    module._score_and_select(*args, **kwargs)
+    torch.musa.synchronize()
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        module._score_and_select(*args, **kwargs)
+    for updated in ([129, 79, 0, 65], [0, 1, 31, 39]):
+        lengths.copy_(torch.tensor(updated, dtype=torch.int32))
+        graph.replay()
+        captured = output.cpu()
+        module._score_and_select(*args, **kwargs)
+        assert torch.equal(captured, output.cpu())
+        for length, selected in zip(updated, captured.tolist()):
+            if length == 0:
+                assert selected == [-1] * 16
+
+
+@pytest.mark.parametrize(
+    ("group_lens", "heads"), [((2, 2), 32), ((3, 1), 8), ((9, 0, 1), 32)]
+)
+@pytest.mark.parametrize("expanded", [False, True])
+def test_grouped_dense_logits_match_per_row_fp8_cache(
+    musa, group_lens, heads, expanded
+):
+    torch, module = musa
+    keys, scales, query, weights, table, cache = _paged_inputs(torch, 64)
+    request_ids = [r for r, count in enumerate(group_lens) for _ in range(count)]
+    rows = len(request_ids)
+    query = query.repeat(((rows + 3) // 4, 1, 1))[:rows, :heads]
+    weights = weights.repeat(((rows + 3) // 4, 1))[:rows, :heads]
+    lengths = torch.arange(62, 62 + rows, dtype=torch.int32)
+    lengths[-1] = 130
+    # Give the last active request different pages, even after an empty request.
+    table = table[[0] * (len(group_lens) - 1) + [1]]
+    pages = table[request_ids] if expanded else table
+    ragged = group_lens[0] != group_lens[1]
+    split = rows // 2 + 1
+    for start, stop in ((0, split), (split, rows)):
+        logits = module.try_grouped_decode_logits(
+            query[start:stop].to("musa"),
+            cache,
+            weights[start:stop].to("musa"),
+            pages.to("musa"),
+            lengths[start:stop].to("musa"),
+            192,
+            1 if ragged else group_lens[0],
+            torch.tensor(group_lens, device="musa", dtype=torch.int32)
+            if ragged
+            else None,
+            row_offset=start,
+            total_rows=rows,
+        )
+        assert logits is not None
+        for row in range(start, stop):
+            length = lengths[row].item()
+            page_ids = table[request_ids[row]].long()
+            k = keys.float()[page_ids].reshape(-1, 128)[:length]
+            scale = scales[page_ids].reshape(-1)[:length]
+            expected = ((k @ query[row].float().T).relu() * weights[row]).sum(1) * scale
+            torch.testing.assert_close(
+                logits[row - start, :length].float().cpu(),
+                expected,
+                atol=2e-3,
+                rtol=5e-3,
+            )
+
+
+def test_grouped_ragged_decode_replays_changed_request_lengths(musa):
+    torch, module = musa
+    keys, scales, query, weights, table, cache = _paged_inputs(torch, 64)
+    query_gpu, weights_gpu, table_gpu = (t.to("musa") for t in (query, weights, table))
+    lengths = torch.full((4,), 64, device="musa", dtype=torch.int32)
+    group_lens = torch.tensor([3, 1], device="musa", dtype=torch.int32)
+
+    def score():
+        return module.try_grouped_decode_logits(
+            query_gpu, cache, weights_gpu, table_gpu, lengths, 64, 1, group_lens
+        )
+
+    assert score() is not None
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        logits = score()
+    assert logits is not None
+    for groups in ([3, 1], [1, 3], [0, 4], [2, 0], [0, 0]):
+        group_lens.copy_(torch.tensor(groups, dtype=torch.int32))
+        graph.replay()
+        result = logits.cpu().float()
+        row = 0
+        for req, count in enumerate(groups):
+            page = table[req, 0].item()
+            for _ in range(count):
+                dots = keys[page].float() @ query[row].float().T
+                expected = (dots.relu() * weights[row]).sum(1) * scales[page]
+                torch.testing.assert_close(result[row], expected, atol=2e-3, rtol=5e-3)
+                row += 1
+        assert torch.isneginf(result[row:]).all()

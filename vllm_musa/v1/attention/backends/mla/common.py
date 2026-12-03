@@ -5,7 +5,7 @@ import functools
 from abc import abstractmethod
 from collections.abc import Callable
 from types import ModuleType
-from typing import Generic, TypeVar
+from typing import TypeVar
 
 import torch
 import vllm.envs as envs
@@ -45,14 +45,15 @@ try:
     is_vllm_fa = True
 except ImportError as e:
     raise ImportError(
-        "MUSA platform requires MATE and flash_attn_3 to be installed. Please install them first."
+        "MUSA platform requires MATE and flash_attn_3 to be installed. "
+        "Please install them first."
     ) from e
 
 
 logger = init_logger(__name__)
 
-M = TypeVar("M", bound=MLACommonMetadata)
 A = TypeVar("A")
+
 
 class MUSAMLAPrefillBackend(MLAPrefillBackend):
     """MLA prefill backend for MATE FlashAttention.
@@ -199,7 +200,7 @@ def _v_up_proj(self, x: torch.Tensor, out: torch.Tensor):
         out.copy_(out_new)
 
 
-class MLACommonImpl(MLAAttentionImpl[M], Generic[M]):
+class MLACommonImpl[M: MLACommonMetadata](MLAAttentionImpl[M]):
     """
     NOTE: Please read the comment at the top of the file before trying to
     understand this class
@@ -275,13 +276,12 @@ class MLACommonImpl(MLAAttentionImpl[M], Generic[M]):
         # FA2 vs FA3
         self.flash_attn_varlen_func = flash_attn_varlen_func
         self.vllm_flash_attn_version = get_flash_attn_version()
-        if self.vllm_flash_attn_version is not None:
-            # ==================== MUSA ADAPTATION ====================
-            if not current_platform.is_musa():
-                self.flash_attn_varlen_func = functools.partial(
-                    flash_attn_varlen_func, fa_version=self.vllm_flash_attn_version
-                )
-            # ========================== END ==========================
+        # ==================== MUSA ADAPTATION ====================
+        if self.vllm_flash_attn_version is not None and not current_platform.is_musa():
+            self.flash_attn_varlen_func = functools.partial(
+                flash_attn_varlen_func, fa_version=self.vllm_flash_attn_version
+            )
+        # ========================== END ==========================
 
         # For MLA the v head dim is smaller than qk head dim so we pad out
         # v with 0s to match the qk head dim for attention backends that do
@@ -585,10 +585,12 @@ class MLACommonImpl(MLAAttentionImpl[M], Generic[M]):
         attn_metadata: MLACommonMetadata,
         k_scale: torch.Tensor,
         dcp_world_size: int,
-        fused_mla_kv_concat_fn: Callable[
-            [torch.Tensor, torch.Tensor, bool], tuple[torch.Tensor, torch.Tensor]
-        ]
-        | None = None,
+        fused_mla_kv_concat_fn: (
+            Callable[
+                [torch.Tensor, torch.Tensor, bool], tuple[torch.Tensor, torch.Tensor]
+            ]
+            | None
+        ) = None,
     ):
         assert k_scale is None, "DCP not support scaled kvcache now."
         assert attn_metadata.prefill is not None
@@ -620,7 +622,7 @@ class MLACommonImpl(MLAAttentionImpl[M], Generic[M]):
             )
             # workspace
             # |------- N tokens --------|--------- N*dcp_size tokens ----------|
-            # |<- use for loca_gather ->|<--------- use for allgather -------->|
+            # |<- use for local gather ->|<-------- use for allgather -------->|
             allgather_offset = workspace.shape[0] // (dcp_world_size + 1)
             assert allgather_offset * (dcp_world_size + 1) == workspace.shape[0]
             assert toks <= allgather_offset
@@ -763,12 +765,23 @@ class MLACommonImpl(MLAAttentionImpl[M], Generic[M]):
         raise NotImplementedError
 
 
-import vllm.model_executor.layers.attention.mla_attention
-import vllm.v1.attention.backends.mla.prefill
-import vllm.v1.attention.backends.mla.prefill.selector
+_HOOKS_INSTALLED = False
 
-vllm.model_executor.layers.attention.mla_attention.MLAAttention._v_up_proj = _v_up_proj
-vllm.model_executor.layers.attention.mla_attention.MLACommonImpl = MLACommonImpl
-_install_prefill_backend_hook(vllm.model_executor.layers.attention.mla_attention)
-_install_prefill_backend_hook(vllm.v1.attention.backends.mla.prefill)
-_install_prefill_backend_hook(vllm.v1.attention.backends.mla.prefill.selector)
+
+def install_hooks() -> None:
+    """Install MUSA MLA attention overrides and prefill backend hooks (idempotent)."""
+    global _HOOKS_INSTALLED
+    if _HOOKS_INSTALLED:
+        return
+    import vllm.model_executor.layers.attention.mla_attention
+    import vllm.v1.attention.backends.mla.prefill
+    import vllm.v1.attention.backends.mla.prefill.selector
+
+    vllm.model_executor.layers.attention.mla_attention.MLAAttention._v_up_proj = (
+        _v_up_proj
+    )
+    vllm.model_executor.layers.attention.mla_attention.MLACommonImpl = MLACommonImpl
+    _install_prefill_backend_hook(vllm.model_executor.layers.attention.mla_attention)
+    _install_prefill_backend_hook(vllm.v1.attention.backends.mla.prefill)
+    _install_prefill_backend_hook(vllm.v1.attention.backends.mla.prefill.selector)
+    _HOOKS_INSTALLED = True

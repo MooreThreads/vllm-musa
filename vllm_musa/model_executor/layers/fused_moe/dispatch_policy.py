@@ -9,11 +9,13 @@ entries below; unknown shapes keep the established upstream backend.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
+from functools import lru_cache
 from typing import Final
 
 MUSA_FUSED_MOE_DISPATCH_ENV: Final = "VLLM_MUSA_FUSED_MOE_DISPATCH"
+_S5000_FULL_CARD_MP_BINS: Final[tuple[int, ...]] = (48, 56, 60, 64)
 
 
 class MusaFusedMoeBackend(str, Enum):
@@ -237,8 +239,7 @@ _CALIBRATED_THRESHOLDS.update(
             gemv_max_tokens=12,
             grouped_gemm_min_tokens=None,
             source=(
-                f"s5000-mp60-20260818-e256-n512-k4096-{graph_mode}-"
-                "block16-split32-m12"
+                f"s5000-mp60-20260818-e256-n512-k4096-{graph_mode}-block16-split32-m12"
             ),
         )
         for graph_mode in ("eager", "capture")
@@ -321,6 +322,39 @@ _CALIBRATED_THRESHOLDS.update(
 )
 _CALIBRATED_THRESHOLDS.update(
     {
+        _s5000_fp8_shape(
+            multiprocessor_count=64,
+            local_experts=257,
+            w1_output_size=w1_output_size,
+            w2_input_size=w1_output_size // 2,
+            hidden_size=2048,
+            top_k=9,
+            w1_scale_shape=(257, w1_output_size // 128, 16),
+            w2_scale_shape=(257, 16, (w1_output_size // 2) // 128),
+            gemv_block="auto",
+            graph_mode=graph_mode,
+        ): _thresholds(
+            # Folded Qwen3.5-35B-A3B-FP8 (256 routed + 1 shared expert, top-9)
+            # across TP1 (w1=1024), TP2 (w1=512), and TP4 (w1=256), using the
+            # route-worst boundary across balanced, unique-random, and hot
+            # routes with three seeds plus 8-replay bitwise CUDAGraph parity.
+            gemv_max_tokens=gemv_max_tokens,
+            grouped_gemm_min_tokens=None,
+            source=(
+                f"s5000-mp64-20261127-folded-e257-n{w1_output_size}-k2048-"
+                f"{graph_mode}-dense-v1"
+            ),
+        )
+        for w1_output_size, gemv_max_tokens in (
+            (1024, 3),
+            (512, 7),
+            (256, 13),
+        )
+        for graph_mode in ("eager", "capture")
+    }
+)
+_CALIBRATED_THRESHOLDS.update(
+    {
         _s5000_qwen35_bf16_decode_shape(
             graph_mode=graph_mode,
             folded_shared_expert=folded_shared_expert,
@@ -352,8 +386,7 @@ _CALIBRATED_THRESHOLDS.update(
             gemv_max_tokens=10,
             grouped_gemm_min_tokens=None,
             source=(
-                f"s5000-mp60-20260806-qwen35-bf16-folded-"
-                f"e257-n256-k3072-{graph_mode}"
+                f"s5000-mp60-20260806-qwen35-bf16-folded-e257-n256-k3072-{graph_mode}"
             ),
         )
         for graph_mode in ("eager", "capture")
@@ -633,8 +666,62 @@ def parse_dispatch_backend(value: str | None = None) -> MusaFusedMoeBackend:
         ) from exc
 
 
+@lru_cache(maxsize=16)
+def _s5000_fallback_mp_bins(multiprocessor_count: int) -> tuple[int, ...]:
+    return tuple(
+        mp
+        for mp in sorted(
+            _S5000_FULL_CARD_MP_BINS,
+            key=lambda candidate: (abs(candidate - multiprocessor_count), -candidate),
+        )
+        if mp != multiprocessor_count
+    )
+
+
+def _fallback_thresholds_for_shape(
+    shape: MusaFusedMoeShape,
+) -> MusaFusedMoeThresholds:
+    if (
+        shape.device_capability == (3, 1)
+        and shape.multiprocessor_count in _S5000_FULL_CARD_MP_BINS
+    ):
+        for candidate_mp in _s5000_fallback_mp_bins(shape.multiprocessor_count):
+            fallback = _CALIBRATED_THRESHOLDS.get(
+                replace(shape, multiprocessor_count=candidate_mp)
+            )
+            if fallback is not None:
+                return MusaFusedMoeThresholds(
+                    gemv_max_tokens=fallback.gemv_max_tokens,
+                    grouped_gemm_min_tokens=fallback.grouped_gemm_min_tokens,
+                    source=(
+                        f"{fallback.source}-mp{candidate_mp}-fallback-"
+                        f"mp{shape.multiprocessor_count}"
+                    ),
+                )
+    return _DEFAULT_THRESHOLDS
+
+
 def thresholds_for_shape(shape: MusaFusedMoeShape) -> MusaFusedMoeThresholds:
-    return _CALIBRATED_THRESHOLDS.get(shape, _DEFAULT_THRESHOLDS)
+    exact = _CALIBRATED_THRESHOLDS.get(shape)
+    if exact is not None:
+        return exact
+    return _fallback_thresholds_for_shape(shape)
+
+
+def _fallback_triton_table_for_shape(
+    shape: MusaFusedMoeShape,
+) -> dict[int, dict[str, int]] | None:
+    if (
+        shape.device_capability == (3, 1)
+        and shape.multiprocessor_count in _S5000_FULL_CARD_MP_BINS
+    ):
+        for candidate_mp in _s5000_fallback_mp_bins(shape.multiprocessor_count):
+            table = _CALIBRATED_TRITON_CONFIGS.get(
+                replace(shape, multiprocessor_count=candidate_mp)
+            )
+            if table is not None:
+                return table
+    return None
 
 
 def triton_config_for_shape(
@@ -643,6 +730,8 @@ def triton_config_for_shape(
     """Return the calibrated Triton config nearest ``num_tokens``, if any."""
 
     table = _CALIBRATED_TRITON_CONFIGS.get(shape)
+    if table is None:
+        table = _fallback_triton_table_for_shape(shape)
     if not table or not min(table) <= num_tokens <= max(table):
         return None
     key = min(table, key=lambda tokens: (abs(tokens - num_tokens), tokens))

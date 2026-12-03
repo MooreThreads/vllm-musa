@@ -3,9 +3,7 @@
 import os
 
 import torch
-from vllm.model_executor.layers.quantization.utils.quant_utils import (
-    get_fp8_min_max,
-)
+from vllm.model_executor.layers.quantization.utils.quant_utils import get_fp8_min_max
 from vllm.platforms import current_platform
 from vllm.utils.deep_gemm import get_tma_aligned_size, is_deep_gemm_e8m0_used
 
@@ -103,7 +101,8 @@ def per_token_group_quant_fp8(
     if current_platform.is_musa():
         if x.dim() != 2:
             raise NotImplementedError(
-                f"MUSA backend currently only supports 2D tensors for per_token_group_fp8_quant. "
+                f"MUSA backend currently only supports 2D tensors for "
+                f"per_token_group_fp8_quant. "
                 f"Got tensor with {x.dim()} dimensions, shape={x.shape}"
             )
         x_kernel = x if x.is_contiguous() else x.contiguous()
@@ -147,7 +146,8 @@ def per_token_group_quant_fp8(
     # TRITON FALLBACK
     # musa currently does not support triton fallback.
     raise NotImplementedError(
-        f"per_token_group_fp8_quant is not supported for platform: {current_platform} or input is not contiguous. "
+        f"per_token_group_fp8_quant is not supported for platform: "
+        f"{current_platform} or input is not contiguous. "
         "MUSA Triton fallback is currently not supported."
     )
 
@@ -304,8 +304,17 @@ def silu_mul_per_token_group_quant_fp8_musa(
     return output, output_s
 
 
-import vllm.model_executor.layers.quantization.utils.fp8_utils
+_HOOKS_INSTALLED = False
 
-vllm.model_executor.layers.quantization.utils.fp8_utils.deepgemm_post_process_fp8_weight_block = (
-    deepgemm_post_process_fp8_weight_block
-)
+
+def install_hooks() -> None:
+    """Install MUSA ``deepgemm_post_process_fp8_weight_block`` override (idempotent)."""
+    global _HOOKS_INSTALLED
+    if _HOOKS_INSTALLED:
+        return
+    import vllm.model_executor.layers.quantization.utils.fp8_utils as _upstream_fp8_utils  # noqa: E501
+
+    _upstream_fp8_utils.deepgemm_post_process_fp8_weight_block = (
+        deepgemm_post_process_fp8_weight_block
+    )
+    _HOOKS_INSTALLED = True

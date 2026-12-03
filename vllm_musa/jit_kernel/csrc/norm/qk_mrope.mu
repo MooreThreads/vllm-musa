@@ -113,6 +113,7 @@ void check_fused_qk_mrope_cache_inputs(
     TVM_FFI_ICHECK_EQ(k_cache.size(1), k.size(1) * k.size(2));
     TVM_FFI_ICHECK_EQ(v_cache.size(1), v.size(1) * v.size(2));
   } else {
+    TVM_FFI_ICHECK_GT(k_cache.size(1), 0);
     TVM_FFI_ICHECK_EQ(k_cache.size(0), v_cache.size(0));
     TVM_FFI_ICHECK_EQ(k_cache.size(1), v_cache.size(1));
     TVM_FFI_ICHECK_EQ(k_cache.size(2), k.size(1));
@@ -912,10 +913,17 @@ __global__ void fused_qk_rmsnorm_mrope_cache_h256r64_bf16_kernel(
   const int64_t cache_idx =
       static_cast<int64_t>(indices[(int64_t)token * indices_stride]);
   const bool write_cache = cache_idx >= 0;
-  const int64_t cache_block =
-      cache_block_size > 0 ? cache_idx / cache_block_size : 0;
-  const int64_t cache_token =
-      cache_block_size > 0 ? cache_idx % cache_block_size : cache_idx;
+  int64_t cache_block = 0;
+  int64_t cache_token = cache_idx;
+  if (write_cache && cache_block_size > 0) {
+    if ((cache_block_size & (cache_block_size - 1)) == 0) {
+      cache_block = cache_idx >> (__ffs(cache_block_size) - 1);
+      cache_token = cache_idx & (static_cast<int64_t>(cache_block_size) - 1);
+    } else {
+      cache_block = cache_idx / cache_block_size;
+      cache_token = cache_idx % cache_block_size;
+    }
+  }
   const int64_t k_cache_base =
       cache_block * k_cache_block_stride + cache_token * k_cache_token_stride;
   const int64_t v_cache_base =
@@ -1322,8 +1330,10 @@ __global__ void fused_qk_rmsnorm_mrope_generic_bf16_kernel(
     int64_t q_head_stride, int64_t k_batch_stride, int64_t k_head_stride,
     int64_t v_batch_stride, int64_t v_head_stride, int64_t q_out_batch_stride,
     int64_t q_out_head_stride, int64_t k_out_batch_stride,
-    int64_t k_out_head_stride, int64_t k_cache_row_stride,
-    int64_t v_cache_row_stride, int64_t indices_stride, int mrope_section_t,
+    int64_t k_out_head_stride, int cache_block_size,
+    int64_t k_cache_block_stride, int64_t k_cache_token_stride,
+    int64_t v_cache_block_stride, int64_t v_cache_token_stride,
+    int64_t indices_stride, int mrope_section_t,
     int mrope_section_h, int mrope_section_w, bool is_interleaved, float eps) {
   constexpr int heads_per_block = 8;
   const int tid = (int)threadIdx.x;
@@ -1339,18 +1349,34 @@ __global__ void fused_qk_rmsnorm_mrope_generic_bf16_kernel(
   }
 
   int64_t cache_idx = 0;
+  int64_t k_cache_base = 0;
+  int64_t v_cache_base = 0;
   bool write_cache = false;
   if constexpr (WITH_CACHE) {
     cache_idx = static_cast<int64_t>(indices[(int64_t)token * indices_stride]);
     write_cache = cache_idx >= 0;
+    int64_t cache_block = 0;
+    int64_t cache_token = cache_idx;
+    if (write_cache && cache_block_size > 0) {
+      if ((cache_block_size & (cache_block_size - 1)) == 0) {
+        cache_block = cache_idx >> (__ffs(cache_block_size) - 1);
+        cache_token = cache_idx & (static_cast<int64_t>(cache_block_size) - 1);
+      } else {
+        cache_block = cache_idx / cache_block_size;
+        cache_token = cache_idx % cache_block_size;
+      }
+    }
+    k_cache_base =
+        cache_block * k_cache_block_stride + cache_token * k_cache_token_stride;
+    v_cache_base =
+        cache_block * v_cache_block_stride + cache_token * v_cache_token_stride;
     if (group == 0 && write_cache) {
       const int row_dim = k_heads * hidden;
       const int64_t v_base = (int64_t)token * v_batch_stride;
-      const int64_t v_dst = cache_idx * v_cache_row_stride;
       for (int col = tid; col < row_dim; col += (int)blockDim.x) {
         const int head = col / hidden;
         const int head_col = col - head * hidden;
-        v_cache[v_dst + col] =
+        v_cache[v_cache_base + col] =
             v[v_base + (int64_t)head * v_head_stride + head_col];
       }
     }
@@ -1415,8 +1441,7 @@ __global__ void fused_qk_rmsnorm_mrope_generic_bf16_kernel(
       q_out[out_base + y_index] = y_rot;
     } else if constexpr (WITH_CACHE) {
       if (write_cache) {
-        const int64_t cache_base =
-            cache_idx * k_cache_row_stride + (int64_t)head * hidden;
+        const int64_t cache_base = k_cache_base + (int64_t)head * hidden;
         k_cache[cache_base + x_index] = x_rot;
         k_cache[cache_base + y_index] = y_rot;
       }
@@ -1448,8 +1473,7 @@ __global__ void fused_qk_rmsnorm_mrope_generic_bf16_kernel(
       q_out[out_base + col] = out_value;
     } else if constexpr (WITH_CACHE) {
       if (write_cache) {
-        const int64_t cache_base =
-            cache_idx * k_cache_row_stride + (int64_t)head * hidden;
+        const int64_t cache_base = k_cache_base + (int64_t)head * hidden;
         k_cache[cache_base + col] = out_value;
       }
       if (k_out != nullptr) {
@@ -1676,14 +1700,38 @@ void launch_fused_qk_rmsnorm_mrope_bf16(
       mrope_section_t == 11 && mrope_section_h == 11 &&
       mrope_section_w == 10;
   if (use_h256r64_mrope_specialization) {
+    if (q_heads == 2 && k_heads == 1) {
+      launch_h256r64_mrope_kernel<2, 1, 4>(
+          q, k, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          batch, eps, stream);
+      return;
+    }
+    if (q_heads == 3 && k_heads == 1) {
+      launch_h256r64_mrope_kernel<3, 1, 4>(
+          q, k, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          batch, eps, stream);
+      return;
+    }
     if (q_heads == 4 && k_heads == 1) {
       launch_h256r64_mrope_kernel<4, 1>(
           q, k, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
           batch, eps, stream);
       return;
     }
+    if (q_heads == 6 && k_heads == 1) {
+      launch_h256r64_mrope_kernel<6, 1>(
+          q, k, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          batch, eps, stream);
+      return;
+    }
     if (q_heads == 8 && k_heads == 1) {
       launch_h256r64_mrope_kernel<8, 1, 16>(
+          q, k, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          batch, eps, stream);
+      return;
+    }
+    if (q_heads == 12 && k_heads == 2) {
+      launch_h256r64_mrope_kernel<12, 2, 16>(
           q, k, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
           batch, eps, stream);
       return;
@@ -1813,7 +1861,8 @@ void launch_fused_qk_rmsnorm_mrope_bf16(
               static_cast<int64_t>(0), static_cast<int64_t>(q_out.stride(0)),
               static_cast<int64_t>(q_out.stride(1)),
               static_cast<int64_t>(k_out.stride(0)),
-              static_cast<int64_t>(k_out.stride(1)), static_cast<int64_t>(0),
+              static_cast<int64_t>(k_out.stride(1)), 0, static_cast<int64_t>(0),
+              static_cast<int64_t>(0), static_cast<int64_t>(0),
               static_cast<int64_t>(0), static_cast<int64_t>(0),
               mrope_section_t, mrope_section_h, mrope_section_w,
               is_interleaved, eps);
@@ -1840,7 +1889,8 @@ void launch_fused_qk_rmsnorm_mrope_bf16(
             static_cast<int64_t>(q_out.stride(0)),
             static_cast<int64_t>(q_out.stride(1)),
             static_cast<int64_t>(k_out.stride(0)),
-            static_cast<int64_t>(k_out.stride(1)), static_cast<int64_t>(0),
+            static_cast<int64_t>(k_out.stride(1)), 0, static_cast<int64_t>(0),
+            static_cast<int64_t>(0), static_cast<int64_t>(0),
             static_cast<int64_t>(0), static_cast<int64_t>(0), mrope_section_t,
             mrope_section_h, mrope_section_w, is_interleaved, eps);
     return;
@@ -2242,6 +2292,14 @@ void launch_h256r64_mrope_cache_kernel(
   constexpr int threads = 32 * heads_per_block;
   constexpr int groups_per_token =
       (Q_HEADS + K_HEADS + heads_per_block - 1) / heads_per_block;
+  const int cache_block_size =
+      k_cache.ndim() == 4 ? static_cast<int>(k_cache.size(1)) : 0;
+  const int64_t k_cache_token_stride =
+      k_cache.ndim() == 4 ? static_cast<int64_t>(k_cache.stride(1))
+                          : static_cast<int64_t>(k_cache.stride(0));
+  const int64_t v_cache_token_stride =
+      v_cache.ndim() == 4 ? static_cast<int64_t>(v_cache.stride(1))
+                          : static_cast<int64_t>(v_cache.stride(0));
   fused_qk_rmsnorm_mrope_cache_h256r64_bf16_kernel<
       index_t, Q_HEADS, K_HEADS, HEADS_PER_BLOCK, false>
       <<<batch * groups_per_token, threads, 0, stream>>>(
@@ -2262,8 +2320,9 @@ void launch_h256r64_mrope_cache_kernel(
           static_cast<int64_t>(v.stride(0)), static_cast<int64_t>(v.stride(1)),
           static_cast<int64_t>(q_out.stride(0)),
           static_cast<int64_t>(q_out.stride(1)), 0, 0,
-          0, 0, static_cast<int64_t>(k_cache.stride(0)), 0,
-          static_cast<int64_t>(v_cache.stride(0)),
+          cache_block_size, static_cast<int64_t>(k_cache.stride(0)),
+          k_cache_token_stride, static_cast<int64_t>(v_cache.stride(0)),
+          v_cache_token_stride,
           static_cast<int64_t>(indices.stride(0)), eps);
 }
 
@@ -2333,23 +2392,48 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
   const int k_heads = static_cast<int>(k.size(1));
   const int hidden = static_cast<int>(q.size(2));
   const int rot_dim = static_cast<int>(cos_sin_cache.size(1));
+  const bool flat_cache = k_cache.ndim() == 2;
   const bool use_32q4kv_h128_mrope_specialization =
-      q_heads == 32 && k_heads == 4 && hidden == 128 && rot_dim == 128 &&
-      mrope_section_t == 24 && mrope_section_h == 20 &&
+      flat_cache && q_heads == 32 && k_heads == 4 && hidden == 128 &&
+      rot_dim == 128 && mrope_section_t == 24 && mrope_section_h == 20 &&
       mrope_section_w == 20;
   const bool use_h256r64_mrope_specialization =
       gemma && is_interleaved && hidden == 256 && rot_dim == 64 &&
       mrope_section_t == 11 && mrope_section_h == 11 &&
       mrope_section_w == 10;
   if (use_h256r64_mrope_specialization) {
+    if (q_heads == 2 && k_heads == 1) {
+      launch_h256r64_mrope_cache_kernel<index_t, 2, 1, 4>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_cache,
+          v_cache, indices, batch, eps, stream);
+      return;
+    }
+    if (q_heads == 3 && k_heads == 1) {
+      launch_h256r64_mrope_cache_kernel<index_t, 3, 1, 4>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_cache,
+          v_cache, indices, batch, eps, stream);
+      return;
+    }
     if (q_heads == 4 && k_heads == 1) {
       launch_h256r64_mrope_cache_kernel<index_t, 4, 1>(
           q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_cache,
           v_cache, indices, batch, eps, stream);
       return;
     }
+    if (q_heads == 6 && k_heads == 1) {
+      launch_h256r64_mrope_cache_kernel<index_t, 6, 1>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_cache,
+          v_cache, indices, batch, eps, stream);
+      return;
+    }
     if (q_heads == 8 && k_heads == 1) {
       launch_h256r64_mrope_cache_kernel<index_t, 8, 1, 16>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_cache,
+          v_cache, indices, batch, eps, stream);
+      return;
+    }
+    if (q_heads == 12 && k_heads == 2) {
+      launch_h256r64_mrope_cache_kernel<index_t, 12, 2, 16>(
           q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_cache,
           v_cache, indices, batch, eps, stream);
       return;
@@ -2404,8 +2488,8 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
     }
   }
   const bool use_h128_full_mrope_specialization =
-      is_interleaved && hidden == 128 && rot_dim == 128 && mrope_section_t == 24 &&
-      mrope_section_h == 20 && mrope_section_w == 20;
+      flat_cache && is_interleaved && hidden == 128 && rot_dim == 128 &&
+      mrope_section_t == 24 && mrope_section_h == 20 && mrope_section_w == 20;
   if (use_h128_full_mrope_specialization) {
 #define LAUNCH_H128_MROPE_CACHE(QH, KH)                                       \
   do {                                                                        \
@@ -2438,7 +2522,7 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
 #undef LAUNCH_H128_MROPE_CACHE
   }
   const bool use_h128_full_rope_specialization =
-      hidden == 128 && rot_dim == 128 && mrope_section_t == 64 &&
+      flat_cache && hidden == 128 && rot_dim == 128 && mrope_section_t == 64 &&
       mrope_section_h == 0 && mrope_section_w == 0 && !is_interleaved;
   if (use_h128_full_rope_specialization) {
 #define LAUNCH_H128_ROPE_CACHE(QH, KH)                                        \
@@ -2479,7 +2563,7 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
 #undef LAUNCH_H128_ROPE_CACHE
   }
   const bool use_h128r64_rope_specialization =
-      hidden == 128 && rot_dim == 64 && mrope_section_t == 32 &&
+      flat_cache && hidden == 128 && rot_dim == 64 && mrope_section_t == 32 &&
       mrope_section_h == 0 && mrope_section_w == 0 && !is_interleaved;
   if (use_h128r64_rope_specialization) {
 #define LAUNCH_H128R64_ROPE_CACHE(QH, KH)                                     \
@@ -2516,6 +2600,14 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
     constexpr int heads_per_block = 8;
     const int groups_per_token =
         (q_heads + k_heads + heads_per_block - 1) / heads_per_block;
+    const int cache_block_size =
+        k_cache.ndim() == 4 ? static_cast<int>(k_cache.size(1)) : 0;
+    const int64_t k_cache_token_stride =
+        k_cache.ndim() == 4 ? static_cast<int64_t>(k_cache.stride(1))
+                            : static_cast<int64_t>(k_cache.stride(0));
+    const int64_t v_cache_token_stride =
+        v_cache.ndim() == 4 ? static_cast<int64_t>(v_cache.stride(1))
+                            : static_cast<int64_t>(v_cache.stride(0));
     if (gemma) {
       fused_qk_rmsnorm_mrope_generic_bf16_kernel<index_t, true, true>
           <<<batch * groups_per_token, threads, 0, stream>>>(
@@ -2540,8 +2632,9 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
               static_cast<int64_t>(v.stride(1)),
               static_cast<int64_t>(q_out.stride(0)),
               static_cast<int64_t>(q_out.stride(1)), static_cast<int64_t>(0),
-              static_cast<int64_t>(0), static_cast<int64_t>(k_cache.stride(0)),
-              static_cast<int64_t>(v_cache.stride(0)),
+              static_cast<int64_t>(0), cache_block_size,
+              static_cast<int64_t>(k_cache.stride(0)), k_cache_token_stride,
+              static_cast<int64_t>(v_cache.stride(0)), v_cache_token_stride,
               static_cast<int64_t>(indices.stride(0)), mrope_section_t,
               mrope_section_h, mrope_section_w, is_interleaved, eps);
       return;
@@ -2566,8 +2659,9 @@ void launch_fused_qk_rmsnorm_mrope_cache_bf16(
             static_cast<int64_t>(v.stride(0)), static_cast<int64_t>(v.stride(1)),
             static_cast<int64_t>(q_out.stride(0)),
             static_cast<int64_t>(q_out.stride(1)), static_cast<int64_t>(0),
-            static_cast<int64_t>(0), static_cast<int64_t>(k_cache.stride(0)),
-            static_cast<int64_t>(v_cache.stride(0)),
+            static_cast<int64_t>(0), cache_block_size,
+            static_cast<int64_t>(k_cache.stride(0)), k_cache_token_stride,
+            static_cast<int64_t>(v_cache.stride(0)), v_cache_token_stride,
             static_cast<int64_t>(indices.stride(0)), mrope_section_t,
             mrope_section_h, mrope_section_w, is_interleaved, eps);
     return;
@@ -2709,25 +2803,48 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
   const int k_heads = static_cast<int>(k.size(1));
   const int hidden = static_cast<int>(q.size(2));
   const int rot_dim = static_cast<int>(cos_sin_cache.size(1));
+  const bool flat_cache = k_cache.ndim() == 2;
   const bool use_32q4kv_h128_mrope_specialization =
-      q_heads == 32 && k_heads == 4 && hidden == 128 && rot_dim == 128 &&
-      mrope_section_t == 24 && mrope_section_h == 20 &&
+      flat_cache && q_heads == 32 && k_heads == 4 && hidden == 128 &&
+      rot_dim == 128 && mrope_section_t == 24 && mrope_section_h == 20 &&
       mrope_section_w == 20;
   const bool use_h256r64_mrope_specialization =
       gemma && is_interleaved && hidden == 256 && rot_dim == 64 &&
       mrope_section_t == 11 && mrope_section_h == 11 &&
       mrope_section_w == 10;
-  TVM_FFI_ICHECK(k_cache.ndim() == 2 || use_h256r64_mrope_specialization)
-      << "paged cache-out requires the h256r64 specialization";
   if (use_h256r64_mrope_specialization) {
+    if (q_heads == 2 && k_heads == 1) {
+      launch_h256r64_mrope_cache_out_kernel<index_t, 2, 1, 4>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          k_cache, v_cache, indices, batch, eps, stream);
+      return;
+    }
+    if (q_heads == 3 && k_heads == 1) {
+      launch_h256r64_mrope_cache_out_kernel<index_t, 3, 1, 4>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          k_cache, v_cache, indices, batch, eps, stream);
+      return;
+    }
     if (q_heads == 4 && k_heads == 1) {
       launch_h256r64_mrope_cache_out_kernel<index_t, 4, 1>(
           q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
           k_cache, v_cache, indices, batch, eps, stream);
       return;
     }
+    if (q_heads == 6 && k_heads == 1) {
+      launch_h256r64_mrope_cache_out_kernel<index_t, 6, 1>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          k_cache, v_cache, indices, batch, eps, stream);
+      return;
+    }
     if (q_heads == 8 && k_heads == 1) {
       launch_h256r64_mrope_cache_out_kernel<index_t, 8, 1, 16>(
+          q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
+          k_cache, v_cache, indices, batch, eps, stream);
+      return;
+    }
+    if (q_heads == 12 && k_heads == 2) {
+      launch_h256r64_mrope_cache_out_kernel<index_t, 12, 2, 16>(
           q, k, v, q_weight, k_weight, positions, cos_sin_cache, q_out, k_out,
           k_cache, v_cache, indices, batch, eps, stream);
       return;
@@ -2782,8 +2899,8 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
     }
   }
   const bool use_h128_full_mrope_specialization =
-      is_interleaved && hidden == 128 && rot_dim == 128 && mrope_section_t == 24 &&
-      mrope_section_h == 20 && mrope_section_w == 20;
+      flat_cache && is_interleaved && hidden == 128 && rot_dim == 128 &&
+      mrope_section_t == 24 && mrope_section_h == 20 && mrope_section_w == 20;
   if (use_h128_full_mrope_specialization) {
 #define LAUNCH_H128_MROPE_CACHE_OUT(QH, KH)                                   \
   do {                                                                        \
@@ -2816,7 +2933,7 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
 #undef LAUNCH_H128_MROPE_CACHE_OUT
   }
   const bool use_h128_full_rope_specialization =
-      hidden == 128 && rot_dim == 128 && mrope_section_t == 64 &&
+      flat_cache && hidden == 128 && rot_dim == 128 && mrope_section_t == 64 &&
       mrope_section_h == 0 && mrope_section_w == 0 && !is_interleaved;
   if (use_h128_full_rope_specialization) {
 #define LAUNCH_H128_ROPE_CACHE_OUT(QH, KH)                                    \
@@ -2857,7 +2974,7 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
 #undef LAUNCH_H128_ROPE_CACHE_OUT
   }
   const bool use_h128r64_rope_specialization =
-      hidden == 128 && rot_dim == 64 && mrope_section_t == 32 &&
+      flat_cache && hidden == 128 && rot_dim == 64 && mrope_section_t == 32 &&
       mrope_section_h == 0 && mrope_section_w == 0 && !is_interleaved;
   if (use_h128r64_rope_specialization) {
 #define LAUNCH_H128R64_ROPE_CACHE_OUT(QH, KH)                                 \
@@ -2899,6 +3016,14 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
   constexpr int heads_per_block = 8;
   const int groups_per_token =
       (q_heads + k_heads + heads_per_block - 1) / heads_per_block;
+  const int cache_block_size =
+      k_cache.ndim() == 4 ? static_cast<int>(k_cache.size(1)) : 0;
+  const int64_t k_cache_token_stride =
+      k_cache.ndim() == 4 ? static_cast<int64_t>(k_cache.stride(1))
+                          : static_cast<int64_t>(k_cache.stride(0));
+  const int64_t v_cache_token_stride =
+      v_cache.ndim() == 4 ? static_cast<int64_t>(v_cache.stride(1))
+                          : static_cast<int64_t>(v_cache.stride(0));
   if (gemma) {
     fused_qk_rmsnorm_mrope_generic_bf16_kernel<index_t, true, true>
         <<<batch * groups_per_token, threads, 0, stream>>>(
@@ -2924,9 +3049,9 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
             static_cast<int64_t>(q_out.stride(0)),
             static_cast<int64_t>(q_out.stride(1)),
             static_cast<int64_t>(k_out.stride(0)),
-            static_cast<int64_t>(k_out.stride(1)),
-            static_cast<int64_t>(k_cache.stride(0)),
-            static_cast<int64_t>(v_cache.stride(0)),
+            static_cast<int64_t>(k_out.stride(1)), cache_block_size,
+            static_cast<int64_t>(k_cache.stride(0)), k_cache_token_stride,
+            static_cast<int64_t>(v_cache.stride(0)), v_cache_token_stride,
             static_cast<int64_t>(indices.stride(0)), mrope_section_t,
             mrope_section_h, mrope_section_w, is_interleaved, eps);
     return;
@@ -2952,9 +3077,9 @@ void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(
           static_cast<int64_t>(q_out.stride(0)),
           static_cast<int64_t>(q_out.stride(1)),
           static_cast<int64_t>(k_out.stride(0)),
-          static_cast<int64_t>(k_out.stride(1)),
-          static_cast<int64_t>(k_cache.stride(0)),
-          static_cast<int64_t>(v_cache.stride(0)),
+          static_cast<int64_t>(k_out.stride(1)), cache_block_size,
+          static_cast<int64_t>(k_cache.stride(0)), k_cache_token_stride,
+          static_cast<int64_t>(v_cache.stride(0)), v_cache_token_stride,
           static_cast<int64_t>(indices.stride(0)), mrope_section_t,
           mrope_section_h, mrope_section_w, is_interleaved, eps);
 }

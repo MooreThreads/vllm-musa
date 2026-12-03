@@ -19,7 +19,7 @@ deployment profiles:
 
 - vLLM-MUSA v0.28.0-dev with Nemotron-3.5 support. The two log lines under
   Configuration notes confirm that the image carries it.
-- torchada 0.1.111, as pinned by this branch. It ships the S5000 fused-MoE
+- torchada 0.1.115, as pinned by this branch. It ships the S5000 fused-MoE
   configuration for this checkpoint's expert shape
   (`E=128,N=1856,device_name=MTT_S5000.json`).
 - The checkpoint mounted at
@@ -48,10 +48,6 @@ deployment profiles:
 ### Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
-export SAFETENSORS_FAST_GPU=1
 
 vllm serve /models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 \
   --served-model-name Nemotron-3.5-Lightning-30B-A3B \
@@ -137,11 +133,7 @@ Use this profile when the workload needs more than one concurrent request.
 ### Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
 export LD_LIBRARY_PATH=/usr/local/mtshmem/lib:${LD_LIBRARY_PATH:-}
-export SAFETENSORS_FAST_GPU=1
 
 CAPTURE_SIZES="$(seq -s, 5 5 490)"
 

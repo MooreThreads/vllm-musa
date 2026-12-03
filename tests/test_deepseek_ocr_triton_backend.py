@@ -12,7 +12,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0202-MUSA-default-DeepSeek-OCR-vision-attention-to-Triton.patch"
+    / "0199-MUSA-default-DeepSeek-OCR-vision-attention-to-Triton.patch"
 )
 
 

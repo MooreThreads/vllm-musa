@@ -144,3 +144,79 @@ def test_qwen_fused_next_input_ids_rejects_non_qwen_trait(monkeypatch) -> None:
     install_test_gates(monkeypatch)
     runner = make_runner(is_qwen_family=False)
     assert call_selector(runner) is None
+
+
+def test_qwen_fused_next_input_ids_dummy_run_invalidates_primed_state(
+    monkeypatch,
+) -> None:
+    import sys
+    from types import ModuleType
+
+    install_test_gates(monkeypatch)
+    runner = make_runner()
+    req_ids = ["req-0", "req-1", "req-2", "req-3"]
+
+    # Step 1: decode primes next_input_ids with sampled tokens.
+    assert call_selector(runner, req_ids=req_ids) is None
+    buf = fused_inputs.select_qwen_next_input_ids_buffer(runner)
+    assert buf is not None
+    buf[:4] = torch.tensor([101, 102, 103, 104], dtype=torch.int32)
+
+    # Simulate DP idle step: execute_model(..., dummy_run=True) zeroes input_ids.
+    class FakeInputBatch:
+        @classmethod
+        def make_dummy(cls, num_reqs, num_tokens, input_buffers):
+            input_buffers.input_ids[:num_tokens].zero_()
+            return SimpleNamespace(num_reqs=num_reqs, num_tokens=num_tokens)
+
+    class FakeModelRunner:
+        def execute_model(
+            self,
+            scheduler_output,
+            intermediate_tensors=None,
+            dummy_run: bool = False,
+            **kwargs,
+        ):
+            del scheduler_output, intermediate_tensors, kwargs
+            if dummy_run:
+                FakeInputBatch.make_dummy(4, 4, self.input_buffers)
+            return "ok"
+
+    ib_mod = ModuleType("vllm.v1.worker.gpu.input_batch")
+    ib_mod.InputBatch = FakeInputBatch
+    mr_mod = ModuleType("vllm.v1.worker.gpu.model_runner")
+    mr_mod.GPUModelRunner = FakeModelRunner
+    monkeypatch.setitem(sys.modules, "vllm.v1.worker.gpu.input_batch", ib_mod)
+    monkeypatch.setitem(sys.modules, "vllm.v1.worker.gpu.model_runner", mr_mod)
+
+    fused_inputs.install_hooks()
+    # Second call must remain idempotent.
+    fused_inputs.install_hooks()
+
+    fake_runner = FakeModelRunner()
+    fake_runner.input_buffers = runner.input_buffers
+    fake_runner.model_state = runner.model_state
+    fake_runner.sampler = runner.sampler
+    fake_runner.use_pp = False
+    fake_runner._musa_qwen_primed_input_req_ids = tuple(req_ids)
+
+    fake_runner.execute_model(object(), dummy_run=True)
+    assert fake_runner._musa_qwen_primed_input_req_ids is None
+    assert fake_runner.input_buffers.input_ids[:4].tolist() == [0, 0, 0, 0]
+
+    # Step 2: same req_ids after dummy_run MUST fall back (return None), not feed zeros,
+    # while re-arming pending_req_ids so Step 3 recovers the fused path.
+    assert call_selector(fake_runner, req_ids=req_ids) is None
+    buf2 = fused_inputs.select_qwen_next_input_ids_buffer(fake_runner)
+    assert buf2 is not None
+    buf2[:4] = torch.tensor([201, 202, 203, 204], dtype=torch.int32)
+    resumed = call_selector(fake_runner, req_ids=req_ids)
+    assert resumed is not None
+    assert resumed[0].tolist() == [201, 202, 203, 204]
+
+    # Direct InputBatch.make_dummy without execute_model also invalidates primed state.
+    buf3 = fused_inputs.select_qwen_next_input_ids_buffer(fake_runner)
+    assert buf3 is not None
+    buf3[:4] = torch.tensor([301, 302, 303, 304], dtype=torch.int32)
+    FakeInputBatch.make_dummy(4, 4, fake_runner.input_buffers)
+    assert call_selector(fake_runner, req_ids=req_ids) is None

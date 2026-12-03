@@ -9,9 +9,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-PATCH = SERIES / "0193-MUSA-let-adaptive-verification-trim-the-flattened-DS.patch"
+PATCH = SERIES / "0190-MUSA-let-adaptive-verification-trim-the-flattened-DS.patch"
 CAPTURE_PATCH = (
-    SERIES / "0194-MUSA-profile-adaptive-verification-costs-in-the-real.patch"
+    SERIES / "0191-MUSA-profile-adaptive-verification-costs-in-the-real.patch"
 )
 
 HEADS, HEAD_DIM, BLOCK_SIZE, TOPK = 32, 128, 64, 512
@@ -39,8 +39,8 @@ def test_series_profiles_adaptive_costs_only_in_the_real_capture() -> None:
     text = CAPTURE_PATCH.read_text()
     assert "-                    if self.adaptive_verification is not None:\n" in text
     assert (
-        "+                    if self.adaptive_verification is not None and not profile_only:\n"
-        in text
+        "+                    if self.adaptive_verification is not None and not "
+        "profile_only:\n" in text
     )
 
 

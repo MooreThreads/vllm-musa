@@ -26,10 +26,9 @@ from typing import Any
 import torch
 import torch._inductor.pattern_matcher as pm
 import torch.fx as fx
-from torch._subclasses.fake_tensor import FakeTensor
-from torch._inductor.pattern_matcher import PatternMatcherPass
-
 import vllm.ir.ops
+from torch._inductor.pattern_matcher import PatternMatcherPass
+from torch._subclasses.fake_tensor import FakeTensor
 from vllm.compilation.passes.inductor_pass import enable_fake_mode
 from vllm.compilation.passes.vllm_inductor_pass import (
     VllmInductorPass,
@@ -41,6 +40,7 @@ from vllm.distributed import get_tp_group
 from vllm.distributed.parallel_state import get_tensor_model_parallel_world_size
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+
 from vllm_musa.fused_allreduce_rmsnorm_ops import (
     musa_fused_allreduce_residual_rms_norm,
     musa_fused_allreduce_residual_rms_norm_no_raw,
@@ -69,18 +69,14 @@ def _rms_input_weight_supported_dtype(match: pm.Match) -> bool:
                 return True
             x, residual, weight = node.args[0], node.args[1], node.args[2]
             variance_size = (
-                node.args[4]
-                if len(node.args) > 4
-                else node.kwargs.get("variance_size")
+                node.args[4] if len(node.args) > 4 else node.kwargs.get("variance_size")
             )
         elif "rms_norm.default" in target:
             if len(node.args) < 2:
                 return True
             x, weight = node.args[0], node.args[1]
             variance_size = (
-                node.args[3]
-                if len(node.args) > 3
-                else node.kwargs.get("variance_size")
+                node.args[3] if len(node.args) > 3 else node.kwargs.get("variance_size")
             )
         else:
             continue
@@ -88,14 +84,30 @@ def _rms_input_weight_supported_dtype(match: pm.Match) -> bool:
             return False
         if not isinstance(x, fx.Node) or not isinstance(weight, fx.Node):
             return True
-        x_dtype = x.meta["val"].dtype
-        weight_dtype = weight.meta["val"].dtype
-        supported = x_dtype in (torch.float16, torch.bfloat16) and weight_dtype in (
-            x_dtype,
-            torch.float32,
+        x_val = x.meta["val"]
+        weight_val = weight.meta["val"]
+        x_dtype = x_val.dtype
+        weight_dtype = weight_val.dtype
+        supported = (
+            x_val.dim() == 2
+            and weight_val.dim() == 1
+            and x_val.shape[-1] > 0
+            and x_val.shape[-1] % 8 == 0
+            and x_val.shape[-1] <= 16384
+            and x_val.shape[-1] == weight_val.numel()
+            and x_val.is_contiguous()
+            and weight_val.is_contiguous()
+            and x_dtype in (torch.float16, torch.bfloat16)
+            and weight_dtype in (x_dtype, torch.float32)
         )
         if isinstance(residual, fx.Node):
-            supported = supported and residual.meta["val"].dtype == x_dtype
+            res_val = residual.meta["val"]
+            supported = (
+                supported
+                and res_val.dtype == x_dtype
+                and res_val.shape == x_val.shape
+                and res_val.is_contiguous()
+            )
         return supported
     return True
 
@@ -110,12 +122,14 @@ class MusaAllReduceRMSNormPattern:
         device: str | None,
         group_name: str,
         comm_id: int,
+        jit_comm_id: int | None = None,
     ) -> None:
         self.epsilon = epsilon
         self.dtype = dtype
         self.device = device
         self.group_name = group_name
         self.comm_id = comm_id
+        self.jit_comm_id = comm_id if jit_comm_id is None else jit_comm_id
 
     def empty(self, *args: Any, **kwargs: Any) -> torch.Tensor:
         return torch.empty(*args, dtype=self.dtype, device=self.device, **kwargs)
@@ -124,12 +138,22 @@ class MusaAllReduceRMSNormPattern:
         return [self.empty(5, 16), self.empty(16)]
 
     def register(self, pm_pass: PatternMatcherPass) -> None:
-        def pattern(
+        def collective_pattern(
             input: torch.Tensor, weight: torch.Tensor
         ) -> tuple[torch.Tensor, torch.Tensor]:
             allreduce_output = torch.ops.vllm.all_reduce.default(
                 input,
                 group_name=self.group_name,
+            )
+            rms = vllm.ir.ops.rms_norm(allreduce_output, weight, self.epsilon)
+            return rms, allreduce_output
+
+        def jit_car_pattern(
+            input: torch.Tensor, weight: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            allreduce_output = torch.ops.vllm.musa_jit_custom_all_reduce.default(
+                input,
+                self.jit_comm_id,
             )
             rms = vllm.ir.ops.rms_norm(allreduce_output, weight, self.epsilon)
             return rms, allreduce_output
@@ -145,14 +169,24 @@ class MusaAllReduceRMSNormPattern:
             )
             return rms, allreduce_output
 
-        pm.register_replacement(
-            pattern,
-            replacement,
-            self.get_inputs(),
-            pm.fwd_only,
-            pm_pass,
-            extra_check=_rms_input_weight_supported_dtype,
-        )
+        first_return_only = lambda fn: lambda a, b: fn(a, b)[0]
+        for pat in (jit_car_pattern, collective_pattern):
+            pm.register_replacement(
+                first_return_only(pat),  # type: ignore[no-untyped-call]
+                first_return_only(replacement),  # type: ignore[no-untyped-call]
+                self.get_inputs(),
+                pm.fwd_only,
+                pm_pass,
+                extra_check=_rms_input_weight_supported_dtype,
+            )
+            pm.register_replacement(
+                pat,
+                replacement,
+                self.get_inputs(),
+                pm.fwd_only,
+                pm_pass,
+                extra_check=_rms_input_weight_supported_dtype,
+            )
 
 
 class MusaAllReduceResidualRMSNormPattern:
@@ -193,12 +227,14 @@ class MusaAllReduceResidualRMSNormPattern:
         def replacement(
             residual: torch.Tensor, input: torch.Tensor, weight: torch.Tensor
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            rms, residual_output, allreduce_output = musa_fused_allreduce_residual_rms_norm(
-                input,
-                residual,
-                weight,
-                self.epsilon,
-                self.fused_comm_id,
+            rms, residual_output, allreduce_output = (
+                musa_fused_allreduce_residual_rms_norm(
+                    input,
+                    residual,
+                    weight,
+                    self.epsilon,
+                    self.fused_comm_id,
+                )
             )
             return rms, residual_output, allreduce_output
 
@@ -314,8 +350,7 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
         jit_comm_max_size = getattr(jit_comm, "max_size", None)
         if not isinstance(jit_comm_max_size, int) or jit_comm_max_size <= 0:
             logger.warning_once(
-                "MUSA allreduce-rmsnorm fusion disabled: invalid JIT comm "
-                "max_size=%r.",
+                "MUSA allreduce-rmsnorm fusion disabled: invalid JIT comm max_size=%r.",
                 jit_comm_max_size,
             )
             return
@@ -383,6 +418,7 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
                 self.device,
                 self.group_name,
                 self.comm_id,
+                self.jit_comm_id,
             ).register(self.patterns)
             torch._inductor.pattern_matcher._seen_patterns.clear()
 
@@ -434,13 +470,13 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
 
     @staticmethod
     def _target_name(node: fx.Node) -> str:
-        return str(getattr(node, 'target', ''))
+        return str(getattr(node, "target", ""))
 
     @classmethod
     def _is_musa_car_node(cls, node: fx.Node) -> bool:
         return (
-            node.op == 'call_function'
-            and 'musa_jit_custom_all_reduce' in cls._target_name(node)
+            node.op == "call_function"
+            and "musa_jit_custom_all_reduce" in cls._target_name(node)
         )
 
     @staticmethod
@@ -458,16 +494,16 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
     def _is_rms_norm_node(cls, node: fx.Node) -> bool:
         target = cls._target_name(node)
         return (
-            node.op == 'call_function'
-            and 'rms_norm.default' in target
-            and 'fused_add_rms_norm.default' not in target
+            node.op == "call_function"
+            and "rms_norm.default" in target
+            and "fused_add_rms_norm.default" not in target
         )
 
     @classmethod
     def _is_fused_add_rms_norm_node(cls, node: fx.Node) -> bool:
         return (
-            node.op == 'call_function'
-            and 'fused_add_rms_norm.default' in cls._target_name(node)
+            node.op == "call_function"
+            and "fused_add_rms_norm.default" in cls._target_name(node)
         )
 
     @classmethod
@@ -535,26 +571,16 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
                     torch.ops.vllm.musa_fused_allreduce_residual_rms_norm.default,
                     args=(car.args[0], residual, weight, eps, self.comm_id),
                 )
-                fused_rms = graph.call_function(
-                    operator.getitem, args=(fused, 0)
-                )
-                fused_residual = graph.call_function(
-                    operator.getitem, args=(fused, 1)
-                )
-                fused_raw = graph.call_function(
-                    operator.getitem, args=(fused, 2)
-                )
+                fused_rms = graph.call_function(operator.getitem, args=(fused, 0))
+                fused_residual = graph.call_function(operator.getitem, args=(fused, 1))
+                fused_raw = graph.call_function(operator.getitem, args=(fused, 2))
             else:
                 fused = graph.call_function(
                     torch.ops.vllm.musa_fused_allreduce_residual_rms_norm_no_raw.default,
                     args=(car.args[0], residual, weight, eps, self.comm_id),
                 )
-                fused_rms = graph.call_function(
-                    operator.getitem, args=(fused, 0)
-                )
-                fused_residual = graph.call_function(
-                    operator.getitem, args=(fused, 1)
-                )
+                fused_rms = graph.call_function(operator.getitem, args=(fused, 0))
+                fused_residual = graph.call_function(operator.getitem, args=(fused, 1))
                 fused_raw = None
         fused.meta["val"] = out
         fused_rms.meta["val"] = out[0]
@@ -715,30 +741,23 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
                 residual, weight, eps, variance_size = fused_add_args
                 if weight is None or eps is None or variance_size is not None:
                     continue
-                if not self._manual_residual_inputs_supported(
-                    car, residual, weight
-                ):
+                if not self._manual_residual_inputs_supported(car, residual, weight):
                     continue
 
                 output_users = list(fused_add.users)
                 output_indices = {
-                    user: self._getitem_index(user, fused_add)
-                    for user in output_users
+                    user: self._getitem_index(user, fused_add) for user in output_users
                 }
                 if not output_users or any(
                     index not in (0, 1) for index in output_indices.values()
                 ):
                     continue
 
-                raw_users = [
-                    user for user in list(car.users) if user is not fused_add
-                ]
+                raw_users = [user for user in list(car.users) if user is not fused_add]
                 use_raw = bool(raw_users)
 
-                fused_rms, fused_residual, fused_raw = (
-                    self._insert_fused_ar_rmsnorm(
-                        graph, fused_add, car, residual, weight, eps, use_raw
-                    )
+                fused_rms, fused_residual, fused_raw = self._insert_fused_ar_rmsnorm(
+                    graph, fused_add, car, residual, weight, eps, use_raw
                 )
 
                 for user, index in output_indices.items():
@@ -787,18 +806,14 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
                 variance_size = self._rms_norm_variance_size(rms)
                 if weight is None or eps is None or variance_size is not None:
                     continue
-                if not self._manual_residual_inputs_supported(
-                    car, residual, weight
-                ):
+                if not self._manual_residual_inputs_supported(car, residual, weight):
                     continue
 
                 raw_users = [user for user in list(car.users) if user is not add]
                 use_raw = bool(raw_users)
 
-                fused_rms, fused_residual, fused_raw = (
-                    self._insert_fused_ar_rmsnorm(
-                        graph, rms, car, residual, weight, eps, use_raw
-                    )
+                fused_rms, fused_residual, fused_raw = self._insert_fused_ar_rmsnorm(
+                    graph, rms, car, residual, weight, eps, use_raw
                 )
 
                 rms.replace_all_uses_with(fused_rms)
@@ -833,12 +848,9 @@ class MusaAllReduceRMSNormFusionPass(VllmPatternMatcherPass):
         if self.disabled:
             return
 
-        manual_no_raw, manual_raw = (
-            self._manual_rewrite_residual_musa_jit_car_rmsnorm(graph)
+        manual_no_raw, manual_raw = self._manual_rewrite_residual_musa_jit_car_rmsnorm(
+            graph
         )
         manual_count = manual_no_raw + manual_raw
-        if manual_count:
-            self.matched_count = manual_count
-            return
-
-        self.matched_count = self.patterns.apply(graph)
+        pattern_count = self.patterns.apply(graph)
+        self.matched_count = manual_count + pattern_count

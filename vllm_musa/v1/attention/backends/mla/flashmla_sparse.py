@@ -11,33 +11,33 @@ Registers the sparse-MLA backend so the MLA selector can pick it for DSA
 from os import getenv
 
 import torch
+
+# MUSA: the upstream sparse backend imports FlashMLA ops from the core module,
+# which is backed by the CUDA `vllm._flashmla_C` (not built on MUSA). Rebind
+# those names in the core sparse module to the MUSA `flash_mla` equivalents so
+# the sparse metadata builder and impl execute on MUSA.
+import vllm.v1.attention.backends.mla.flashmla_sparse as _core_sparse
 from vllm.config.cache import CacheDType
 from vllm.logger import init_logger
 from vllm.platforms.interface import DeviceCapability
 from vllm.v1.attention.backends.mla.flashmla_sparse import FlashMLASparseBackend
 from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
 
+from vllm_musa.v1.attention.ops.flashmla import FlashMLASchedMeta as _musa_sched_meta
 from vllm_musa.v1.attention.ops.flashmla import (
     flash_mla_sparse_fwd as _musa_flash_mla_sparse_fwd,
 )
-from vllm_musa.v1.attention.ops.flashmla import (
-    is_flashmla_sparse_supported,
-)
-
-logger = init_logger(__name__)
-# MUSA: the upstream sparse backend imports FlashMLA ops from the core module,
-# which is backed by the CUDA `vllm._flashmla_C` (not built on MUSA). Rebind
-# those names in the core sparse module to the MUSA `flash_mla` equivalents so
-# the sparse metadata builder and impl execute on MUSA.
-import vllm.v1.attention.backends.mla.flashmla_sparse as _core_sparse
-
-from vllm_musa.v1.attention.ops.flashmla import FlashMLASchedMeta as _musa_sched_meta
 from vllm_musa.v1.attention.ops.flashmla import (
     flash_mla_with_kvcache as _musa_mla_kvcache,
 )
 from vllm_musa.v1.attention.ops.flashmla import (
     get_mla_metadata as _musa_get_mla_metadata,
 )
+from vllm_musa.v1.attention.ops.flashmla import (
+    is_flashmla_sparse_supported,
+)
+
+logger = init_logger(__name__)
 
 
 def _is_power_of_two(value: int) -> bool:
@@ -67,6 +67,8 @@ def _can_use_tilelang_sparse_prefill(
     if not q.is_contiguous() or not kv.is_contiguous() or not indices.is_contiguous():
         return False
     if indices.shape[1] != 1 or kv.shape[1] != 1:
+        return False
+    if q.shape[1] <= 0 or (q.shape[0] > 0 and kv.shape[0] <= 0):
         return False
     if q.shape[0] != indices.shape[0] or q.shape[2] != kv.shape[2]:
         return False
@@ -122,15 +124,11 @@ def _musa_backend_sparse_fwd(
         is_glm_dsa, q, kv, indices, d_v, attn_sink, topk_length
     ):
         logger.info_once("Using GLM DSA MATE sparse-MLA adapter.")
-        from vllm_musa.v1.attention.ops.sparse_mla_mate import (
-            sparse_mla_fwd_bf16,
-        )
+        from vllm_musa.v1.attention.ops.sparse_mla_mate import sparse_mla_fwd_bf16
     elif _can_use_tilelang_sparse_prefill(q, kv, indices, d_v, attn_sink, topk_length):
         # Preserve the pre-existing generic TileLang route for non-GLM MLA
         # models; it has a different implementation contract from MATE v32.
-        from vllm_musa.v1.attention.ops.sparse_mla_tilelang import (
-            sparse_mla_fwd_bf16,
-        )
+        from vllm_musa.v1.attention.ops.sparse_mla_tilelang import sparse_mla_fwd_bf16
 
     if sparse_mla_fwd_bf16 is not None:
         # This monkeypatch is private to FlashMLASparseImpl._bf16_flash_mla_kernel,
@@ -160,10 +158,20 @@ def _musa_backend_sparse_fwd(
     )
 
 
-_core_sparse.get_mla_metadata = _musa_get_mla_metadata
-_core_sparse.flash_mla_sparse_fwd = _musa_backend_sparse_fwd
-_core_sparse.flash_mla_with_kvcache = _musa_mla_kvcache
-_core_sparse.FlashMLASchedMeta = _musa_sched_meta
+_HOOKS_INSTALLED = False
+
+
+def install_hooks() -> None:
+    """Rebind core sparse FlashMLA ops to MUSA ``flash_mla`` equivalents
+    (idempotent)."""
+    global _HOOKS_INSTALLED
+    if _HOOKS_INSTALLED:
+        return
+    _core_sparse.get_mla_metadata = _musa_get_mla_metadata
+    _core_sparse.flash_mla_sparse_fwd = _musa_backend_sparse_fwd
+    _core_sparse.flash_mla_with_kvcache = _musa_mla_kvcache
+    _core_sparse.FlashMLASchedMeta = _musa_sched_meta
+    _HOOKS_INSTALLED = True
 
 
 @register_backend(AttentionBackendEnum.FLASHMLA_SPARSE)

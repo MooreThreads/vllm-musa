@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Omni drift shim: every kind, with a fixture that must fail and one that must pass.
+"""The Omni drift shim: every kind, with a fixture that must fail and one that
+must pass.
 
 A gate that cannot fail is worse than no gate, so each test pairs the behaviour
 it wants with the opposite case. No MUSA hardware, no real vLLM: a synthetic
@@ -10,7 +11,6 @@ under test is import resolution.
 
 from __future__ import annotations
 
-import filecmp
 import importlib
 import importlib.util
 import json
@@ -18,6 +18,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -165,6 +166,13 @@ def _make_vllm(root: Path, version: str, *, moved: bool) -> Path:
             return max_num_blocks
         """,
     )
+    _write(
+        pkg / "v1" / "worker" / "gpu" / "warmup.py",
+        """
+        def _warmup_block_counter(model_runner):
+            return lambda num_tokens, spec: num_tokens
+        """,
+    )
 
     if moved:
         # The newer fixture provides these natively, with values the shim must
@@ -200,7 +208,8 @@ def _make_vllm(root: Path, version: str, *, moved: bool) -> Path:
             def get_global_kv_cache_groups(vllm_config, kv_cache_specs):
                 return ["native-groups"]
 
-            def get_kv_cache_configs(vllm_config, kv_cache_specs, available_memory, groups):
+            def get_kv_cache_configs(vllm_config, kv_cache_specs, available_memory, """
+            """groups):
                 return ["native-config", groups]
             """,
         )
@@ -233,7 +242,8 @@ def _make_vllm(root: Path, version: str, *, moved: bool) -> Path:
         _write(
             pkg / "v1" / "kv_cache_interface.py",
             """
-            def get_block_table_width(max_num_blocks, block_size, *, token_alignment=128):
+            def get_block_table_width(max_num_blocks, block_size, *, """
+            """token_alignment=128):
                 return "native-width"
             """,
         )
@@ -244,6 +254,36 @@ def _make_vllm(root: Path, version: str, *, moved: bool) -> Path:
             """
             class DraftLogitsCache:
                 native = True
+            """,
+        )
+        _write(
+            pkg / "v1" / "worker" / "gpu" / "spec_decode" / "speculator_config.py",
+            """
+            class SpeculatorConfig:
+                native = True
+
+            def register_speculative_method(name, config_cls):
+                return ("native", name)
+            """,
+        )
+        _write(
+            pkg / "v1" / "worker" / "extensible_kv_cache.py",
+            """
+            def num_committable_kv_blocks(runner):
+                return "native-blocks"
+
+            def ensure_kv_cache_blocks(runner, num_blocks):
+                return ("native-ensure", num_blocks)
+            """,
+        )
+        _write(
+            pkg / "v1" / "worker" / "gpu" / "warmup.py",
+            """
+            def _run_step(execute, sample, output):
+                return "native-step"
+
+            def _warmup_token_ids(runner, num_tokens):
+                return ["native-tokens", num_tokens]
             """,
         )
     return site
@@ -258,12 +298,16 @@ def _run(
     shim is process-global by design, so in-process tests would leak into each
     other.
     """
-    script = textwrap.dedent("""
+    script = (
+        textwrap.dedent("""
         import json, sys
         import vllm_musa.omni_compat as compat
         compat.install()
         result = {"installed": compat.is_installed()}
-        """) + textwrap.dedent(body) + "\nprint('@@' + json.dumps(result))\n"
+        """)
+        + textwrap.dedent(body)
+        + "\nprint('@@' + json.dumps(result))\n"
+    )
     env = {
         "PYTHONPATH": f"{site}:{ROOT}",
         "PATH": "/usr/bin:/bin",
@@ -298,9 +342,9 @@ def next_site(tmp_path_factory) -> Path:
 # Table integrity
 # --------------------------------------------------------------------------- #
 def test_every_entry_is_well_formed():
-    assert (
-        compat_table.ENTRIES
-    ), "the table must not be empty while the pin predates Omni main"
+    assert compat_table.ENTRIES, (
+        "the table must not be empty while the pin predates Omni main"
+    )
     for entry in compat_table.ENTRIES:
         assert entry.kind in compat_table.KINDS
         assert entry.reason.strip() and entry.remove_when.strip()
@@ -317,17 +361,17 @@ def test_every_entry_is_well_formed():
             module = importlib.import_module(
                 f"vllm_musa.omni_compat.adapters.{entry.adapter}"
             )
-            assert callable(
-                module.apply
-            ), f"adapter {entry.adapter} must expose apply(module)"
-            assert callable(
-                module.is_applied
-            ), f"adapter {entry.adapter} must expose is_applied(module)"
+            assert callable(module.apply), (
+                f"adapter {entry.adapter} must expose apply(module)"
+            )
+            assert callable(module.is_applied), (
+                f"adapter {entry.adapter} must expose is_applied(module)"
+            )
             # Without this the loader cannot tell "the pin serves this already"
             # from "the adapter matched nothing", and fails closed on both.
-            assert callable(
-                module.is_satisfied
-            ), f"adapter {entry.adapter} must expose is_satisfied(module)"
+            assert callable(module.is_satisfied), (
+                f"adapter {entry.adapter} must expose is_satisfied(module)"
+            )
 
 
 @pytest.mark.parametrize(
@@ -430,7 +474,8 @@ def test_relocation_serves_the_pinned_symbols(pin_site):
             FrontendArgs, make_arg_parser, resolve_default_chat_template_kwargs,
             validate_parsed_serve_args,
         )
-        from vllm.entrypoints.common.startup import VLLM_SUBCMD_PARSER_EPILOG, cli_env_setup
+        from vllm.entrypoints.common.startup import VLLM_SUBCMD_PARSER_EPILOG, """
+        """cli_env_setup
         import vllm.entrypoints.common.cli_args as shimmed
         result["origin"] = FrontendArgs.origin
         result["parser"] = make_arg_parser("p")
@@ -498,7 +543,8 @@ def test_out_of_range_version_is_not_shimmed(pin_site):
         [
             sys.executable,
             "-c",
-            "import vllm_musa.omni_compat as c; c.install(); import vllm; import vllm.entrypoints.common.cli_args",
+            "import vllm_musa.omni_compat as c; c.install(); import vllm; "
+            "import vllm.entrypoints.common.cli_args",
         ],
         capture_output=True,
         text=True,
@@ -518,7 +564,8 @@ def test_disable_env_makes_the_shim_inert(pin_site):
         [
             sys.executable,
             "-c",
-            "import vllm_musa.omni_compat as c; assert c.install() is False; import vllm.entrypoints.common.cli_args",
+            "import vllm_musa.omni_compat as c; assert c.install() is False; "
+            "import vllm.entrypoints.common.cli_args",
         ],
         capture_output=True,
         text=True,
@@ -540,7 +587,8 @@ def test_backport_reproduces_the_pinned_grouping(pin_site):
     result = _run(
         pin_site,
         """
-        from vllm.v1.core.kv_cache_planning import get_global_kv_cache_groups, get_kv_cache_configs
+        from vllm.v1.core.kv_cache_planning import get_global_kv_cache_groups, """
+        """get_kv_cache_configs
         from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
 
         class Config:
@@ -592,21 +640,121 @@ def test_v034_imports_are_bridged_on_the_pin(pin_site):
     result = _run(
         pin_site,
         """
+        import sys
+        from types import ModuleType, SimpleNamespace
         from vllm.config.utils import CompileFactors
         from vllm.v1.kv_cache_interface import get_block_table_width
+        from vllm.v1.worker.extensible_kv_cache import (
+            ensure_kv_cache_blocks,
+            num_committable_kv_blocks,
+        )
         from vllm.v1.worker.gpu.spec_decode.draft_logits import DraftLogitsCache
+        from vllm.v1.worker.gpu.spec_decode.speculator_config import (
+            SpeculatorConfig,
+            register_speculative_method,
+            registered_speculative_methods,
+        )
+        from vllm.v1.worker.gpu.warmup import _run_step, _warmup_token_ids
+
         result["alias"] = str(CompileFactors)
         result["width"] = get_block_table_width(17, 16)
         try:
             DraftLogitsCache()
         except NotImplementedError as exc:
             result["draft_error"] = str(exc)
+
+        class HiggsAudioSpeculatorConfig(SpeculatorConfig):
+            speculator_class = "vllm_omni.higgs.HiggsAudioSpeculator"
+
+        register_speculative_method("higgs_audio_int8", HiggsAudioSpeculatorConfig)
+        register_speculative_method("higgs_audio_int8", HiggsAudioSpeculatorConfig)
+        result["registered"] = registered_speculative_methods()
+        try:
+            register_speculative_method("higgs_audio_int8", "other.Config")
+        except ValueError as exc:
+            result["duplicate_error"] = str(exc)
+        try:
+            register_speculative_method("eagle", HiggsAudioSpeculatorConfig)
+        except ValueError as exc:
+            result["builtin_error"] = str(exc)
+        try:
+            register_speculative_method("bad_method", object)  # type: ignore[arg-type]
+        except TypeError as exc:
+            result["type_error"] = str(exc)
+        try:
+            HiggsAudioSpeculatorConfig()
+        except NotImplementedError as exc:
+            result["spec_error"] = str(exc)
+
+        fixed_runner = SimpleNamespace(
+            kv_cache_config=SimpleNamespace(num_blocks=64),
+            model_config=SimpleNamespace(get_vocab_size=lambda: 5),
+        )
+        ensure_kv_cache_blocks(fixed_runner, 32)
+        result["fixed_blocks"] = num_committable_kv_blocks(fixed_runner)
+        committed = []
+        ext_runner = SimpleNamespace(
+            extensible_kv_cache=SimpleNamespace(
+                warmup_committable_blocks=48,
+                commit=lambda n: committed.append(n),
+            )
+        )
+        ensure_kv_cache_blocks(ext_runner, 20)
+        result["ext_blocks"] = num_committable_kv_blocks(ext_runner)
+        result["committed"] = committed
+        result["token_ids"] = _warmup_token_ids(fixed_runner, 7)
+
+        events = []
+        fake_torch = ModuleType("torch")
+        fake_torch.accelerator = SimpleNamespace(
+            synchronize=lambda: events.append("sync")
+        )
+        sys.modules["torch"] = fake_torch
+        _run_step(
+            lambda out: events.append(("exec", out)),
+            lambda grammar: events.append(("sample", grammar)),
+            "prefill",
+        )
+        _run_step(lambda out: events.append(("exec", out)), None, "cleanup")
+        result["step_events"] = events
         """,
         version=PIN_VERSION,
     )
     assert result["alias"] == "dict[str, object]"
     assert result["width"] == 24
     assert "vLLM >= 0.34" in result["draft_error"]
+    assert result["registered"] == ["higgs_audio_int8"]
+    assert "already registered" in result["duplicate_error"]
+    assert result["builtin_error"] == "'eagle' is a built-in speculative method."
+    assert "SpeculatorConfig subclass" in result["type_error"]
+    assert "vLLM >= 0.34" in result["spec_error"]
+    assert result["fixed_blocks"] == 64
+    assert result["ext_blocks"] == 48
+    assert result["committed"] == [20]
+    assert result["token_ids"] == [0, 1, 2, 3, 4, 0, 1]
+    assert result["step_events"] == [
+        ["exec", "prefill"],
+        ["sample", None],
+        "sync",
+        ["exec", "cleanup"],
+        "sync",
+    ]
+
+
+def test_v034_new_imports_fail_without_the_shim(pin_site):
+    for stmt in (
+        "import vllm.v1.worker.gpu.spec_decode.speculator_config",
+        "import vllm.v1.worker.extensible_kv_cache",
+        "from vllm.v1.worker.gpu.warmup import _run_step",
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-c", stmt],
+            capture_output=True,
+            text=True,
+            env={"PYTHONPATH": str(pin_site), "PATH": "/usr/bin:/bin"},
+            timeout=120,
+        )
+        assert proc.returncode != 0, stmt
 
 
 def test_v034_compile_factor_methods_bridge_legacy_hashes(pin_site):
@@ -628,12 +776,21 @@ def test_v034_rows_leave_native_symbols_untouched(next_site):
     result = _run(
         next_site,
         """
+        import vllm.v1.worker.gpu.warmup as warmup_mod
         from vllm.config.model import ModelConfig
         from vllm.v1.kv_cache_interface import get_block_table_width
+        from vllm.v1.worker.extensible_kv_cache import num_committable_kv_blocks
         from vllm.v1.worker.gpu.spec_decode.draft_logits import DraftLogitsCache
+        from vllm.v1.worker.gpu.spec_decode.speculator_config import SpeculatorConfig
+        from vllm.v1.worker.gpu.warmup import _run_step, _warmup_token_ids
         result["model"] = ModelConfig().compile_factors()
         result["width"] = get_block_table_width(1, 1)
         result["native"] = DraftLogitsCache.native
+        result["spec_native"] = SpeculatorConfig.native
+        result["blocks"] = num_committable_kv_blocks(None)
+        result["step"] = _run_step(None, None, None)
+        result["tokens"] = _warmup_token_ids(None, 3)
+        result["warmup_adapted"] = getattr(warmup_mod, "__vllm_musa_adapted__", None)
         result["model_stale"] = ModelConfig.__module__
         """,
         version=V034_VERSION,
@@ -641,6 +798,11 @@ def test_v034_rows_leave_native_symbols_untouched(next_site):
     assert result["model"] == {"native": True}
     assert result["width"] == "native-width"
     assert result["native"] is True
+    assert result["spec_native"] is True
+    assert result["blocks"] == "native-blocks"
+    assert result["step"] == "native-step"
+    assert result["tokens"] == ["native-tokens", 3]
+    assert result["warmup_adapted"] is None
 
 
 def test_a_stale_relocation_fails_loudly(tmp_path, monkeypatch):
@@ -717,8 +879,10 @@ def test_install_is_idempotent_and_reversible(pin_site):
         import vllm_musa.omni_compat as compat
         compat.install()
         compat.install()
-        result["serve_hooks"] = sum(1 for f in sys.meta_path if type(f).__name__ == "OmniCompatFinder")
-        result["adapt_hooks"] = sum(1 for f in sys.meta_path if type(f).__name__ == "OmniAdapterFinder")
+        result["serve_hooks"] = sum(1 for f in sys.meta_path """
+        """if type(f).__name__ == "OmniCompatFinder")
+        result["adapt_hooks"] = sum(1 for f in sys.meta_path """
+        """if type(f).__name__ == "OmniAdapterFinder")
         result["adapt_first"] = type(sys.meta_path[0]).__name__ == "OmniAdapterFinder"
         result["serve_last"] = type(sys.meta_path[-1]).__name__ == "OmniCompatFinder"
         result["removed"] = compat.uninstall()
@@ -780,7 +944,8 @@ def test_hook_is_last_so_ordinary_finders_win(pin_site):
         """
         import sys
         result["is_last"] = type(sys.meta_path[-1]).__name__ == "OmniCompatFinder"
-        result["adapter_is_first"] = type(sys.meta_path[0]).__name__ == "OmniAdapterFinder"
+        result["adapter_is_first"] = type(sys.meta_path[0]).__name__ """
+        """== "OmniAdapterFinder"
         """,
         version=PIN_VERSION,
     )
@@ -794,20 +959,24 @@ def test_bootstrap_imports_nothing_heavy(pin_site):
     ``import vllm_musa.omni_compat`` would execute ``vllm_musa/__init__.py``,
     which imports torchada and torch; the bootstrap exists to avoid exactly that.
     """
-    script = textwrap.dedent("""
+    script = textwrap.dedent(
+        """
         import json, sys
         import vllm_musa_omni_compat_pth as boot
         heavy = sorted(
             m for m in sys.modules
-            if m.split(".")[0] in {"torch", "vllm", "numpy", "torch_musa", "torchada", "vllm_musa"}
+            if m.split(".")[0] in """
+        """{"torch", "vllm", "numpy", "torch_musa", "torchada", "vllm_musa"}
         )
         print("@@" + json.dumps({
             "heavy": heavy,
-            "installed": sum(1 for f in sys.meta_path if type(f).__name__ == "OmniCompatPathFinder"),
+            "installed": sum(1 for f in sys.meta_path """
+        """if type(f).__name__ == "OmniCompatPathFinder"),
             "is_last": type(sys.meta_path[-1]).__name__ == "OmniCompatPathFinder",
             "is_first": type(sys.meta_path[0]).__name__ == "OmniCompatPathFinder",
         }))
-        """)
+        """
+    )
     proc = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -819,12 +988,12 @@ def test_bootstrap_imports_nothing_heavy(pin_site):
     result = json.loads(
         [ln for ln in proc.stdout.splitlines() if ln.startswith("@@")][-1][2:]
     )
-    assert (
-        result["heavy"] == []
-    ), "the startup hook must not import torch, vllm or vllm_musa"
-    assert (
-        result["installed"] == 2
-    ), "one deferring hook to serve modules, one to adapt them"
+    assert result["heavy"] == [], (
+        "the startup hook must not import torch, vllm or vllm_musa"
+    )
+    assert result["installed"] == 2, (
+        "one deferring hook to serve modules, one to adapt them"
+    )
     assert result["is_last"] is True
     assert result["is_first"] is True
 
@@ -906,13 +1075,16 @@ def test_bootstrap_adapter_survives_a_later_rebind(pin_site):
 
 
 def test_bootstrap_respects_the_disable_env(pin_site):
-    script = textwrap.dedent("""
+    script = textwrap.dedent(
+        """
         import sys
         import vllm_musa_omni_compat_pth as boot
-        assert not any(type(f).__name__ == "OmniCompatPathFinder" for f in sys.meta_path)
+        assert not any(type(f).__name__ == "OmniCompatPathFinder" """
+        """for f in sys.meta_path)
         assert boot.install() is False
         import vllm.entrypoints.common.startup
-        """)
+        """
+    )
     proc = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -1118,7 +1290,8 @@ def test_pth_activates_the_shim_without_an_explicit_install(tmp_path):
         [
             sys.executable,
             "-c",
-            "from vllm.entrypoints.common.startup import cli_env_setup; print(cli_env_setup())",
+            "from vllm.entrypoints.common.startup import cli_env_setup; "
+            "print(cli_env_setup())",
         ],
         capture_output=True,
         text=True,
@@ -1241,7 +1414,8 @@ def test_repeated_rebinds_do_not_stack_wrappers(pin_site):
             depth += 1
             fn = fn.__wrapped__
         result["depth"] = depth
-        result["value"] = list(mod.apply_top_k_top_p("l", 1, 2, has_topp_only_rows=True))
+        result["value"] = list(mod.apply_top_k_top_p("l", """
+        """1, 2, has_topp_only_rows=True))
         """,
         version=PIN_VERSION,
     )
@@ -1261,7 +1435,8 @@ def test_a_rebind_that_already_takes_the_argument_is_left_alone(pin_site):
 
         mod.apply_top_k_top_p = _newer
         result["wrapped"] = hasattr(mod.apply_top_k_top_p, "__wrapped__")
-        result["value"] = list(mod.apply_top_k_top_p("l", 1, 2, has_topp_only_rows=False))
+        result["value"] = list(mod.apply_top_k_top_p("l", """
+        """1, 2, has_topp_only_rows=False))
         """,
         version=PIN_VERSION,
     )
@@ -1292,7 +1467,8 @@ def test_is_applied_reads_the_live_function_not_a_marker(pin_site):
         # bypass __setattr__ so the guard does not fire.
         mod.__dict__["apply_top_k_top_p"] = _musa_sampler
         result["after_strip"] = ad.is_applied(mod)
-        result["marker_after_strip"] = getattr(mod, "__vllm_musa_adapted__", {}).get("names")
+        result["marker_after_strip"] = getattr(mod, "__vllm_musa_adapted__", {})"""
+        """.get("names")
         """,
         version=PIN_VERSION,
     )
@@ -1424,79 +1600,6 @@ def test_package_dir_resolves_from_either_spelling(tmp_path, capsys):
     assert "--target-vllm" in capsys.readouterr().err
 
 
-def test_stage_shim_sees_a_nested_difference(tmp_path):
-    """Most of the shim lives under adapters/ and backports/.
-
-    ``filecmp.dircmp``'s left_only/right_only/diff_files are top-level only, so
-    comparing with them alone calls two trees identical when a nested adapter
-    has changed -- and the staging step would then skip a shim that is not the
-    one in this checkout.
-    """
-    spec = importlib.util.spec_from_file_location(
-        "_stage_shim", ROOT / "docker" / "omni" / "stage_shim.py"
-    )
-    stage_shim = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(stage_shim)
-
-    left, right = tmp_path / "src", tmp_path / "installed"
-    for root in (left, right):
-        (root / "adapters").mkdir(parents=True)
-        (root / "__init__.py").write_text("x = 1\n")
-        (root / "adapters" / "topk.py").write_text("same\n")
-    assert stage_shim._compare_trees(left, right) == []
-
-    (right / "adapters" / "topk.py").write_text("rebuilt elsewhere\n")
-    nested = stage_shim._compare_trees(left, right)
-    assert nested and all("adapters/" in d for d in nested), nested
-    # The top-level-only view is exactly what missed it.
-    top = filecmp.dircmp(str(left), str(right))
-    assert not (top.left_only or top.right_only or top.diff_files)
-
-
-def test_stage_shim_replaces_an_older_base_shim(tmp_path, monkeypatch, capsys):
-    """Staging exists for a base whose shim predates the Omni ref being built.
-
-    Refusing on any difference made that case fail the build instead, since the
-    image never passes an override. This checkout is the authority; only an
-    identical tree is a no-op.
-    """
-    spec = importlib.util.spec_from_file_location(
-        "_stage_shim_replace", ROOT / "docker" / "omni" / "stage_shim.py"
-    )
-    stage_shim = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = stage_shim
-    spec.loader.exec_module(stage_shim)
-
-    source = tmp_path / "src"
-    (source / "vllm_musa" / "omni_compat" / "adapters").mkdir(parents=True)
-    (source / "vllm_musa" / "omni_compat" / "__init__.py").write_text("new = 1\n")
-    (source / "vllm_musa" / "omni_compat" / "adapters" / "a.py").write_text("new\n")
-    (source / "vllm_musa_omni_compat_pth.py").write_text("bootstrap\n")
-
-    installed = tmp_path / "site" / "vllm_musa"
-    older = installed / "omni_compat" / "adapters"
-    older.mkdir(parents=True)
-    (installed / "omni_compat" / "__init__.py").write_text("old = 1\n")
-    (older / "a.py").write_text("old\n")
-    purelib = tmp_path / "site"
-
-    monkeypatch.setattr(stage_shim, "installed_package_dir", lambda: installed)
-    monkeypatch.setattr(stage_shim, "purelib", lambda: purelib)
-
-    assert stage_shim.main(["--source", str(source)]) == 0
-    assert "replacing the base's shim" in capsys.readouterr().out
-    assert (installed / "omni_compat" / "adapters" / "a.py").read_text() == "new\n"
-    assert (purelib / "vllm_musa_omni_compat_pth.py").read_text() == "bootstrap\n"
-
-    # An identical tree stays a no-op, so a base that already ships this shim
-    # is not needlessly rewritten.
-    assert stage_shim.main(["--source", str(source)]) == 0
-    assert "already installed and identical" in capsys.readouterr().out
-
-
-# --------------------------------------------------------------------------- #
-# The in-build gates' own failure modes
-# --------------------------------------------------------------------------- #
 def _load_verify_shim():
     """Import docker/omni/verify_shim.py, which is a script and not a package."""
     spec = importlib.util.spec_from_file_location(
@@ -1506,6 +1609,49 @@ def _load_verify_shim():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("mode", ["explicit", "import", "no-op"])
+def test_verify_shim_checks_the_live_sampler_binding(monkeypatch, mode):
+    from vllm_musa.omni_compat.adapters import topk_topp_sampler as adapter
+
+    def upstream_apply(logits, k, p):
+        return "upstream"
+
+    def musa_apply(logits, k, p):
+        return "musa"
+
+    sampler = ModuleType("vllm.v1.sample.ops.topk_topp_sampler")
+    sampler.apply_top_k_top_p = upstream_apply
+    adapter.apply(sampler)
+    musa_sampler = ModuleType("vllm_musa.v1.sample.topk_topp_sampler")
+    musa_sampler._apply_top_k_top_p = musa_apply
+    calls = []
+
+    def install_hooks():
+        calls.append(True)
+        if mode != "no-op":
+            sampler.apply_top_k_top_p = musa_apply
+
+    musa_sampler.install_hooks = install_hooks
+    monkeypatch.setitem(sys.modules, sampler.__name__, sampler)
+    monkeypatch.setitem(sys.modules, musa_sampler.__name__, musa_sampler)
+    if mode == "import":
+        sampler.apply_top_k_top_p = musa_apply
+
+    verify = _load_verify_shim()
+    if mode == "no-op":
+        with pytest.raises(RuntimeError, match="did not bind the MUSA"):
+            verify._exercise_sampler_rebind(musa_sampler.__name__)
+    else:
+        verify._exercise_sampler_rebind(musa_sampler.__name__)
+        assert adapter.is_applied(sampler) == ["apply_top_k_top_p"]
+        assert (
+            sampler.apply_top_k_top_p(None, None, None, has_topp_only_rows=True)
+            == "musa"
+        )
+
+    assert len(calls) == (0 if mode == "import" else 1)
 
 
 @pytest.mark.parametrize(
@@ -1733,11 +1879,15 @@ def test_a_skipped_semantics_pass_says_so_in_the_verdict(tmp_path, capsys):
 # --------------------------------------------------------------------------- #
 def _bootstrap(site: Path, body: str, *, version: str = PIN_VERSION) -> dict:
     """Run ``body`` after the ``.pth`` bootstrap, which is what the image runs."""
-    script = textwrap.dedent("""
+    script = (
+        textwrap.dedent("""
         import json, sys
         import vllm_musa_omni_compat_pth  # noqa: F401  -- installs the hook
         result = {}
-        """) + textwrap.dedent(body) + "\nprint('@@' + json.dumps(result))\n"
+        """)
+        + textwrap.dedent(body)
+        + "\nprint('@@' + json.dumps(result))\n"
+    )
     proc = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -1825,7 +1975,8 @@ def test_an_adapter_with_nothing_to_do_does_not_break_the_import(tmp_path):
         site,
         """
         import vllm.v1.sample.ops.topk_topp_sampler as mod
-        result["value"] = list(mod.apply_top_k_top_p("l", 1, 2, has_topp_only_rows=False))
+        result["value"] = list(mod.apply_top_k_top_p("l", """
+        """1, 2, has_topp_only_rows=False))
         result["marker"] = getattr(mod, "__vllm_musa_adapted__", None)
         """,
     )
@@ -1873,7 +2024,8 @@ def test_the_in_package_loader_also_survives_a_satisfied_adapter(tmp_path):
         _stale_pin_site(tmp_path),
         """
         import vllm.v1.sample.ops.topk_topp_sampler as mod
-        result["value"] = list(mod.apply_top_k_top_p("l", 1, 2, has_topp_only_rows=False))
+        result["value"] = list(mod.apply_top_k_top_p("l", """
+        """1, 2, has_topp_only_rows=False))
         result["marker"] = getattr(mod, "__vllm_musa_adapted__", None)
         """,
         version=PIN_VERSION,
@@ -2005,3 +2157,37 @@ def test_a_copied_mm_prefix_marker_does_not_read_as_adapted():
     assert getattr(replacement, adapter.ADAPTED, None) is bridge
     module.compute_mm_prefix_ranges = replacement
     assert adapter.is_applied(module) == []
+
+
+def test_sync_shim_replaces_stale_base_wheel_shim(tmp_path, monkeypatch):
+    """Building on a pre-existing base wheel must pick up this checkout's shim."""
+    spec = importlib.util.spec_from_file_location(
+        "_omni_verify_install",
+        ROOT / "docker" / "omni" / "verify_install.py",
+    )
+    verify_install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify_install)
+
+    site_dir = tmp_path / "site"
+    stale_pkg = site_dir / "vllm_musa" / "omni_compat"
+    _write(site_dir / "vllm_musa" / "__init__.py", "raise RuntimeError('imported')\n")
+    _write(stale_pkg / "table.py", "ENTRIES = ()\n")
+    _write(stale_pkg / "obsolete.py", "DEAD = True\n")
+    _write(stale_pkg / "__pycache__" / "table.cpython-312.pyc", "stale")
+    _write(site_dir / "vllm_musa_omni_compat_pth.py", "# old bootstrap\n")
+    _write(
+        site_dir / "__pycache__" / "vllm_musa_omni_compat_pth.cpython-312.pyc",
+        "stale",
+    )
+
+    monkeypatch.syspath_prepend(str(site_dir))
+    importlib.invalidate_caches()
+    dst_pkg, dst_pth = verify_install.sync_shim(ROOT, purelib_dir=site_dir)
+
+    assert dst_pkg == stale_pkg
+    assert dst_pth == site_dir / "vllm_musa_omni_compat_pth.py"
+    assert not (stale_pkg / "obsolete.py").exists()
+    assert not (stale_pkg / "__pycache__").exists()
+    assert "speculator_config" in (stale_pkg / "table.py").read_text()
+    assert dst_pth.read_text() == (ROOT / "vllm_musa_omni_compat_pth.py").read_text()
+    assert not list((site_dir / "__pycache__").glob("vllm_musa_omni_compat_pth.*.pyc"))

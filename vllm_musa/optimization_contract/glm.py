@@ -14,10 +14,7 @@ from .types import (
 
 def _is_glm5_dsa(model: ModelSignature) -> bool:
     architectures = set(model.outer_architectures or model.architectures)
-    return (
-        "GlmMoeDsaForCausalLM" in architectures
-        or model.model_type == "glm_moe_dsa"
-    )
+    return "GlmMoeDsaForCausalLM" in architectures or model.model_type == "glm_moe_dsa"
 
 
 def resolve_glm_contract(
@@ -31,6 +28,8 @@ def resolve_glm_contract(
     preferred = {
         OptimizationFeature.GLM5_EAGER_MCCL_INIT,
     }
+    if model.dtype == "bfloat16" and model.quantization == "fp8":
+        preferred.add(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     if (
         model.dtype == "bfloat16"
         and model.quantization == "fp8"

@@ -3,10 +3,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 LEARNED_CAPTURE_PATCH = (
-    SERIES / "0125-MUSA-keep-DSV4-learned-indexer-on-graph-capture.patch"
+    SERIES / "0123-MUSA-keep-DSV4-learned-indexer-on-graph-capture.patch"
 )
-DISPATCH_PATCH = SERIES / "0130-MUSA-keep-DSV4-learned-indexer-dispatch.patch"
-GRAPH_PATCH = SERIES / "0131-MUSA-keep-DSV4-learned-indexer-on-graph-decode.patch"
+DISPATCH_PATCH = SERIES / "0128-MUSA-keep-DSV4-learned-indexer-dispatch.patch"
+GRAPH_PATCH = SERIES / "0129-MUSA-keep-DSV4-learned-indexer-on-graph-decode.patch"
 
 
 def test_dsv4_native_indexer_does_not_select_metadata_only_recent_path() -> None:
@@ -17,8 +17,8 @@ def test_dsv4_native_indexer_does_not_select_metadata_only_recent_path() -> None
         in patch
     )
     assert (
-        "-        # top candidate blocks here; later indexers mask their scores with it."
-        in patch
+        "-        # top candidate blocks here; later indexers mask their scores "
+        "with it." in patch
     )
 
 

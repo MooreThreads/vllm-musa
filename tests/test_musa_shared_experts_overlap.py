@@ -4,10 +4,10 @@ import ast
 import contextlib
 import importlib.util
 import sys
+from collections.abc import Callable
 from enum import IntEnum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Callable
 from unittest.mock import Mock
 
 import pytest
@@ -24,10 +24,11 @@ def eligibility(monkeypatch):
     monkeypatch.setitem(sys.modules, name, quantization)
     optimization = ModuleType("vllm_musa.optimization_contract")
     optimization.OptimizationFeature = SimpleNamespace(
-        DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP=object()
+        DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP=object(),
+        GLM5_SHARED_EXPERT_OVERLAP=object(),
     )
-    optimization.prefers_feature = lambda config, feature: (
-        config.contract_prefers_overlap
+    optimization.prefers_feature = lambda config, feature: getattr(
+        config, "contract_prefers_overlap", False
     )
     monkeypatch.setitem(sys.modules, "vllm_musa.optimization_contract", optimization)
     spec = importlib.util.spec_from_file_location(
@@ -51,7 +52,7 @@ def eligibility(monkeypatch):
     return module, config, quantization.MusaW4AFp8MoEMethod()
 
 
-def test_only_the_validated_quant_method_is_enabled(eligibility):
+def test_shared_expert_overlap_uses_contract_policy(eligibility):
     module, config, method = eligibility
     assert module.can_overlap_shared_experts(config, method)
     assert not module.can_overlap_shared_experts(SimpleNamespace(), object())
@@ -67,6 +68,17 @@ def test_contract_is_the_only_policy_gate(eligibility):
     assert module.can_overlap_shared_experts(config, method)
 
 
+@pytest.mark.parametrize("preferred", [True, False])
+def test_glm_overlap_depends_only_on_contract(eligibility, preferred):
+    module, config, _ = eligibility
+    optimization = sys.modules["vllm_musa.optimization_contract"]
+    feature = optimization.OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP
+    prefers = Mock(return_value=preferred)
+    optimization.prefers_feature = prefers
+    assert module.can_overlap_shared_experts(config, object()) is preferred
+    prefers.assert_called_once_with(config, feature)
+
+
 def test_overlap_helper_has_no_environment_gate():
     source = (ROOT / "vllm_musa/model_executor/layers/shared_experts.py").read_text()
     assert "VLLM_MUSA_W4AFP8_SHARED_OVERLAP" not in source
@@ -75,7 +87,6 @@ def test_overlap_helper_has_no_environment_gate():
 
 @pytest.fixture
 def shared():
-    torch = pytest.importorskip("torch")
     source = RUNNER / "shared_experts.py"
     if not source.is_file():
         pytest.skip("Apply the patch series to the optional upstream checkout first")
@@ -107,10 +118,15 @@ def shared():
     current = ["musa-launch-main"]
     auxiliary = object()
     auxiliary_stream = Mock(return_value=auxiliary)
+
+    class Module:
+        def __call__(self, *args):
+            return self.forward(*args)
+
     namespace.update(
         {
             "torch": SimpleNamespace(
-                nn=torch.nn,
+                nn=SimpleNamespace(Module=Module),
                 cuda=SimpleNamespace(
                     Event=Event, stream=lambda _: contextlib.nullcontext()
                 ),
@@ -145,7 +161,7 @@ def shared():
 
     def make(*, enabled=True, dbo=False, internal=False):
         return namespace["SharedExperts"](
-            torch.nn.Identity(),
+            lambda inputs: inputs,
             config,
             dbo,
             lambda: internal,
@@ -159,7 +175,7 @@ def shared():
         events=events,
         order=namespace["SharedExpertsOrder"],
         envs=namespace["envs"],
-        tensor=lambda count: torch.empty(count, 8),
+        tensor=lambda count: SimpleNamespace(shape=(count, 8)),
         auxiliary=auxiliary,
         aux_stream=auxiliary_stream,
     )
@@ -178,11 +194,13 @@ def test_musa_external_overlap_honors_token_threshold_and_opt_in(
 
 
 @pytest.mark.parametrize(
-    "guard", ["sequence_parallel", "threshold", "auxiliary", "dbo"]
+    "guard", ["sequence_parallel", "threshold", "auxiliary", "eplb"]
 )
 def test_existing_execution_guards_remain_effective(shared, guard):
-    experts = shared.make(dbo=guard == "dbo")
-    if guard == "sequence_parallel":
+    experts = shared.make()
+    if guard == "eplb":
+        experts._moe_config.moe_parallel_config.enable_eplb = True
+    elif guard == "sequence_parallel":
         experts._layer.shard_sequence_parallel = True
     elif guard == "threshold":
         shared.envs.VLLM_SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD = 0
