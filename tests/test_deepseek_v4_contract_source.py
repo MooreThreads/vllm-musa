@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -56,14 +58,30 @@ def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
     assert "use_musa_native_indexer" in patch
 
 
+@pytest.mark.parametrize("model", ["deepseek_v4", "deepseek_v41"])
+def test_sparse_prefill_direct_out_gate(model: str) -> None:
+    series = ROOT / "vllm_musa" / "patches" / "series"
+    (patch,) = series.glob("*-MUSA-DSV4.1-SWA-MATE-direct.patch")
+    path = f"vllm/models/{model}/nvidia/flashmla.py"
+    diff = patch.read_text(encoding="utf-8").split(f"+++ b/{path}\n", 1)[1]
+    diff = diff.split("\ndiff --git ", 1)[0]
+    # Compare the resulting code, including context lines retained by the patch.
+    source = " ".join(
+        line[1:].strip() for line in diff.splitlines() if line.startswith((" ", "+"))
+    )
+    assert (
+        "self._allow_sparse_direct_out = ( current_platform.is_musa() "
+        "and self.padded_heads == 64 )"
+    ) in source
+    assert "allow_sparse_direct_out=self._allow_sparse_direct_out," in source
+
+
 def test_mtp_sparse_prefill_fixes_are_bound_at_the_dsv4_owner() -> None:
     patch = _source(
         "vllm_musa/patches/series/"
         "0096-MUSA-preserve-DeepSeek-V4-MTP-sparse-prefill-headroo.patch"
     )
 
-    assert "_allow_dsv4_tp8_mtp_direct_out" in patch
-    assert "allow_dsv4_tp8_mtp_direct_out=" in patch
     assert "_musa_deepseek_v4_mtp_sparse_prefill_reserve_bytes" in patch
     assert "available_kv_cache_memory_bytes - sparse_prefill_reserve" in patch
     assert "current_platform.is_musa()" in patch

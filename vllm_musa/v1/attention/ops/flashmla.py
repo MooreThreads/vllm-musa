@@ -286,8 +286,7 @@ def shared_prefill_compressed_kv_gather(
             and cached_kv.dtype == kv_prefix.dtype
             and cached_kv.device == kv_prefix.device
         ):
-            if not _tensors_overlap(kv_prefix, cached_kv):
-                kv_prefix.copy_(cached_kv)
+            kv_prefix.copy_(cached_kv)
             return
 
     populate(kv_prefix)
