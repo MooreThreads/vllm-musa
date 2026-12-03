@@ -342,7 +342,7 @@ def _has_mate_sparse_direct_out_helpers() -> bool:
     )
 
 
-def _can_use_dsv4_tp8_sparse_direct_out(
+def _can_use_sparse_direct_out(
     q: torch.Tensor,
     kv: torch.Tensor,
     indices: torch.Tensor,
@@ -350,10 +350,10 @@ def _can_use_dsv4_tp8_sparse_direct_out(
     topk_length: torch.Tensor | None,
     out: torch.Tensor | None,
     d_v: int,
-    allow_dsv4_tp8_mtp_direct_out: bool,
+    allow_sparse_direct_out: bool,
 ) -> bool:
     return (
-        allow_dsv4_tp8_mtp_direct_out
+        allow_sparse_direct_out
         and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is None
         and _mate_resolve_num_mps is not None
         and _mate_sparse_model1_kernel is not None
@@ -564,9 +564,7 @@ def _flash_mla_sparse_fwd_direct_out(
         else:
             call_args = exec_args
         executable(*call_args)
-    logger.info_once(
-        "Using caller-owned output for DeepSeek-V4 TP8 MATE sparse prefill."
-    )
+    logger.info_once("Using caller-owned output for DeepSeek-V4 MATE sparse prefill.")
     return out, max_logits, lse
 
 
@@ -591,8 +589,7 @@ def maybe_flash_mla_swa_only_prefill_pack8(
     through to ``flash_mla_sparse_fwd`` direct-out.
     """
     if (
-        _mate_sparse_pack8_fwd is None
-        or local_heads != 8
+        local_heads != 8
         or causal_window <= 0
         or not _is_musa_tensor(q)
         or _is_current_stream_capturing()
@@ -622,6 +619,13 @@ def maybe_flash_mla_swa_only_prefill_pack8(
     ):
         return False
 
+    if _mate_sparse_pack8_fwd is None:
+        logger.warning_once(
+            "MATE pack8 is unavailable (%s); using sparse prefill.",
+            _MATE_SPARSE_PACK8_IMPORT_ERROR,
+        )
+        return False
+
     q_local = q[:, :local_heads, :].contiguous()
     kv_contig = kv.contiguous()
     sink_local = attn_sink[:local_heads].contiguous() if attn_sink is not None else None
@@ -638,7 +642,7 @@ def maybe_flash_mla_swa_only_prefill_pack8(
     )
     out[:, :local_heads, :].copy_(result)
     logger.info_once(
-        "Using MATE flash_mla_sparse_fwd_pack8 for DeepSeek TP8 SWA-only prefill."
+        "Using MATE flash_mla_sparse_fwd_pack8 for SWA-only prefill with 8 local heads."
     )
     return True
 
@@ -652,21 +656,18 @@ def flash_mla_sparse_fwd(
     attn_sink: torch.Tensor | None = None,
     topk_length: torch.Tensor | None = None,
     out: torch.Tensor | None = None,
-    allow_dsv4_tp8_mtp_direct_out: bool = False,
+    allow_sparse_direct_out: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flash_mla = _require_flashmla()
 
-    if (
-        allow_dsv4_tp8_mtp_direct_out
-        and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None
-    ):
+    if allow_sparse_direct_out and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None:
         logger.warning_once(
             "MATE sparse direct-out is unavailable (%s); using the "
             "public FlashMLA path.",
             _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR,
         )
 
-    can_use_direct_out = _can_use_dsv4_tp8_sparse_direct_out(
+    can_use_direct_out = _can_use_sparse_direct_out(
         q,
         kv,
         indices,
@@ -674,7 +675,7 @@ def flash_mla_sparse_fwd(
         topk_length,
         out,
         d_v,
-        allow_dsv4_tp8_mtp_direct_out,
+        allow_sparse_direct_out,
     )
     if can_use_direct_out:
         assert topk_length is not None

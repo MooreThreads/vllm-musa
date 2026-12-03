@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,34 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 
 
-def _use_context(monkeypatch: pytest.MonkeyPatch, context) -> None:
-    import vllm
-    from vllm.platforms import current_platform
-    from vllm.platforms.interface import Platform
-
-    if not hasattr(current_platform, "is_musa"):
-        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
-    try:
-        from vllm import forward_context
-    except Exception:
-        forward_context = ModuleType("vllm.forward_context")
-        monkeypatch.setitem(sys.modules, "vllm.forward_context", forward_context)
-        monkeypatch.setattr(vllm, "forward_context", forward_context, raising=False)
-
-    monkeypatch.setattr(
-        forward_context,
-        "is_forward_context_available",
-        lambda: context is not None,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        forward_context, "get_forward_context", lambda: context, raising=False
-    )
-
-
-def test_same_key_reuses_the_first_plan_of_the_forward(monkeypatch) -> None:
-    pytest.importorskip("vllm")
-    _use_context(monkeypatch, SimpleNamespace())
+def test_same_key_reuses_the_first_plan_of_the_forward(use_forward_context) -> None:
+    use_forward_context(SimpleNamespace())
     first, second, other = object(), object(), object()
 
     assert flashmla.shared_decode_plan((2, 64, 2), first) is first
@@ -50,24 +23,24 @@ def test_same_key_reuses_the_first_plan_of_the_forward(monkeypatch) -> None:
     assert flashmla.shared_decode_plan((2, 64, 4), second) is second
 
 
-def test_each_forward_starts_without_plans(monkeypatch) -> None:
-    pytest.importorskip("vllm")
+def test_each_forward_starts_without_plans(use_forward_context) -> None:
     first, second = object(), object()
-    _use_context(monkeypatch, SimpleNamespace())
+    use_forward_context(SimpleNamespace())
     assert flashmla.shared_decode_plan((0, 64, None), first) is first
 
-    _use_context(monkeypatch, SimpleNamespace())
+    use_forward_context(SimpleNamespace())
     assert flashmla.shared_decode_plan((0, 64, None), second) is second
 
 
-def test_without_a_forward_context_or_plan_nothing_is_shared(monkeypatch) -> None:
-    pytest.importorskip("vllm")
+def test_without_a_forward_context_or_plan_nothing_is_shared(
+    use_forward_context,
+) -> None:
     plan = object()
-    _use_context(monkeypatch, None)
+    use_forward_context(None)
     assert flashmla.shared_decode_plan((0, 64, None), plan) is plan
 
     context = SimpleNamespace()
-    _use_context(monkeypatch, context)
+    use_forward_context(context)
     assert flashmla.shared_decode_plan((0, 64, None), None) is None
     assert flashmla.shared_decode_plan((0, 64, None), plan) is plan
 
@@ -88,8 +61,7 @@ def test_v41_decode_keys_the_plan_by_layer_type_and_cache_layout() -> None:
         assert part in hook
 
 
-def test_global_topk_is_mapped_once_per_key_and_forward(monkeypatch) -> None:
-    pytest.importorskip("vllm")
+def test_global_topk_is_mapped_once_per_key_and_forward(use_forward_context) -> None:
     calls = []
 
     def compute(tag):
@@ -99,15 +71,15 @@ def test_global_topk_is_mapped_once_per_key_and_forward(monkeypatch) -> None:
 
         return run
 
-    _use_context(monkeypatch, SimpleNamespace())
+    use_forward_context(SimpleNamespace())
     assert flashmla.shared_global_topk((2, "layers.2"), compute("a")) == ("a", "a")
     assert flashmla.shared_global_topk((2, "layers.2"), compute("b")) == ("a", "a")
     assert flashmla.shared_global_topk((24, "layers.20"), compute("c")) == ("c", "c")
     assert calls == ["a", "c"]
 
-    _use_context(monkeypatch, SimpleNamespace())
+    use_forward_context(SimpleNamespace())
     assert flashmla.shared_global_topk((2, "layers.2"), compute("d")) == ("d", "d")
-    _use_context(monkeypatch, None)
+    use_forward_context(None)
     assert flashmla.shared_global_topk((2, "layers.2"), compute("e")) == ("e", "e")
     assert calls == ["a", "c", "d", "e"]
 

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -16,39 +15,13 @@ from vllm_musa.v1.attention.ops import flashmla
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-VLLM_ROOT = ROOT / "third_party" / "vllm" / "vllm"
-
-
-def _use_context(monkeypatch: pytest.MonkeyPatch, context: object | None) -> None:
-    import vllm
-    from vllm.platforms import current_platform
-    from vllm.platforms.interface import Platform
-
-    if not hasattr(current_platform, "is_musa"):
-        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
-    try:
-        from vllm import forward_context
-    except Exception:
-        forward_context = ModuleType("vllm.forward_context")
-        monkeypatch.setitem(sys.modules, "vllm.forward_context", forward_context)
-        monkeypatch.setattr(vllm, "forward_context", forward_context, raising=False)
-
-    monkeypatch.setattr(
-        forward_context,
-        "is_forward_context_available",
-        lambda: context is not None,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        forward_context, "get_forward_context", lambda: context, raising=False
-    )
 
 
 def test_shared_prefill_compressed_kv_gather_reuses_latest_source_chunk(
-    monkeypatch: pytest.MonkeyPatch,
+    use_forward_context,
 ) -> None:
     context = SimpleNamespace()
-    _use_context(monkeypatch, context)
+    use_forward_context(context)
     calls: list[str] = []
 
     def make_populate(tag: str, fill_value: float):
@@ -145,6 +118,27 @@ def test_swa_only_pack8_routes_aligned_single_request_to_mate(
         local_heads=8,
         causal_window=128,
     )
+
+
+def test_pack8_import_error_warns_on_eligible_fallback(monkeypatch) -> None:
+    error = ImportError("missing flash_mla_sparse_fwd_pack8")
+    monkeypatch.setattr(flashmla, "_mate_sparse_pack8_fwd", None)
+    monkeypatch.setattr(flashmla, "_MATE_SPARSE_PACK8_IMPORT_ERROR", error)
+    monkeypatch.setattr(flashmla, "_is_musa_tensor", lambda tensor: True)
+    monkeypatch.setattr(flashmla, "_is_current_stream_capturing", lambda: False)
+    q = torch.empty((8, 8, 512), dtype=torch.bfloat16)
+    kv = torch.empty((8, 1, 512), dtype=q.dtype)
+    out = torch.empty_like(q)
+    with patch.object(flashmla.logger, "warning_once") as warn:
+        assert not flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+            q, kv, 0.125, None, out, local_heads=4, causal_window=128
+        )
+        warn.assert_not_called()
+        assert not flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+            q, kv, 0.125, None, out, local_heads=8, causal_window=128
+        )
+        warn.assert_called_once()
+        assert warn.call_args.args[1] is error
 
 
 def test_direct_out_disables_persistence_above_mate_query_limit() -> None:
@@ -302,10 +296,7 @@ def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
 def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() -> None:
     prefill_patch = SERIES / "0226-MUSA-DSV4.1-SWA-MATE-direct.patch"
     prefill_text = prefill_patch.read_text(encoding="utf-8")
-    assert (
-        "allow_dsv4_tp8_mtp_direct_out=self._allow_dsv4_tp8_mtp_direct_out"
-        in prefill_text
-    )
+    assert "allow_sparse_direct_out=self._allow_sparse_direct_out" in prefill_text
     assert "shared_prefill_compressed_kv_gather(" in prefill_text
     assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
     assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
@@ -371,7 +362,7 @@ def test_swa_only_pack8_matches_sparse_fwd_on_musa(
         attn_sink=sink,
         topk_length=topk_lens,
         out=ref_out,
-        allow_dsv4_tp8_mtp_direct_out=True,
+        allow_sparse_direct_out=True,
     )
 
     pack8_out = torch.full_like(q, -7.0)
