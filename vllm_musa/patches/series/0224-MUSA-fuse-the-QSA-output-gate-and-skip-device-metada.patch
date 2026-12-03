@@ -1,4 +1,4 @@
-From 8abb951c9f910a87d4f6d9c0097cc04e2abaec22 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: MUSA-100055 <musa@local>
 Date: Wed, 2 Dec 2026 11:52:35 +0000
 Subject: [PATCH] MUSA: fuse the QSA output gate and skip device metadata

@@ -355,6 +355,7 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0221-MUSA-resolve-the-DeepSelect-top-k-backend.patch` | v0.32 DeepSelect indexer top-k | let `SparseIndexerTopk` resolve `sparse_indexer_topk_backend="deep_select"` on an mp_31 MUSA device and check the logits storage offset there |
 | `0222-MUSA-select-BF16-indexer-logits-with-DeepSelect.patch` | v0.32 DeepSelect indexer top-k | score indexer logits in BF16 with MATE MQA and the Triton paged scorer; with the `deep_select` backend select decode logits through `SparseIndexerTopk` below DeepSelect's row-width limit and pass the backend to the DSV4.1 candidate indexer |
 | `0223-MUSA-group-decode-queries-sharing-indexer-KV-pages.patch` | v0.32 MUSA sparse indexer decode | reuse an indexer KV tile across decode queries from the same request |
+| `0224-MUSA-fuse-the-QSA-output-gate-and-skip-device-metada.patch` | v0.32 MUSA sparse attention | fuse the QSA output gate into the TileLang prefill/decode stores and gate metadata comparisons on explicit host residency |
 
 The GLM5 DSA contract (GLM-5.2 and GLM-5.3) prefers shared expert
 overlap for BF16 models with FP8 quantization, using the existing auxiliary stream
@@ -371,7 +372,7 @@ Candidate-only scoring is selected whenever its width is smaller than the dense
 window, and eligible prefill query rows are sharded across TP ranks. These
 decisions do not require environment-variable overrides.
 
-Currently **223 patches** and **2 upstream entries** in `upstream/`.
+Currently **224 patches** and **2 upstream entries** in `upstream/`.
 
 The candidate is rebased onto vllm-musa `a1153f9f` with the same immutable
 vLLM pin. Independent application of upstream's original 58-patch chain and
