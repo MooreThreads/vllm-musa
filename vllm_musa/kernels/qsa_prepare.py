@@ -716,7 +716,7 @@ def warmup_qsa_prepare(
     else:
         positions = torch.zeros(num_tokens, device=device, dtype=torch.int64)
     q_out = torch.empty(
-        num_tokens, index_heads, index_head_dim, device=device, dtype=dtype
+        num_tokens, index_heads, index_head_dim, device=device, dtype=index_dtype
     )
     state_cache = indexer.raw_key_cache.key_cache
     state_slots = torch.full((num_tokens,), -1, device=device, dtype=torch.int32)
