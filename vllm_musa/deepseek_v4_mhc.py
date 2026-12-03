@@ -1176,6 +1176,8 @@ def _resolve_mhc_pre_big_fuse_config(
     is_decode_like = num_tokens <= 64
     is_mid_prefill = 128 < num_tokens <= 512
 
+    # Prefill selects 128 threads. Delayed mixes_only replay matched the
+    # reference bit-for-bit with this setting. A 32-thread launch is unmeasured.
     threads = 128 if is_tiny_decode else 256 if is_decode_like else 128
     hidden_block = 512 if is_tiny_decode or is_mid_prefill else 1024
     pass_config = (

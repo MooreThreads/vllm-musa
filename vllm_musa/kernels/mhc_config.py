@@ -5,7 +5,7 @@ DSV41_MHC_BROADCAST_HIDDEN_SIZE = 5120
 MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS = 256
 _MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS = 257
 
-# hc_hidden_size -> ((max_tokens, (split_k, block_k, num_warps)), ...), measured
+# projection_k -> ((max_tokens, (split_k, block_k, num_warps)), ...), measured
 # on S5000. Past the last bucket the tensor-core GEMM is as fast.
 _MEASURED_CONFIGS: dict[int, tuple[tuple[int, tuple[int, int, int]], ...]] = {
     16384: ((8, (32, 128, 8)), (12, (32, 64, 4))),
@@ -24,7 +24,7 @@ def mhc_delayed_prefill_mixes_only(num_tokens: int) -> bool:
 
 def mhc_prenorm_fma_config(
     num_tokens: int,
-    hc_hidden_size: int,
+    projection_k: int,
     num_outputs: int,
     *,
     broadcast_input: bool = False,
@@ -34,7 +34,7 @@ def mhc_prenorm_fma_config(
         return None
     if broadcast_input:
         if (
-            hc_hidden_size == DSV41_MHC_BROADCAST_HIDDEN_SIZE
+            projection_k == DSV41_MHC_BROADCAST_HIDDEN_SIZE
             and num_outputs == 24
             and num_tokens <= 12
         ):
@@ -42,7 +42,7 @@ def mhc_prenorm_fma_config(
             # K / block_k = 5120 / 128 = 40 splits, one K tile per program.
             return (40, 128, 4)
         return None
-    for max_tokens, config in _MEASURED_CONFIGS.get(hc_hidden_size, ()):
+    for max_tokens, config in _MEASURED_CONFIGS.get(projection_k, ()):
         if num_tokens <= max_tokens:
             return config
     return None
