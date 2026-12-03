@@ -64,11 +64,13 @@ def test_prefill_matches_decomposed_delayed_seam(
     with monkeypatch.context() as ctx:
         ctx.setattr(mhc, "_mhc_pre_deepgemm_big_fuse_run", full_kernel)
         post, comb, next_pre = mhc._mhc_pre_delayed_big_fuse(residual, *args[4:])
-    layer = mhc._apply_optional_rms_norm(
-        mhc_collapse(residual, kwargs["pre_mix"]),
-        kwargs["norm_weight"],
-        kwargs["norm_eps"],
-    )
+    collapsed = (kwargs["pre_mix"].unsqueeze(-1) * residual.float()).sum(dim=1)
+    layer = torch.nn.functional.rms_norm(
+        collapsed.to(residual.dtype).float(),
+        (residual.shape[-1],),
+        kwargs["norm_weight"].float(),
+        eps=kwargs["norm_eps"],
+    ).to(residual.dtype)
     aux = mhc_collapse(residual) if capture_aux else residual.new_empty((0, 5120))
     expected = (residual, post, comb, layer, next_pre, aux)
 
@@ -84,8 +86,12 @@ def test_prefill_matches_decomposed_delayed_seam(
         *args, **kwargs, capture_aux=capture_aux
     )
     assert completed_modes == [True]
-    for output, reference in zip(actual, expected, strict=True):
-        torch.testing.assert_close(output, reference, rtol=0, atol=0)
+    for i, (output, reference) in enumerate(zip(actual, expected, strict=True)):
+        if i == 3:
+            # Collapse and RMSNorm each round to BF16; the FP32 sums can differ.
+            torch.testing.assert_close(output, reference, rtol=1.6e-2, atol=2e-6)
+        else:
+            torch.testing.assert_close(output, reference, rtol=0, atol=0)
 
 
 def test_256_tokens_keep_decode_path(monkeypatch: pytest.MonkeyPatch) -> None:
