@@ -7,6 +7,8 @@ from __future__ import annotations
 import torch
 from vllm.logger import init_logger
 
+from vllm_musa.kernels.mhc_config import DSV41_MHC_BROADCAST_HIDDEN_SIZE
+
 logger = init_logger(__name__)
 
 
@@ -343,9 +345,11 @@ def _mhc_pre_delayed_with_aux(
 
         aux = mhc_collapse(residual)
     if x is not None and pre_mix is None and residual.dim() == 3:
+        num_tokens, hc_mult, hidden_size = residual.shape
         use_h_projection = (
-            residual.shape[1:] == (4, 5120)
-            and x.shape == (residual.shape[0], 5120)
+            hc_mult == 4
+            and hidden_size == DSV41_MHC_BROADCAST_HIDDEN_SIZE
+            and x.shape == (num_tokens, hidden_size)
             and x.dtype == torch.bfloat16
             and x.device == residual.device
             and x.is_contiguous()

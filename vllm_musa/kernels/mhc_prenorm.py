@@ -13,11 +13,13 @@ from __future__ import annotations
 import torch
 from vllm.triton_utils import tl, triton
 
+from vllm_musa.kernels.mhc_config import DSV41_MHC_BROADCAST_HIDDEN_SIZE
+
 # hc_hidden_size -> ((max_tokens, (split_k, block_k, num_warps)), ...), measured
 # on S5000. Past the last bucket the tensor-core GEMM is as fast.
 _MEASURED_CONFIGS: dict[int, tuple[tuple[int, tuple[int, int, int]], ...]] = {
     # DSv4.1 first layer with a single broadcast embedding.
-    5120: ((12, (40, 128, 4)),),
+    DSV41_MHC_BROADCAST_HIDDEN_SIZE: ((12, (40, 128, 4)),),
     16384: ((8, (32, 128, 8)), (12, (32, 64, 4))),
     20480: ((2, (40, 128, 8)), (5, (40, 64, 8)), (8, (40, 64, 4)), (12, (40, 128, 4))),
 }

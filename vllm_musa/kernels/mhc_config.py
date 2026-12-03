@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: Apache-2.0
+DSV41_MHC_BROADCAST_HIDDEN_SIZE = 5120
