@@ -296,9 +296,6 @@ def test_decode_mhc_prenorm_uses_fp32_fma_partials_for_measured_shapes() -> None
     kernel = _function(MHC_PRENORM, "_mhc_prenorm_fma_kernel")
     assert "tl.dot" not in kernel
     assert "acc += f * x[None, :]" in kernel
-    source = MHC_PRENORM.read_text(encoding="utf-8")
-    assert "16384: ((8, (32, 128, 8)), (12, (32, 64, 4)))" in source
-    assert "20480: ((2, (40, 128, 8))" in source
     wrapper = _function(MHC_PRENORM, "mhc_prenorm_fma")
     assert "split_len % block_k == 0" in wrapper
 

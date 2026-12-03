@@ -562,7 +562,9 @@ def _mhc_pre_delayed_decode_norm_fuse(
         raise NotImplementedError("unsupported delayed mHC pre parameters")
     from vllm_musa.kernels.mhc_prenorm import mhc_prenorm_fma, mhc_prenorm_fma_config
 
-    fma_config = mhc_prenorm_fma_config(num_tokens, projection_k, hc_mult3)
+    fma_config = mhc_prenorm_fma_config(
+        num_tokens, projection_k, hc_mult3, broadcast_input=broadcast_x is not None
+    )
     if fma_config is not None:
         gemm_out_mul, gemm_out_sqrsum = mhc_prenorm_fma(proj_input, fn, fma_config)
     else:

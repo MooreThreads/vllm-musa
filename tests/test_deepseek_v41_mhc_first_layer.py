@@ -18,6 +18,28 @@ def _function(path: Path, name: str) -> str:
     raise AssertionError(f"{name} not found in {path}")
 
 
+@pytest.mark.parametrize(
+    ("tokens", "width", "outputs", "broadcast", "expected"),
+    [
+        (1, 5120, 24, True, (40, 128, 4)),
+        (12, 5120, 24, True, (40, 128, 4)),
+        (13, 5120, 24, True, None),
+        (1, 5120, 24, False, None),
+        (1, 5120, 16, True, None),
+        (1, 16384, 24, False, (32, 128, 8)),
+        (12, 16384, 24, False, (32, 64, 4)),
+        (1, 20480, 24, False, (40, 128, 8)),
+    ],
+)
+def test_prenorm_projection_config(tokens, width, outputs, broadcast, expected):
+    from vllm_musa.kernels.mhc_config import mhc_prenorm_fma_config
+
+    assert (
+        mhc_prenorm_fma_config(tokens, width, outputs, broadcast_input=broadcast)
+        == expected
+    )
+
+
 def test_first_layer_runs_the_decode_fuse_with_the_identity_pre_mix() -> None:
     entry = _function(MHC, "mhc_pre_delayed_musa")
     first = entry.index("if x is None and pre_mix is None and residual.dim() == 3:")

@@ -13,17 +13,9 @@ from __future__ import annotations
 import torch
 from vllm.triton_utils import tl, triton
 
-from vllm_musa.kernels.mhc_config import DSV41_MHC_BROADCAST_HIDDEN_SIZE
-
-# hc_hidden_size -> ((max_tokens, (split_k, block_k, num_warps)), ...), measured
-# on S5000. Past the last bucket the tensor-core GEMM is as fast.
-_MEASURED_CONFIGS: dict[int, tuple[tuple[int, tuple[int, int, int]], ...]] = {
-    # DSv4.1 first layer with a single broadcast embedding.
-    DSV41_MHC_BROADCAST_HIDDEN_SIZE: ((12, (40, 128, 4)),),
-    16384: ((8, (32, 128, 8)), (12, (32, 64, 4))),
-    20480: ((2, (40, 128, 8)), (5, (40, 64, 8)), (8, (40, 64, 4)), (12, (40, 128, 4))),
-}
-_MAX_OUTPUTS = 32
+from vllm_musa.kernels.mhc_config import (
+    mhc_prenorm_fma_config as mhc_prenorm_fma_config,
+)
 
 
 @triton.jit
@@ -60,18 +52,6 @@ def _mhc_prenorm_fma_kernel(
     row = split * num_tokens + token
     tl.store(out_mul_ptr + row * N + offs_n, tl.sum(acc, axis=1), mask=n_mask)
     tl.store(out_sqrsum_ptr + row, tl.sum(sqr, axis=0))
-
-
-def mhc_prenorm_fma_config(
-    num_tokens: int, hc_hidden_size: int, num_outputs: int
-) -> tuple[int, int, int] | None:
-    """Measured (split_k, block_k, num_warps), or None when the GEMM should run."""
-    if num_tokens <= 0 or num_outputs > _MAX_OUTPUTS:
-        return None
-    for max_tokens, config in _MEASURED_CONFIGS.get(hc_hidden_size, ()):
-        if num_tokens <= max_tokens:
-            return config
-    return None
 
 
 def mhc_prenorm_fma(
