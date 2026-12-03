@@ -256,7 +256,14 @@ def test_kv_rope_insert_only_trims_padded_slots_without_dummy_q(
 def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rk._ZERO_PADDED_Q_BUFFERS.clear()
+    monkeypatch.setattr(rk, "_ZERO_PADDED_Q_BUFFERS", {})
+    stream = SimpleNamespace(musa_stream=1)
+    monkeypatch.setattr(
+        torch,
+        "musa",
+        SimpleNamespace(current_stream=lambda device: stream),
+        raising=False,
+    )
     monkeypatch.setattr(rk, "_is_current_stream_capturing", lambda: False)
 
     seen_grids: list[tuple[int, int]] = []
@@ -275,26 +282,31 @@ def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
     positions = torch.arange(64, dtype=torch.int64)
     cos_sin = torch.zeros((128, 64), dtype=torch.float32)
 
-    out = rk.rope_kv_insert(
-        q, kv, kv_cache, slots, positions, cos_sin, 1e-6, 32, 64, False
-    )
+    args = (q, kv, kv_cache, slots, positions, cos_sin, 1e-6, 32, 64, False)
+    out = rk.rope_kv_insert(*args)
     assert out.shape == (64, 64, 512)
     assert torch.all(out[:, 8:, :] == 0)
     # 8 real heads (HEADS=1 for N=64) + 1 KV block = 9 blocks/token instead of 65!
     assert seen_grids == [(64, 9)]
 
+    stream.musa_stream = 2
+    out_second_stream = rk.rope_kv_insert(*args)
+    assert out_second_stream.data_ptr() != out.data_ptr()
+    stream.musa_stream = 1
+    assert rk.rope_kv_insert(*args).data_ptr() == out.data_ptr()
+
     # During graph capture, fall back to fresh per-call output and full 64-head write.
     seen_grids.clear()
     monkeypatch.setattr(rk, "_is_current_stream_capturing", lambda: True)
-    out_captured = rk.rope_kv_insert(
-        q, kv, kv_cache, slots, positions, cos_sin, 1e-6, 32, 64, False
-    )
+    out_captured = rk.rope_kv_insert(*args)
     assert out_captured.data_ptr() != out.data_ptr()
     assert seen_grids == [(64, 65)]
 
 
 def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() -> None:
-    prefill_patch = SERIES / "0226-MUSA-DSV4.1-SWA-MATE-direct.patch"
+    (prefill_patch,) = SERIES.glob(
+        "[0-9][0-9][0-9][0-9]-MUSA-DSV4.1-SWA-MATE-direct.patch"
+    )
     prefill_text = prefill_patch.read_text(encoding="utf-8")
     assert "allow_sparse_direct_out=self._allow_sparse_direct_out" in prefill_text
     assert "shared_prefill_compressed_kv_gather(" in prefill_text
@@ -302,7 +314,7 @@ def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() ->
     assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
     assert "if current_platform.is_rocm() or current_platform.is_musa()" in prefill_text
 
-    kv_patch = SERIES / "0227-MUSA-DSV4-SWA-KV-only-insert.patch"
+    (kv_patch,) = SERIES.glob("[0-9][0-9][0-9][0-9]-MUSA-DSV4-SWA-KV-only-insert.patch")
     kv_text = kv_patch.read_text(encoding="utf-8")
     assert "_musa_custom_ops.deepseek_v4_kv_rope_insert(" in kv_text
     assert "-    dummy_q = torch.zeros(" in kv_text

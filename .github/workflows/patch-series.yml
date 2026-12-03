@@ -145,3 +145,11 @@ jobs:
             tests/test_deepseek_v41_mhc_first_layer.py
       - name: Check shared-expert overlap policies
         run: python -m pytest -q tests/test_musa_shared_experts_overlap.py
+      - name: Check DeepSeek V4.1 SWA contracts on CPU
+        env:
+          PYTHONPATH: third_party/vllm
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
+            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
+          python -m pip install numpy psutil pyzmq urllib3 msgspec regex
+          python -m pytest -q tests/test_dsv41_swa_optimizations.py

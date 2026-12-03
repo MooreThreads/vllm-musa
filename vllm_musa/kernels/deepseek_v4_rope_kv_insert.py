@@ -30,7 +30,7 @@ _SCALE_BYTES = 8
 _CONFIGS = ((16, 2, 4), (1 << 62, 1, 2))
 _REUSE_ZERO_TAIL_MIN_TOKENS = 32
 _ZERO_PADDED_Q_BUFFERS: dict[
-    tuple[torch.device, torch.dtype, int, int], torch.Tensor
+    tuple[torch.device, int, torch.dtype, int, int], torch.Tensor
 ] = {}
 
 
@@ -59,7 +59,9 @@ def _get_eager_zero_padded_q_out(
         or _is_current_stream_capturing()
     ):
         return None
-    key = (device, dtype, in_heads, out_heads)
+    # Reuse is ordered on one stream. Concurrent streams need separate storage.
+    stream_id = torch.musa.current_stream(device).musa_stream
+    key = (device, stream_id, dtype, in_heads, out_heads)
     buf = _ZERO_PADDED_Q_BUFFERS.get(key)
     if buf is None or buf.shape[0] < num_tokens:
         buf = torch.zeros(
