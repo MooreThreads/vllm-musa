@@ -116,6 +116,7 @@ def _qsa_prefill_kernel(
     dtype: str,
     threads: int,
     dup: int,
+    with_gate: bool,
 ):
     num_tiles = (topk + block_n - 1) // block_n
     block_m = _PREFILL_BLOCK_M
@@ -154,6 +155,7 @@ def _qsa_prefill_kernel(
         token_to_req: T.Tensor((num_rows,), "int32"),
         positions: T.Tensor((num_rows,), "int64"),
         dense_below: T.int32,
+        output_gate: T.Tensor((num_rows, group_size, head_dim), dtype),
         out: T.Tensor((num_rows, group_size, head_dim), dtype),
     ):
         with T.Kernel(num_rows, threads=threads) as row:
@@ -272,7 +274,10 @@ def _qsa_prefill_kernel(
 
             for m, d in T.Parallel(block_m, head_dim):
                 if live and m < group_size:
-                    out[row, m, d] = T.cast(
+                    # Round to the storage dtype first, then gate in FP32, the
+                    # same order as the Triton epilogue and the old separate
+                    # ``_apply_qsa_output_gate``.
+                    rounded = T.cast(
                         T.if_then_else(
                             lrun[m] > 0.0,
                             acc_frag[m, d] / T.max(lrun[m], 1.0e-20),
@@ -280,6 +285,14 @@ def _qsa_prefill_kernel(
                         ),
                         dtype,
                     )
+                    if with_gate:
+                        gate = T.cast(output_gate[row, m, d], "float32")
+                        out[row, m, d] = T.cast(
+                            T.cast(rounded, "float32") * (1.0 / (1.0 + T.exp(-gate))),
+                            dtype,
+                        )
+                    else:
+                        out[row, m, d] = rounded
 
     return qsa_prefill
 
@@ -463,6 +476,7 @@ def _qsa_merge_kernel(
     num_splits: int,
     dtype: str,
     threads: int,
+    with_gate: bool,
 ):
     block_m = _BLOCK_M
     num_rows = T.dynamic("num_rows")
@@ -471,6 +485,7 @@ def _qsa_merge_kernel(
     def qsa_merge(
         partial_o: T.Tensor((num_splits, num_rows, block_m, head_dim), "float32"),
         partial_l: T.Tensor((num_splits, num_rows, block_m), "float32"),
+        output_gate: T.Tensor((num_rows, group_size, head_dim), dtype),
         out: T.Tensor((num_rows, group_size, head_dim), dtype),
     ):
         with T.Kernel(num_rows, threads=threads) as row:
@@ -495,17 +510,67 @@ def _qsa_merge_kernel(
                     )
             for m, d in T.Parallel(block_m, head_dim):
                 if m < group_size:
-                    out[row, m, d] = T.cast(
+                    rounded = T.cast(
                         T.if_then_else(lsum[m] > 0.0, acc[m, d] / lsum[m], 0.0),
                         dtype,
                     )
+                    if with_gate:
+                        gate = T.cast(output_gate[row, m, d], "float32")
+                        out[row, m, d] = T.cast(
+                            T.cast(rounded, "float32") * (1.0 / (1.0 + T.exp(-gate))),
+                            dtype,
+                        )
+                    else:
+                        out[row, m, d] = rounded
 
     return qsa_merge
+
+
+@functools.lru_cache(maxsize=16)
+@tilelang.jit(
+    target="musa",
+    pass_configs=_PASS_CONFIGS,
+    compile_flags=MUSA_COMPILE_FLAGS,
+)
+def _qsa_gate_rows_kernel(
+    group_size: int,
+    head_dim: int,
+    dtype: str,
+    threads: int,
+):
+    """Gate in place the rows a dense kernel wrote before the sparse kernel.
+
+    Prefill sends the causal-prefix rows to FlashAttention, which has no gate
+    epilogue, and leaves the sparse rows to the TileLang kernel. This pass keeps
+    the gate on the dense rows without a second launch per sigmoid/multiply: one
+    program per row, skipped when the row is sparse.
+    """
+    num_rows = T.dynamic("num_rows")
+
+    @T.prim_func
+    def qsa_gate_rows(
+        out: T.Tensor((num_rows, group_size, head_dim), dtype),
+        output_gate: T.Tensor((num_rows, group_size, head_dim), dtype),
+        positions: T.Tensor((num_rows,), "int64"),
+        gate_below: T.int32,
+    ):
+        with T.Kernel(num_rows, threads=threads) as row:
+            if positions[row] < T.cast(gate_below, "int64"):
+                for m, d in T.Parallel(group_size, head_dim):
+                    gate = T.cast(output_gate[row, m, d], "float32")
+                    out[row, m, d] = T.cast(
+                        T.cast(out[row, m, d], "float32")
+                        * (1.0 / (1.0 + T.exp(-gate))),
+                        dtype,
+                    )
+
+    return qsa_gate_rows
 
 
 _qsa_prefill_kernel.mode = "lazy"
 _qsa_decode_kernel.mode = "lazy"
 _qsa_merge_kernel.mode = "lazy"
+_qsa_gate_rows_kernel.mode = "lazy"
 
 # Split-k scratch, keyed so a captured decode graph always sees the same buffers.
 # A captured graph bakes in the addresses it ran on, so the buffers warmed before
@@ -547,7 +612,7 @@ def _shape_args(q, k_cache, logical_indices, prefill=False):
     )
 
 
-def _compile_all(prefill_args, decode_args, num_splits=_DECODE_SPLITS):
+def _compile_all(prefill_args, decode_args, num_splits=_DECODE_SPLITS, with_gate=True):
     """Compile every kernel for this signature.
 
     TileLang compiles on the first call for a given signature and a first call
@@ -556,9 +621,11 @@ def _compile_all(prefill_args, decode_args, num_splits=_DECODE_SPLITS):
     The jit wrappers are memoized, so repeat calls are free.
     """
     group_size, head_dim, dtype = decode_args[0], decode_args[1], decode_args[5]
-    _qsa_prefill_kernel(*prefill_args)
+    _qsa_prefill_kernel(*prefill_args, with_gate)
     _qsa_decode_kernel(*decode_args, num_splits)
-    _qsa_merge_kernel(group_size, head_dim, num_splits, dtype, _THREADS)
+    _qsa_merge_kernel(group_size, head_dim, num_splits, dtype, _THREADS, with_gate)
+    if with_gate:
+        _qsa_gate_rows_kernel(group_size, head_dim, dtype, _THREADS)
 
 
 def qsa_dense_layout(
@@ -611,6 +678,7 @@ def qsa_prefill_attention_v2(
     dense_layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     max_query_len: int = 0,
     max_seq_len: int = 0,
+    output_gate: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Sparse prefill attention.
 
@@ -623,7 +691,12 @@ def qsa_prefill_attention_v2(
     if num_rows == 0:
         return out
     shape_args = _shape_args(q, k_cache, logical_indices, prefill=True)
-    _compile_all(shape_args, _shape_args(q, k_cache, logical_indices))
+    with_gate = output_gate is not None
+    _compile_all(
+        shape_args,
+        _shape_args(q, k_cache, logical_indices),
+        with_gate=with_gate,
+    )
     width = logical_indices.shape[1] - 1
     dense_below = 0
     if (
@@ -646,12 +719,20 @@ def qsa_prefill_attention_v2(
             causal=True,
             out=out,
         )
+        if with_gate:
+            # FlashAttention has no gate epilogue. Gate only the rows it wrote
+            # (positions below the sparse width) with one fused pass; the
+            # TileLang store below gates the sparse rows itself.
+            gate_rows = _qsa_gate_rows_kernel(
+                shape_args[0], shape_args[1], shape_args[5], _THREADS
+            )
+            gate_rows(out, output_gate, positions[:num_rows], width)
         if 0 < max_seq_len <= width:
             return out
         dense_below = width
     else:
         positions = torch.zeros(num_rows, dtype=torch.int64, device=q.device)
-    kernel = _qsa_prefill_kernel(*shape_args)
+    kernel = _qsa_prefill_kernel(*shape_args, with_gate)
     # The upstream forward canonicalizes the singleton KV-head stride to 0;
     # TileLang takes dense tensors, so drop the singleton dim (a view).
     kernel(
@@ -663,6 +744,7 @@ def qsa_prefill_attention_v2(
         token_to_req,
         positions[:num_rows],
         dense_below,
+        output_gate if with_gate else out,
         out,
     )
     return out
@@ -706,6 +788,7 @@ def qsa_decode_attention(
     token_to_req: torch.Tensor,
     out: torch.Tensor,
     num_splits: int = _DECODE_SPLITS,
+    output_gate: torch.Tensor | None = None,
 ) -> torch.Tensor:
     num_rows = q.shape[0]
     if num_rows == 0:
@@ -713,10 +796,12 @@ def qsa_decode_attention(
     group_size = q.shape[1] // k_cache.shape[2]
     head_dim = q.shape[2]
     shape_args = _shape_args(q, k_cache, logical_indices)
+    with_gate = output_gate is not None
     _compile_all(
         _shape_args(q, k_cache, logical_indices, prefill=True),
         shape_args,
         num_splits,
+        with_gate,
     )
     partial_o, partial_l = _split_scratch(num_rows, head_dim, q.device, num_splits)
     split = _qsa_decode_kernel(*shape_args, num_splits)
@@ -731,9 +816,14 @@ def qsa_decode_attention(
         partial_l,
     )
     merge = _qsa_merge_kernel(
-        group_size, head_dim, num_splits, tilelang_dtype(q.dtype), _THREADS
+        group_size,
+        head_dim,
+        num_splits,
+        tilelang_dtype(q.dtype),
+        _THREADS,
+        with_gate,
     )
-    merge(partial_o, partial_l, out)
+    merge(partial_o, partial_l, output_gate if with_gate else out, out)
     return out
 
 
@@ -745,6 +835,7 @@ def prewarm_qsa_kernels(
     dtype: torch.dtype,
     decode_rows: tuple = (),
     num_splits: int = _DECODE_SPLITS,
+    with_gate: bool = True,
 ) -> None:
     """Compile the kernels and allocate the split-k scratch ahead of capture.
 
@@ -779,6 +870,7 @@ def prewarm_qsa_kernels(
             _DUP,
         ),
         num_splits,
+        with_gate,
     )
     if not hasattr(torch, "musa"):
         return
