@@ -301,49 +301,6 @@ def mhc_pre_delayed_musa(
     norm_eps: float = 1e-6,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """mHC pre with a carried pre-mix; returns the next pre-mix as well."""
-    outputs, _ = _mhc_pre_delayed_with_aux(
-        residual,
-        fn,
-        hc_scale,
-        hc_base,
-        rms_eps,
-        hc_pre_eps,
-        hc_sinkhorn_eps,
-        hc_post_mult_value,
-        sinkhorn_repeat,
-        pre_mix,
-        x,
-        norm_weight,
-        norm_eps,
-        capture_aux=False,
-    )
-    return outputs
-
-
-def _mhc_pre_delayed_with_aux(
-    residual: torch.Tensor,
-    fn: torch.Tensor,
-    hc_scale: torch.Tensor,
-    hc_base: torch.Tensor,
-    rms_eps: float,
-    hc_pre_eps: float,
-    hc_sinkhorn_eps: float,
-    hc_post_mult_value: float,
-    sinkhorn_repeat: int,
-    pre_mix: torch.Tensor | None = None,
-    x: torch.Tensor | None = None,
-    norm_weight: torch.Tensor | None = None,
-    norm_eps: float = 1e-6,
-    *,
-    capture_aux: bool,
-) -> tuple[
-    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor | None
-]:
-    aux = None
-    if capture_aux:
-        from vllm_musa.kernels.mhc_collapse import mhc_collapse
-
-        aux = mhc_collapse(residual)
     if x is not None and pre_mix is None and residual.dim() == 3:
         num_tokens, hc_mult, hidden_size = residual.shape
         use_h_projection = (
@@ -375,7 +332,7 @@ def _mhc_pre_delayed_with_aux(
                     norm_weight,
                     norm_eps,
                     broadcast_x=x if use_h_projection else None,
-                ), aux
+                )
             except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
                 logger.warning_once(
                     "Broadcast delayed mHC decode norm-fuse unavailable: %s",
@@ -402,7 +359,7 @@ def _mhc_pre_delayed_with_aux(
                     identity,
                     norm_weight,
                     norm_eps,
-                ), aux
+                )
             except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
                 logger.warning_once(
                     "Fused first-layer mHC decode pre unavailable: %s", exc
@@ -424,7 +381,7 @@ def _mhc_pre_delayed_with_aux(
                 pre_mix,
                 norm_weight,
                 norm_eps,
-            ), aux
+            )
         except (ImportError, OSError, NotImplementedError, RuntimeError) as exc:
             logger.warning_once("Fused delayed mHC decode pre unavailable: %s", exc)
     fused = None
@@ -479,7 +436,7 @@ def _mhc_pre_delayed_with_aux(
         comb.contiguous(),
         layer_input.contiguous(),
         next_pre_mix.contiguous(),
-    ), aux
+    )
 
 
 _IDENTITY_PRE_MIX: dict[tuple[torch.device, int], torch.Tensor] = {}
@@ -725,7 +682,13 @@ def mhc_fused_post_pre_delayed_musa(
     """mHC post followed by the next delayed mHC pre; the last output is the
     BF16 mean over the post-mapped streams when ``capture_aux`` is set."""
     residual_cur = mhc_post_musa(x, residual, post_layer_mix, comb_res_mix)
-    (post, comb, layer_input, next_pre_mix), aux = _mhc_pre_delayed_with_aux(
+    if capture_aux:
+        from vllm_musa.kernels.mhc_collapse import mhc_collapse
+
+        aux = mhc_collapse(residual_cur)
+    else:
+        aux = residual_cur.new_empty((0, residual_cur.shape[-1]))
+    post, comb, layer_input, next_pre_mix = mhc_pre_delayed_musa(
         residual_cur,
         fn,
         hc_scale,
@@ -738,10 +701,7 @@ def mhc_fused_post_pre_delayed_musa(
         pre_mix=pre_mix,
         norm_weight=norm_weight,
         norm_eps=norm_eps,
-        capture_aux=capture_aux,
     )
-    if aux is None:
-        aux = residual_cur.new_empty((0, residual_cur.shape[-1]))
     return residual_cur, post, comb, layer_input, next_pre_mix, aux
 
 

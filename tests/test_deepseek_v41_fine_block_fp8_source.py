@@ -200,7 +200,7 @@ def test_delayed_mhc_decode_fuse_needs_carried_pre_mix_and_norm() -> None:
     assert "pre_mix is None or norm_weight is None" in gate
     assert "hidden_size % 1024 == 0" in gate
     assert "num_tokens <= _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS" in gate
-    entry = _function(MHC, "_mhc_pre_delayed_with_aux")
+    entry = _function(MHC, "mhc_pre_delayed_musa")
     assert entry.index("_mhc_pre_delayed_decode_norm_fuse(") < entry.index(
         "_mhc_pre_delayed_big_fuse("
     )

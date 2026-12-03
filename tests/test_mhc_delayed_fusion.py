@@ -106,6 +106,7 @@ def test_256_tokens_keep_decode_path(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_first_layer_h_projection_replay(tokens, monkeypatch):
     args, kwargs = _inputs(tokens)
     import torch
+    from vllm.model_executor.kernels.mhc.torch import mhc_pre_delayed_torch
 
     import vllm_musa.deepseek_v4_mhc as mhc
 
@@ -145,3 +146,18 @@ def test_first_layer_h_projection_replay(tokens, monkeypatch):
                 torch.testing.assert_close(a, b, rtol=0, atol=0)
             else:
                 torch.testing.assert_close(a, b, rtol=2e-5, atol=2e-6)
+
+        post, comb, layer, pre = mhc_pre_delayed_torch(residual, fn, *args[5:], x=x)
+        normed = torch.nn.functional.rms_norm(
+            layer.float(),
+            (layer.shape[-1],),
+            kwargs["norm_weight"].float(),
+            eps=kwargs["norm_eps"],
+        ).to(layer.dtype)
+        torch.testing.assert_close(actual[2], normed, rtol=8e-3, atol=0)
+        # Above 12 tokens the projection uses DeepGEMM's TF32 prenorm.
+        mix_rtol = 2e-5 if tokens <= 12 else 2e-3
+        for a, b in zip(
+            (actual[0], actual[1], actual[3]), (post, comb, pre), strict=True
+        ):
+            torch.testing.assert_close(a, b, rtol=mix_rtol, atol=2e-6)
