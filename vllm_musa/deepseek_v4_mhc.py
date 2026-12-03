@@ -7,7 +7,12 @@ from __future__ import annotations
 import torch
 from vllm.logger import init_logger
 
-from vllm_musa.kernels.mhc_config import DSV41_MHC_BROADCAST_HIDDEN_SIZE
+from vllm_musa.kernels.mhc_config import (
+    DSV41_MHC_BROADCAST_HIDDEN_SIZE,
+    MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS,
+    mhc_decode_norm_fuse_supports_tokens,
+    mhc_delayed_prefill_mixes_only,
+)
 
 logger = init_logger(__name__)
 
@@ -495,7 +500,7 @@ def _identity_pre_mix(residual: torch.Tensor) -> torch.Tensor | None:
         if _stream_is_capturing():
             return None
         identity = torch.zeros(
-            (max(num_tokens, _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS), hc_mult),
+            (max(num_tokens, MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS), hc_mult),
             dtype=torch.float32,
             device=residual.device,
         )
@@ -516,7 +521,7 @@ def _mhc_pre_delayed_decode_norm_fuse_supported(
         residual.device.type == "musa"
         and residual.dtype == torch.bfloat16
         and residual.is_contiguous()
-        and 0 < num_tokens <= _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
+        and mhc_decode_norm_fuse_supports_tokens(num_tokens)
         and hc_mult == 4
         and hidden_size % 1024 == 0
         and pre_mix.shape == (num_tokens, hc_mult)
@@ -649,7 +654,7 @@ def _mhc_pre_delayed_big_fuse(
         hc_sinkhorn_eps,
         hc_post_mult_value,
         sinkhorn_repeat,
-        mixes_only=num_tokens >= _MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS,
+        mixes_only=mhc_delayed_prefill_mixes_only(num_tokens),
     )
     rms = torch.rsqrt(sqrsum.sum(dim=0) / float(hc_mult * hidden_size) + rms_eps)
     pre_logits = mixes[:, :, :hc_mult].sum(dim=0) * rms.unsqueeze(-1) * hc_scale[0]
@@ -1424,18 +1429,12 @@ def _mhc_pre_deepgemm_big_fuse_run(
     return post_mix, comb_mix, layer_input, gemm_out_mul, gemm_out_sqrsum
 
 
-# The fused kernel runs one block per token; 256 tokens covers 51 DSpark-4
-# decode requests. Above that the unfused path with split-K 32 is faster.
-_MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS = 256
-_MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS = 257
-
-
 def _mhc_pre_decode_norm_fuse_split_k(num_tokens: int, hc_hidden_size: int) -> int:
     # The generic table drops to split-K 8 above 128 tokens, which is slower for
     # the fused reduction than 16.
     if (
         hc_hidden_size == 16384
-        and 64 < num_tokens <= _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
+        and 64 < num_tokens <= MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
     ):
         return 16
     return _get_mhc_pre_deepgemm_split_k(num_tokens, hc_hidden_size)
@@ -1451,7 +1450,7 @@ def _mhc_pre_decode_norm_fuse_supported(
         and residual_flat.device.type == "musa"
         and residual_flat.dtype == torch.bfloat16
         and residual_flat.is_contiguous()
-        and 0 < num_tokens <= _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
+        and mhc_decode_norm_fuse_supports_tokens(num_tokens)
         and hc_mult == 4
         and hidden_size == 4096
         and norm_weight.shape == (hidden_size,)

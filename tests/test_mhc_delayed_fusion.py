@@ -4,6 +4,20 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.mark.parametrize(
+    ("tokens", "decode_norm_fuse", "prefill_mixes_only"),
+    [(0, False, False), (256, True, False), (257, False, True)],
+)
+def test_delayed_dispatch_boundary(tokens, decode_norm_fuse, prefill_mixes_only):
+    from vllm_musa.kernels.mhc_config import (
+        mhc_decode_norm_fuse_supports_tokens,
+        mhc_delayed_prefill_mixes_only,
+    )
+
+    assert mhc_decode_norm_fuse_supports_tokens(tokens) is decode_norm_fuse
+    assert mhc_delayed_prefill_mixes_only(tokens) is prefill_mixes_only
+
+
 def _inputs(tokens):
     torch = pytest.importorskip("torch")
     if not hasattr(torch, "musa") or not torch.musa.is_available():

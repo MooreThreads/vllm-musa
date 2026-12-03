@@ -501,6 +501,9 @@ def mhc_pre_big_fuse_kernel(
             comb_mix: T.Tensor((num_tokens, hc_mult * hc_mult), T.float32),
             layer_input: T.Tensor((num_tokens, layer_width), T.bfloat16),
         ):
+            # mixes_only uses the first warp. The default 128-thread launch
+            # matched the reference bit-for-bit in delayed-prefill replay.
+            # A 32-thread launch has not been benchmarked for this path.
             with T.Kernel(num_tokens, threads=threads) as token_id:
                 mixes_shared = T.alloc_shared((hc_mult3,), T.float32)
                 pre_mix_shared = T.alloc_shared((hc_mult,), T.float32)

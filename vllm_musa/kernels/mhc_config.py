@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 DSV41_MHC_BROADCAST_HIDDEN_SIZE = 5120
+# One block per token covers 51 DSpark-4 decode requests at 256 tokens.
+# Above that, the unfused path with split-K 32 is faster.
+MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS = 256
+_MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS = 257
 
 # hc_hidden_size -> ((max_tokens, (split_k, block_k, num_warps)), ...), measured
 # on S5000. Past the last bucket the tensor-core GEMM is as fast.
@@ -8,6 +12,14 @@ _MEASURED_CONFIGS: dict[int, tuple[tuple[int, tuple[int, int, int]], ...]] = {
     20480: ((2, (40, 128, 8)), (5, (40, 64, 8)), (8, (40, 64, 4)), (12, (40, 128, 4))),
 }
 _MAX_OUTPUTS = 32
+
+
+def mhc_decode_norm_fuse_supports_tokens(num_tokens: int) -> bool:
+    return 0 < num_tokens <= MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS
+
+
+def mhc_delayed_prefill_mixes_only(num_tokens: int) -> bool:
+    return num_tokens >= _MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS
 
 
 def mhc_prenorm_fma_config(
