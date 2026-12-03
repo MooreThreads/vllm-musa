@@ -357,6 +357,8 @@ source-level and MUSA long-context graph/model regression before inclusion.
 | `0223-MUSA-group-decode-queries-sharing-indexer-KV-pages.patch` | v0.32 MUSA sparse indexer decode | reuse an indexer KV tile across decode queries from the same request |
 | `0224-MUSA-fuse-Qwen4Exp-mHC-down-projection-SiLU.patch` | v0.32 MUSA Qwen4Exp decode | fuse the Qwen4Exp mHC down projection with the SiLU/injection epilogue for single-token decode |
 | `0225-MUSA-port-the-fused-QSA-prepare-to-MUSA.patch` | v0.32 MUSA Qwen4Exp decode | run the QSA indexer prepare in one Triton kernel per layer (indexer Q/K norm and RoPE, compression-group pooling, raw and compressed cache row writes, plus the main-attention QK-norm/RoPE/gate/KV write) instead of the ~16-launch unfused chain |
+| `0226-MUSA-DSV4.1-SWA-MATE-direct.patch` | v0.32 DeepSeek-V4.1 SWA prefill | enable MATE `flash_mla_sparse_fwd` caller-owned direct-out and `flash_mla_sparse_fwd_pack8` SWA-only routing on MUSA TP8, route MUSA `dequantize_and_gather_k_cache_triton` to the one-pass kernel, share dequantized compressed KV prefix gathers across same-source consumer layers, and skip unused paged `prefill_swa_indices` builds on FlashMLA |
+| `0227-MUSA-DSV4-SWA-KV-only-insert.patch` | v0.32 DeepSeek-V4/V4.1 SWA KV insert | route MUSA `forward_kv` and DSpark context SWA KV insertion to `deepseek_v4_kv_rope_insert` without allocating or rotating a zero query |
 
 The GLM5 DSA contract (GLM-5.2 and GLM-5.3) prefers shared expert
 overlap for BF16 models with FP8 quantization, using the existing auxiliary stream
@@ -373,7 +375,7 @@ Candidate-only scoring is selected whenever its width is smaller than the dense
 window, and eligible prefill query rows are sharded across TP ranks. These
 decisions do not require environment-variable overrides.
 
-Currently **225 patches** and **2 upstream entries** in `upstream/`.
+Currently **227 patches** and **2 upstream entries** in `upstream/`.
 
 The candidate is rebased onto vllm-musa `a1153f9f` with the same immutable
 vLLM pin. Independent application of upstream's original 58-patch chain and

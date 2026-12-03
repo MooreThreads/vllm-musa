@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Wed, 2 Dec 2026 20:18:06 +0800
+Subject: [PATCH] MUSA: DSV4.1 SWA MATE direct
+
+---
+ vllm/models/deepseek_v4/nvidia/flashmla.py    | 48 ++++++----
+ .../deepseek_v41/common/ops/cache_utils.py    |  2 +-
+ vllm/models/deepseek_v41/nvidia/flashmla.py   | 89 +++++++++++++++----
+ vllm/v1/attention/backends/mla/sparse_swa.py  | 10 ++-
+ 4 files changed, 112 insertions(+), 37 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/nvidia/flashmla.py b/vllm/models/deepseek_v4/nvidia/flashmla.py
+index 6647f1c7af..9bf10dc137 100644
+--- a/vllm/models/deepseek_v4/nvidia/flashmla.py
++++ b/vllm/models/deepseek_v4/nvidia/flashmla.py
+@@ -4,8 +4,13 @@
+ from typing import TYPE_CHECKING, ClassVar, cast
+ 
+ import torch
++from vllm_musa.v1.attention.ops.flashmla import (
++    flash_mla_sparse_fwd,
++    flash_mla_with_kvcache,
++    maybe_flash_mla_swa_only_prefill_pack8,
++)
+ 
+-from vllm.config import VllmConfig, get_current_vllm_config_or_none
++from vllm.config import VllmConfig
+ from vllm.forward_context import get_forward_context
+ from vllm.models.deepseek_v4.attention import DeepseekV4Attention
+ from vllm.models.deepseek_v4.common.ops import (
+@@ -21,17 +26,13 @@ from vllm.models.deepseek_v4.sparse_mla import (
+     DeepseekV4FlashMLABackend,
+     DeepseekV4FlashMLAMetadata,
+ )
+-from vllm.utils.math_utils import round_up
+ from vllm.platforms import current_platform
++from vllm.utils.math_utils import round_up
+ from vllm.v1.attention.backend import AttentionCGSupport
+ from vllm.v1.attention.backends.mla.sparse_swa import (
+     DeepseekSparseSWABackend,
+     DeepseekSparseSWAMetadataBuilder,
+ )
+-from vllm_musa.v1.attention.ops.flashmla import (
+-    flash_mla_sparse_fwd,
+-    flash_mla_with_kvcache,
+-)
+ from vllm.v1.worker.workspace import current_workspace_manager
+ 
+ if TYPE_CHECKING:
+@@ -42,6 +43,7 @@ class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekSparseSWAMetadataBuilder)
+     """SWA metadata for the FlashMLA decode path, which allows varlen decode."""
+ 
+     _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.ALWAYS
++    needs_paged_prefill_swa_indices: ClassVar[bool] = False
+ 
+ 
+ class DeepseekSparseSWAFlashMLABackend(DeepseekSparseSWABackend):
+@@ -59,13 +61,8 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+     def __init__(self, vllm_config: VllmConfig, *args, **kwargs) -> None:
+         super().__init__(vllm_config, *args, **kwargs)
+         self._einsum_recipe, self._tma_aligned_scales = compute_fp8_einsum_recipe()
+-        parallel_config = vllm_config.parallel_config
+-        spec_config = vllm_config.speculative_config
+         self._allow_dsv4_tp8_mtp_direct_out = (
+-            current_platform.is_musa()
+-            and spec_config is not None
+-            and spec_config.num_speculative_tokens > 0
+-            and parallel_config.tensor_parallel_size == 8
++            current_platform.is_musa() and self.padded_heads == 64
+         )
+ 
+     def _o_proj(self, o: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+@@ -375,6 +372,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+             query_end = (
+                 query_start_loc_cpu[num_decodes + chunk_end] - prefill_token_base
+             )
++            chunk_q = q[query_start:query_end]
++            chunk_out = output[query_start:query_end]
++            if (
++                swa_only
++                and chunk_size == 1
++                and chunk_N == 0
++                and swa_metadata.prefill_left_visible is None
++                and swa_metadata.prefill_seq_lens_cpu is not None
++                and int(swa_metadata.prefill_seq_lens_cpu[chunk_start])
++                == chunk_q.shape[0]
++                and maybe_flash_mla_swa_only_prefill_pack8(
++                    q=chunk_q,
++                    kv=kv[0, : chunk_q.shape[0]].unsqueeze(1),
++                    sm_scale=self.scale,
++                    attn_sink=self.attn_sink,
++                    out=chunk_out,
++                    local_heads=self.n_local_heads,
++                    causal_window=self.window_size,
++                )
++            ):
++                continue
++
+             combined_indices_out = combined_indices_out[: query_end - query_start]
+             combined_lens_out = combined_lens_out[: query_end - query_start]
+ 
+@@ -415,8 +434,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+                 attn_sink=self.attn_sink,
+                 topk_length=combined_lens,
+                 out=output[query_start:query_end],
+-                allow_dsv4_tp8_mtp_direct_out=(
+-                    self._allow_dsv4_tp8_mtp_direct_out
+-                    and get_current_vllm_config_or_none() is not None
+-                ),
++                allow_dsv4_tp8_mtp_direct_out=self._allow_dsv4_tp8_mtp_direct_out,
+             )
+diff --git a/vllm/models/deepseek_v41/common/ops/cache_utils.py b/vllm/models/deepseek_v41/common/ops/cache_utils.py
+index a6139c71f8..e0caefff65 100644
+--- a/vllm/models/deepseek_v41/common/ops/cache_utils.py
++++ b/vllm/models/deepseek_v41/common/ops/cache_utils.py
+@@ -742,7 +742,7 @@ def dequantize_and_gather_k_cache_triton(
+     gather_workers = gather_num_workers(max_gather_len)
+     kernel = (
+         _dequantize_and_gather_k_one_pass_kernel
+-        if current_platform.is_rocm()
++        if current_platform.is_rocm() or current_platform.is_musa()
+         else _dequantize_and_gather_k_kernel
+     )
+     kernel[(num_reqs, gather_workers)](
+diff --git a/vllm/models/deepseek_v41/nvidia/flashmla.py b/vllm/models/deepseek_v41/nvidia/flashmla.py
+index 16a3fc5666..7de2c6f5bc 100644
+--- a/vllm/models/deepseek_v41/nvidia/flashmla.py
++++ b/vllm/models/deepseek_v41/nvidia/flashmla.py
+@@ -4,7 +4,16 @@
+ from typing import TYPE_CHECKING, ClassVar, cast
+ 
+ import torch
++from vllm_musa.v1.attention.ops.flashmla import (
++    flash_mla_sparse_fwd,
++    flash_mla_with_kvcache,
++    maybe_flash_mla_swa_only_prefill_pack8,
++    shared_decode_plan,
++    shared_global_topk,
++    shared_prefill_compressed_kv_gather,
++)
+ 
++from vllm.config import VllmConfig
+ from vllm.forward_context import get_forward_context
+ from vllm.models.deepseek_v4.nvidia.ops.o_proj import compute_fp8_einsum_recipe
+ from vllm.models.deepseek_v41.attention import DeepseekV4Attention
+@@ -22,15 +31,10 @@ from vllm.models.deepseek_v41.sparse_mla import (
+     DeepseekV4FlashMLAMetadata,
+     DeepseekV41SparseSWAMetadataBuilder,
+ )
++from vllm.platforms import current_platform
+ from vllm.utils.math_utils import round_up
+ from vllm.v1.attention.backend import AttentionCGSupport
+ from vllm.v1.attention.backends.mla.sparse_swa import DeepseekSparseSWABackend
+-from vllm_musa.v1.attention.ops.flashmla import (
+-    flash_mla_sparse_fwd,
+-    flash_mla_with_kvcache,
+-    shared_decode_plan,
+-    shared_global_topk,
+-)
+ from vllm.v1.worker.workspace import current_workspace_manager
+ 
+ if TYPE_CHECKING:
+@@ -41,6 +45,7 @@ class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuild
+     """SWA metadata for the FlashMLA decode path, which allows varlen decode."""
+ 
+     _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.ALWAYS
++    needs_paged_prefill_swa_indices: ClassVar[bool] = False
+ 
+ 
+ class DeepseekSparseSWAFlashMLABackend(DeepseekSparseSWABackend):
+@@ -55,12 +60,15 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+     backend_cls = DeepseekV4FlashMLABackend
+     swa_backend_cls = DeepseekSparseSWAFlashMLABackend
+ 
+-    def __init__(self, *args, **kwargs) -> None:
+-        super().__init__(*args, **kwargs)
++    def __init__(self, vllm_config: VllmConfig, *args, **kwargs) -> None:
++        super().__init__(vllm_config, *args, **kwargs)
+         self._einsum_recipe, self._tma_aligned_scales = compute_fp8_einsum_recipe(
+             self._o_proj_block_size
+         )
+         register_dsv41_o_proj_warmup(self)
++        self._allow_dsv4_tp8_mtp_direct_out = (
++            current_platform.is_musa() and self.padded_heads == 64
++        )
+ 
+     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+         return dsv41_o_proj(self, attn_out, positions)
+@@ -327,17 +335,41 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+             )
+             kv, combined_indices_out, combined_lens_out = workspace
+             if not swa_only:
+-                # Gather compressed KV
++                # Gather compressed KV (shared across same-source consumer layers)
+                 assert attn_metadata is not None
+                 block_table = attn_metadata.block_table[num_decodes:]
+-                dequantize_and_gather_k_cache(
+-                    kv[:chunk_size],
+-                    compressed_k_cache,
+-                    seq_lens=seq_lens[chunk_start:chunk_end] // self.compress_ratio,
+-                    gather_lens=None,
+-                    block_table=block_table[chunk_start:chunk_end],
+-                    block_size=attn_metadata.block_size // self.compress_ratio,
+-                    offset=0,
++                compressed_seq_lens = (
++                    seq_lens[chunk_start:chunk_end] // self.compress_ratio
++                )
++                compressed_block_size = attn_metadata.block_size // self.compress_ratio
++                chunk_block_table = block_table[chunk_start:chunk_end]
++
++                def _populate_compressed_kv(
++                    kv_prefix: torch.Tensor,
++                    _seq_lens: torch.Tensor = compressed_seq_lens,
++                    _bt: torch.Tensor = chunk_block_table,
++                    _bs: int = compressed_block_size,
++                ) -> None:
++                    dequantize_and_gather_k_cache(
++                        kv_prefix,
++                        compressed_k_cache,
++                        seq_lens=_seq_lens,
++                        gather_lens=None,
++                        block_table=_bt,
++                        block_size=_bs,
++                        offset=0,
++                    )
++
++                shared_prefill_compressed_kv_gather(
++                    (
++                        self.compressed_cache_prefix,
++                        self.compress_ratio,
++                        chunk_start,
++                        chunk_end,
++                        chunk_N,
++                    ),
++                    kv[:chunk_size, :chunk_N],
++                    _populate_compressed_kv,
+                 )
+ 
+             # Gather SWA KV
+@@ -359,6 +391,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+             query_end = (
+                 query_start_loc_cpu[num_decodes + chunk_end] - prefill_token_base
+             )
++            chunk_q = q[query_start:query_end]
++            chunk_out = output[query_start:query_end]
++            if (
++                swa_only
++                and chunk_size == 1
++                and chunk_N == 0
++                and swa_metadata.prefill_left_visible is None
++                and swa_metadata.prefill_seq_lens_cpu is not None
++                and int(swa_metadata.prefill_seq_lens_cpu[chunk_start])
++                == chunk_q.shape[0]
++                and maybe_flash_mla_swa_only_prefill_pack8(
++                    q=chunk_q,
++                    kv=kv[0, : chunk_q.shape[0]].unsqueeze(1),
++                    sm_scale=self.scale,
++                    attn_sink=self.attn_sink,
++                    out=chunk_out,
++                    local_heads=self.n_local_heads,
++                    causal_window=self.window_size,
++                )
++            ):
++                continue
++
+             combined_indices_out = combined_indices_out[: query_end - query_start]
+             combined_lens_out = combined_lens_out[: query_end - query_start]
+ 
+@@ -384,4 +438,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+                 attn_sink=self.attn_sink,
+                 topk_length=combined_lens,
+                 out=output[query_start:query_end],
++                allow_dsv4_tp8_mtp_direct_out=self._allow_dsv4_tp8_mtp_direct_out,
+             )
+diff --git a/vllm/v1/attention/backends/mla/sparse_swa.py b/vllm/v1/attention/backends/mla/sparse_swa.py
+index 427a8bc86e..aba60b6acb 100644
+--- a/vllm/v1/attention/backends/mla/sparse_swa.py
++++ b/vllm/v1/attention/backends/mla/sparse_swa.py
+@@ -440,6 +440,7 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
+     reorder_batch_threshold: int | None = None
+     _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.UNIFORM_BATCH
+     supports_draft_decode_metadata_update = True
++    needs_paged_prefill_swa_indices: ClassVar[bool] = True
+ 
+     def __init__(self, *args, **kwargs):
+         super().__init__(*args, **kwargs)
+@@ -698,7 +699,10 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
+         # Prefill SWA indices live in paged coordinates. `token_offset` lets
+         # the kernel read is_valid_token / token_to_req_indices at absolute
+         # prefill positions while writing output starting at index 0.
+-        if num_prefill_tokens > 0:
++        build_paged_prefill_swa = (
++            num_prefill_tokens > 0 and self.needs_paged_prefill_swa_indices
++        )
++        if build_paged_prefill_swa:
+             has_image = prefill_left_visible is not None
+             prefill_swa_indices = self.prefill_swa_indices[:num_prefill_tokens]
+             prefill_swa_lens = self.prefill_swa_lens[:num_prefill_tokens]
+@@ -751,12 +755,12 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
+             decode_swa_width=decode_swa_width,
+             prefill_swa_indices=(
+                 self.prefill_swa_indices[:num_prefill_tokens]
+-                if num_prefill_tokens > 0
++                if build_paged_prefill_swa
+                 else None
+             ),
+             prefill_swa_lens=(
+                 self.prefill_swa_lens[:num_prefill_tokens]
+-                if num_prefill_tokens > 0
++                if build_paged_prefill_swa
+                 else None
+             ),
+             prefill_left_visible=prefill_left_visible,

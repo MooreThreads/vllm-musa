@@ -28,6 +28,45 @@ _SCALE_BYTES = 8
 # padded to 64; the last row covers the rest, prefill included, so the CUDA graph
 # captures compile every config.
 _CONFIGS = ((16, 2, 4), (1 << 62, 1, 2))
+_REUSE_ZERO_TAIL_MIN_TOKENS = 32
+_ZERO_PADDED_Q_BUFFERS: dict[
+    tuple[torch.device, torch.dtype, int, int], torch.Tensor
+] = {}
+
+
+def _is_current_stream_capturing() -> bool:
+    try:
+        is_capturing = getattr(
+            torch.get_device_module(),
+            "is_current_stream_capturing",
+            None,
+        )
+        return True if is_capturing is None else bool(is_capturing())
+    except Exception:
+        return True
+
+
+def _get_eager_zero_padded_q_out(
+    num_tokens: int,
+    in_heads: int,
+    out_heads: int,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor | None:
+    if (
+        num_tokens < _REUSE_ZERO_TAIL_MIN_TOKENS
+        or out_heads <= in_heads
+        or _is_current_stream_capturing()
+    ):
+        return None
+    key = (device, dtype, in_heads, out_heads)
+    buf = _ZERO_PADDED_Q_BUFFERS.get(key)
+    if buf is None or buf.shape[0] < num_tokens:
+        buf = torch.zeros(
+            (num_tokens, out_heads, _HEAD_DIM), dtype=dtype, device=device
+        )
+        _ZERO_PADDED_Q_BUFFERS[key] = buf
+    return buf[:num_tokens]
 
 
 @triton.jit
@@ -204,6 +243,93 @@ def rope_kv_insert_supported(
     )
 
 
+def kv_rope_insert_only_supported(
+    kv: torch.Tensor,
+    kv_cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    cache_block_size: int,
+) -> bool:
+    """Whether the KV-only Triton insert covers the call."""
+    index_dtypes = (torch.int32, torch.int64)
+    devices = {
+        kv.device,
+        kv_cache.device,
+        slot_mapping.device,
+        positions.device,
+        cos_sin_cache.device,
+    }
+    return (
+        _ENABLED
+        and len(devices) == 1
+        and kv.dim() == 2
+        and kv.dtype == torch.bfloat16
+        and kv.shape[1] == _HEAD_DIM
+        and kv.is_contiguous()
+        and kv_cache.dtype == torch.uint8
+        and kv_cache.dim() >= 3
+        and kv_cache.shape[1] == cache_block_size
+        and kv_cache.stride(-1) == 1
+        and kv_cache.stride(0) >= cache_block_size * (_TOKEN_BYTES + _SCALE_BYTES)
+        and slot_mapping.dim() == 1
+        and slot_mapping.dtype in index_dtypes
+        and slot_mapping.is_contiguous()
+        and slot_mapping.numel() <= kv.shape[0]
+        and positions.dim() == 1
+        and positions.dtype in index_dtypes
+        and positions.is_contiguous()
+        and positions.numel() == kv.shape[0]
+        and cos_sin_cache.dtype == torch.float32
+        and cos_sin_cache.dim() == 2
+        and cos_sin_cache.shape[1] == _ROPE_DIM
+        and cos_sin_cache.is_contiguous()
+    )
+
+
+def kv_rope_insert_only(
+    kv: torch.Tensor,
+    kv_cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    cache_block_size: int,
+) -> None:
+    """Rotate ``kv`` RoPE dims, UE8M0-quantize NoPE dims, and insert into SWA cache
+    without allocating or touching a dummy query tensor."""
+    num_tokens = kv.shape[0]
+    num_slots = min(slot_mapping.numel(), num_tokens)
+    if num_slots == 0:
+        return
+    _, num_warps = next((hb, w) for limit, hb, w in _CONFIGS if num_slots <= limit)
+    _dsv4_rope_kv_insert_kernel[(num_slots, 1)](
+        kv,
+        kv,
+        kv,
+        kv_cache,
+        slot_mapping,
+        positions,
+        cos_sin_cache,
+        num_slots,
+        kv_cache.shape[0] * cache_block_size,
+        cache_block_size,
+        kv_cache.stride(0),
+        cos_sin_cache.stride(0),
+        1e-6,
+        APPLY_NORM=False,
+        IN_HEADS=0,
+        OUT_HEADS=0,
+        HEADS=1,
+        KV_BLOCK=0,
+        NOPE_DIM=_NOPE_DIM,
+        HALF_ROPE=_ROPE_DIM // 2,
+        GROUP=_QUANT_GROUP,
+        TOKEN_BYTES=_TOKEN_BYTES,
+        SCALE_BYTES=_SCALE_BYTES,
+        num_warps=num_warps,
+    )
+
+
 def rope_kv_insert(
     q: torch.Tensor,
     kv: torch.Tensor,
@@ -220,15 +346,29 @@ def rope_kv_insert(
     cache."""
     num_tokens, in_heads, _ = q.shape
     out_heads = max(q_head_padded, in_heads)
-    q_out = q
-    if out_heads > in_heads:
-        q_out = torch.empty(
-            (num_tokens, out_heads, _HEAD_DIM), dtype=q.dtype, device=q.device
-        )
     if num_tokens == 0:
-        return q_out
+        if out_heads > in_heads:
+            return torch.empty(
+                (0, out_heads, _HEAD_DIM), dtype=q.dtype, device=q.device
+            )
+        return q
+
+    q_out = q
+    write_heads = out_heads
+    if out_heads > in_heads:
+        shared_q_out = _get_eager_zero_padded_q_out(
+            num_tokens, in_heads, out_heads, q.dtype, q.device
+        )
+        if shared_q_out is not None:
+            q_out = shared_q_out
+            write_heads = in_heads
+        else:
+            q_out = torch.empty(
+                (num_tokens, out_heads, _HEAD_DIM), dtype=q.dtype, device=q.device
+            )
+
     heads, num_warps = next((hb, w) for limit, hb, w in _CONFIGS if num_tokens <= limit)
-    q_blocks = triton.cdiv(out_heads, heads)
+    q_blocks = triton.cdiv(write_heads, heads)
     _dsv4_rope_kv_insert_kernel[(num_tokens, q_blocks + 1)](
         q,
         q_out,

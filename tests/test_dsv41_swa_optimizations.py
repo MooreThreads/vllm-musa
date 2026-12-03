@@ -1,0 +1,481 @@
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+import torch
+
+from vllm_musa import _custom_ops as musa_ops
+from vllm_musa.kernels import deepseek_v4_rope_kv_insert as rk
+from vllm_musa.v1.attention.ops import flashmla
+
+ROOT = Path(__file__).resolve().parents[1]
+SERIES = ROOT / "vllm_musa" / "patches" / "series"
+VLLM_ROOT = ROOT / "third_party" / "vllm" / "vllm"
+
+
+def _use_context(monkeypatch: pytest.MonkeyPatch, context: object | None) -> None:
+    import vllm
+    from vllm.platforms import current_platform
+    from vllm.platforms.interface import Platform
+
+    if not hasattr(current_platform, "is_musa"):
+        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
+    try:
+        from vllm import forward_context
+    except Exception:
+        forward_context = ModuleType("vllm.forward_context")
+        monkeypatch.setitem(sys.modules, "vllm.forward_context", forward_context)
+        monkeypatch.setattr(vllm, "forward_context", forward_context, raising=False)
+
+    monkeypatch.setattr(
+        forward_context,
+        "is_forward_context_available",
+        lambda: context is not None,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        forward_context, "get_forward_context", lambda: context, raising=False
+    )
+
+
+def test_shared_prefill_compressed_kv_gather_reuses_latest_source_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = SimpleNamespace()
+    _use_context(monkeypatch, context)
+    calls: list[str] = []
+
+    def make_populate(tag: str, fill_value: float):
+        def _populate(dst: torch.Tensor) -> None:
+            calls.append(tag)
+            dst.fill_(fill_value)
+
+        return _populate
+
+    key_a = ("model.layers.2.self_attn", 2, 0, 1, 16)
+    out0 = torch.zeros((1, 16, 512), dtype=torch.bfloat16)
+    flashmla.shared_prefill_compressed_kv_gather(
+        key_a, out0, make_populate("source_a", 3.5)
+    )
+    assert calls == ["source_a"]
+    assert torch.all(out0 == 3.5)
+
+    # Consumer layer sharing the same compressed source & chunk reuses cached KV
+    # even when the caller workspace was overwritten by an intermediate op.
+    out0.fill_(-1.0)
+    flashmla.shared_prefill_compressed_kv_gather(
+        key_a, out0, make_populate("consumer_a", 9.0)
+    )
+    assert calls == ["source_a"]
+    assert torch.all(out0 == 3.5)
+
+    # Next KV-source group replaces the single cached buffer without unbounded growth.
+    key_b = ("model.layers.20.self_attn", 2, 0, 1, 16)
+    out1 = torch.zeros((1, 16, 512), dtype=torch.bfloat16)
+    flashmla.shared_prefill_compressed_kv_gather(
+        key_b, out1, make_populate("source_b", 7.0)
+    )
+    assert calls == ["source_a", "source_b"]
+    assert torch.all(out1 == 7.0)
+    assert context._musa_prefill_compressed_kv[0] == key_b
+
+
+def test_swa_only_pack8_routes_aligned_single_request_to_mate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    def fake_pack8(**kwargs):
+        seen.append(kwargs)
+        q_in = kwargs["q"]
+        out = torch.full_like(q_in, 4.0)
+        aux = torch.zeros((q_in.shape[0], q_in.shape[1]), dtype=torch.float32)
+        return out, aux, aux
+
+    monkeypatch.setattr(flashmla, "_mate_sparse_pack8_fwd", fake_pack8)
+    monkeypatch.setattr(flashmla, "_is_musa_tensor", lambda tensor: True)
+    monkeypatch.setattr(flashmla, "_is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(flashmla.logger, "info_once", lambda *args, **kwargs: None)
+
+    q = torch.ones((16, 64, 512), dtype=torch.bfloat16)
+    kv = torch.full((16, 1, 512), 2.0, dtype=torch.bfloat16)
+    sink = torch.arange(64, dtype=torch.float32)
+    out = torch.full((16, 64, 512), -5.0, dtype=torch.bfloat16)
+
+    used = flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+        q=q,
+        kv=kv,
+        sm_scale=0.125,
+        attn_sink=sink,
+        out=out,
+        local_heads=8,
+        causal_window=128,
+    )
+    assert used is True
+    assert len(seen) == 1
+    assert seen[0]["q"].shape == (16, 8, 512)
+    assert seen[0]["attn_sink"].shape == (8,)
+    assert seen[0]["causal_window"] == 128
+    assert torch.all(out[:, :8, :] == 4.0)
+    assert torch.all(out[:, 8:, :] == -5.0)
+
+    # Unaligned sequence lengths or prefix-cached chunks (kv.shape[0] != q.shape[0])
+    # fail closed so the caller falls through to MATE direct-out sparse prefill.
+    assert not flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+        q=torch.ones((12, 64, 512), dtype=torch.bfloat16),
+        kv=torch.ones((12, 1, 512), dtype=torch.bfloat16),
+        sm_scale=0.125,
+        attn_sink=sink,
+        out=torch.empty((12, 64, 512), dtype=torch.bfloat16),
+        local_heads=8,
+        causal_window=128,
+    )
+    assert not flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+        q=q,
+        kv=torch.ones((24, 1, 512), dtype=torch.bfloat16),
+        sm_scale=0.125,
+        attn_sink=sink,
+        out=out,
+        local_heads=8,
+        causal_window=128,
+    )
+
+
+def test_direct_out_disables_persistence_above_mate_query_limit() -> None:
+    captured_kwargs: list[dict[str, object]] = []
+    captured_exec_args: list[tuple[object, ...]] = []
+
+    class _Adapter:
+        result_idx = [3, 4, 5]
+
+        def executable(self, *args):
+            captured_exec_args.append(args)
+
+    def fake_factory(*args, **kwargs):
+        captured_kwargs.append(kwargs)
+        return SimpleNamespace(
+            execution_backend="tvm_ffi",
+            adapter=_Adapter(),
+            prim_func=SimpleNamespace(
+                params=[
+                    SimpleNamespace(name=n)
+                    for n in flashmla._MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES
+                ]
+            ),
+        )
+
+    # Use stride-0 expanded views to test seq_len > 65535 without large CPU allocations.
+    seq_len = 65536
+    q = torch.zeros((1, 64, 512), dtype=torch.bfloat16).expand(seq_len, 64, 512)
+    kv = torch.zeros((1, 1, 512), dtype=torch.bfloat16)
+    indices = torch.zeros((1, 1, 64), dtype=torch.int32).expand(seq_len, 1, 64)
+    topk_length = torch.zeros((1,), dtype=torch.int32).expand(seq_len)
+    out = torch.zeros((1, 64, 512), dtype=torch.bfloat16).expand(seq_len, 64, 512)
+
+    with (
+        patch.multiple(
+            flashmla,
+            _mate_resolve_num_mps=lambda device, requested: 60,
+            _mate_sparse_model1_kernel=object(),
+            _mate_skip_kernel_launch_if_dry_run=lambda: False,
+            _mate_prep_strided_tensor=lambda name, t, multiple: (t, tuple(t.shape)),
+            _mate_validate_prefill_attn_sink=lambda sink, heads: sink,
+            _mate_validate_token_lengths=lambda lengths, n, name: lengths,
+            _mate_jit_for_tensor_addressing=lambda fn, q_t, kv_t, idx_t: fake_factory,
+            _mate_tensor_byte_span=lambda t: 1024,
+        ),
+        patch.object(flashmla.logger, "info_once", lambda *a, **k: None),
+    ):
+        res = flashmla._flash_mla_sparse_fwd_direct_out(
+            q, kv, indices, 1.0, None, topk_length, out
+        )
+
+    assert res is not None
+
+    # Returning None from direct_executable and populating lazy _get_executable
+    # verifies cold first-compile TileLang TVMFFIKernelAdapter resolution.
+    class _LazyAdapter:
+        executable = None
+        result_idx = [3, 4, 5]
+
+        def _get_executable(self, device):
+            return _Adapter().executable
+
+    lazy_kernel = SimpleNamespace(
+        execution_backend="tvm_ffi",
+        adapter=_LazyAdapter(),
+        prim_func=SimpleNamespace(
+            params=[
+                SimpleNamespace(name=n)
+                for n in flashmla._MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES
+            ]
+        ),
+    )
+    assert flashmla._has_expected_mate_sparse_direct_out_abi(
+        lazy_kernel, has_attn_sink=False, device=q.device
+    )
+    assert captured_kwargs[0]["is_persistence"] is False
+    # persistent_blocks is the second-to-last scalar argument before kv_span_bytes.
+    assert captured_exec_args[0][-2] == 0
+
+
+def test_kv_rope_insert_only_trims_padded_slots_without_dummy_q(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kv = torch.zeros((5, 512), dtype=torch.bfloat16)
+    kv_cache = torch.zeros((2, 32, 584), dtype=torch.uint8)
+    slots = torch.arange(8, dtype=torch.int64)
+    positions = torch.arange(5, dtype=torch.int64)
+    cos_sin = torch.zeros((16, 64), dtype=torch.float32)
+    assert rk.kv_rope_insert_only_supported(
+        kv, kv_cache, slots[:5], positions, cos_sin, 32
+    )
+
+    seen_grids: list[tuple[int, int]] = []
+    seen_kwargs: list[dict[str, object]] = []
+
+    class _FakeKernel:
+        def __getitem__(self, grid):
+            seen_grids.append(grid)
+
+            def _launch(*args, **kwargs):
+                seen_kwargs.append(kwargs)
+
+            return _launch
+
+    monkeypatch.setattr(rk, "_dsv4_rope_kv_insert_kernel", _FakeKernel())
+    musa_ops.deepseek_v4_kv_rope_insert(
+        kv, kv_cache, slots, positions, cos_sin, 1e-6, 32
+    )
+    assert seen_grids == [(5, 1)]
+    assert seen_kwargs[0]["IN_HEADS"] == 0
+    assert seen_kwargs[0]["OUT_HEADS"] == 0
+    assert seen_kwargs[0]["KV_BLOCK"] == 0
+
+
+def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rk._ZERO_PADDED_Q_BUFFERS.clear()
+    monkeypatch.setattr(rk, "_is_current_stream_capturing", lambda: False)
+
+    seen_grids: list[tuple[int, int]] = []
+
+    class _FakeKernel:
+        def __getitem__(self, grid):
+            seen_grids.append(grid)
+            return lambda *args, **kwargs: None
+
+    monkeypatch.setattr(rk, "_dsv4_rope_kv_insert_kernel", _FakeKernel())
+
+    q = torch.ones((64, 8, 512), dtype=torch.bfloat16)
+    kv = torch.ones((64, 512), dtype=torch.bfloat16)
+    kv_cache = torch.zeros((4, 32, 584), dtype=torch.uint8)
+    slots = torch.arange(64, dtype=torch.int64)
+    positions = torch.arange(64, dtype=torch.int64)
+    cos_sin = torch.zeros((128, 64), dtype=torch.float32)
+
+    out = rk.rope_kv_insert(
+        q, kv, kv_cache, slots, positions, cos_sin, 1e-6, 32, 64, False
+    )
+    assert out.shape == (64, 64, 512)
+    assert torch.all(out[:, 8:, :] == 0)
+    # 8 real heads (HEADS=1 for N=64) + 1 KV block = 9 blocks/token instead of 65!
+    assert seen_grids == [(64, 9)]
+
+    # During graph capture, fall back to fresh per-call output and full 64-head write.
+    seen_grids.clear()
+    monkeypatch.setattr(rk, "_is_current_stream_capturing", lambda: True)
+    out_captured = rk.rope_kv_insert(
+        q, kv, kv_cache, slots, positions, cos_sin, 1e-6, 32, 64, False
+    )
+    assert out_captured.data_ptr() != out.data_ptr()
+    assert seen_grids == [(64, 65)]
+
+
+def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() -> None:
+    prefill_patch = SERIES / "0226-MUSA-DSV4.1-SWA-MATE-direct.patch"
+    prefill_text = prefill_patch.read_text(encoding="utf-8")
+    assert (
+        "allow_dsv4_tp8_mtp_direct_out=self._allow_dsv4_tp8_mtp_direct_out"
+        in prefill_text
+    )
+    assert "shared_prefill_compressed_kv_gather(" in prefill_text
+    assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
+    assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
+    assert "if current_platform.is_rocm() or current_platform.is_musa()" in prefill_text
+
+    kv_patch = SERIES / "0227-MUSA-DSV4-SWA-KV-only-insert.patch"
+    kv_text = kv_patch.read_text(encoding="utf-8")
+    assert "_musa_custom_ops.deepseek_v4_kv_rope_insert(" in kv_text
+    assert "-    dummy_q = torch.zeros(" in kv_text
+
+
+_REQUIRES_MP31 = pytest.mark.skipif(
+    not hasattr(torch, "musa")
+    or not torch.musa.is_available()
+    or tuple(torch.musa.get_device_capability()) != (3, 1),
+    reason="requires an mp31 MUSA device",
+)
+
+
+@_REQUIRES_MP31
+@pytest.mark.parametrize("seq_len", [16, 256, 1024])
+@pytest.mark.parametrize("with_sink", [True, False])
+def test_swa_only_pack8_matches_sparse_fwd_on_musa(
+    seq_len: int,
+    with_sink: bool,
+) -> None:
+    from vllm.models.deepseek_v41.common.ops.cache_utils import (
+        combine_topk_swa_indices,
+    )
+
+    torch.manual_seed(seq_len + int(with_sink))
+    device = torch.device("musa")
+    window = 128
+    q = torch.zeros((seq_len, 64, 512), dtype=torch.bfloat16, device=device)
+    q[:, :8, :] = torch.randn((seq_len, 8, 512), dtype=torch.bfloat16, device=device)
+    kv = torch.randn((seq_len, 1, 512), dtype=torch.bfloat16, device=device)
+    sink = (
+        torch.linspace(-1.0, 1.0, 64, dtype=torch.float32, device=device)
+        if with_sink
+        else None
+    )
+    sm_scale = 512**-0.5
+
+    topk_dummy = torch.empty((seq_len, 0), dtype=torch.int32, device=device)
+    combined_indices, topk_lens = combine_topk_swa_indices(
+        topk_indices=topk_dummy,
+        query_start_loc=torch.tensor([0, seq_len], dtype=torch.int32, device=device),
+        seq_lens=torch.tensor([seq_len], dtype=torch.int32, device=device),
+        gather_lens=torch.tensor([seq_len], dtype=torch.int32, device=device),
+        window_size=window,
+        compress_ratio=0,
+        topk=0,
+        M=0,
+        N=0,
+    )
+    ref_out = torch.empty_like(q)
+    flashmla.flash_mla_sparse_fwd(
+        q,
+        kv,
+        combined_indices.unsqueeze(1),
+        sm_scale,
+        d_v=512,
+        attn_sink=sink,
+        topk_length=topk_lens,
+        out=ref_out,
+        allow_dsv4_tp8_mtp_direct_out=True,
+    )
+
+    pack8_out = torch.full_like(q, -7.0)
+    used = flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+        q=q,
+        kv=kv,
+        sm_scale=sm_scale,
+        attn_sink=sink,
+        out=pack8_out,
+        local_heads=8,
+        causal_window=window,
+    )
+    assert used is True
+    torch.testing.assert_close(
+        pack8_out[:, :8, :], ref_out[:, :8, :], rtol=2e-2, atol=2e-2
+    )
+
+
+@_REQUIRES_MP31
+def test_kv_rope_insert_only_and_one_pass_gather_match_reference_on_musa() -> None:
+    from vllm.models.deepseek_v41.common.ops import cache_utils
+
+    import vllm_musa._custom_ops  # noqa: F401
+
+    torch.manual_seed(41)
+    device = torch.device("musa")
+    tokens, block_size, num_blocks = 161, 64, 8
+    kv = (torch.randn(tokens, 512) * 3).to(torch.bfloat16).to(device)
+    positions = torch.arange(tokens, dtype=torch.int64, device=device)
+    slots = torch.arange(tokens + 15, dtype=torch.int64, device=device)
+    inv = 1.0 / (10000 ** (torch.arange(0, 64, 2, dtype=torch.float32) / 64))
+    angles = torch.arange(512, dtype=torch.float32)[:, None] * inv[None, :]
+    cos_sin = torch.cat([angles.cos(), angles.sin()], dim=1).to(device)
+
+    cache_only = torch.randint(
+        0, 256, (num_blocks, block_size, 584), dtype=torch.uint8, device=device
+    )
+    cache_ref = cache_only.clone()
+    dummy_q = torch.zeros((tokens, 1, 512), dtype=torch.bfloat16, device=device)
+
+    musa_ops.deepseek_v4_kv_rope_insert(
+        kv, cache_only, slots, positions, cos_sin, 1e-6, block_size
+    )
+    torch.ops._C_musa_ops.deepseek_v4_qnorm_rope_kv_insert(
+        dummy_q,
+        kv,
+        cache_ref,
+        slots[:tokens],
+        positions,
+        cos_sin,
+        1e-6,
+        block_size,
+        0,
+        False,
+    )
+    assert torch.equal(cache_only, cache_ref)
+
+    # Verify one-pass MUSA gather matches original multi-pass gather bitwise.
+    block_table = torch.arange(4, dtype=torch.int32, device=device).view(1, 4)
+    seq_lens = torch.tensor([tokens], dtype=torch.int32, device=device)
+    gather_lens = torch.tensor([tokens - 16], dtype=torch.int32, device=device)
+    offset = 16
+    out_one_pass = (
+        torch.zeros((1, tokens), dtype=torch.bfloat16, device=device)
+        .unsqueeze(-1)
+        .expand(1, tokens, 512)
+        .contiguous()
+    )
+    out_two_pass = torch.zeros_like(out_one_pass)
+
+    workers = cache_utils.gather_num_workers(tokens - 16)
+    common_args = (
+        cache_only,
+        seq_lens,
+        block_table,
+        offset,
+        gather_lens,
+    )
+    common_kwargs = dict(
+        max_blocks_per_seq=block_table.shape[-1],
+        fp8_dim=448,
+        bf16_dim=64,
+        scale_dim=8,
+        quant_block=64,
+        cache_block_size=block_size,
+        token_data_size=576,
+        block_stride=cache_only.stride(0),
+        output_dim=512,
+        fp8_max=448.0,
+        n_quant_blocks=7,
+        use_fnuz=False,
+    )
+    cache_utils._dequantize_and_gather_k_one_pass_kernel[(1, workers)](
+        out_one_pass,
+        out_one_pass.stride(0),
+        out_one_pass.stride(1),
+        *common_args,
+        **common_kwargs,
+    )
+    cache_utils._dequantize_and_gather_k_kernel[(1, workers)](
+        out_two_pass,
+        out_two_pass.stride(0),
+        out_two_pass.stride(1),
+        *common_args,
+        **common_kwargs,
+    )
+    assert torch.equal(out_one_pass, out_two_pass)

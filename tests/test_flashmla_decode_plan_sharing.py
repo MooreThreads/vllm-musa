@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -14,12 +15,28 @@ SERIES = ROOT / "vllm_musa" / "patches" / "series"
 
 
 def _use_context(monkeypatch: pytest.MonkeyPatch, context) -> None:
-    from vllm import forward_context
+    import vllm
+    from vllm.platforms import current_platform
+    from vllm.platforms.interface import Platform
+
+    if not hasattr(current_platform, "is_musa"):
+        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
+    try:
+        from vllm import forward_context
+    except Exception:
+        forward_context = ModuleType("vllm.forward_context")
+        monkeypatch.setitem(sys.modules, "vllm.forward_context", forward_context)
+        monkeypatch.setattr(vllm, "forward_context", forward_context, raising=False)
 
     monkeypatch.setattr(
-        forward_context, "is_forward_context_available", lambda: context is not None
+        forward_context,
+        "is_forward_context_available",
+        lambda: context is not None,
+        raising=False,
     )
-    monkeypatch.setattr(forward_context, "get_forward_context", lambda: context)
+    monkeypatch.setattr(
+        forward_context, "get_forward_context", lambda: context, raising=False
+    )
 
 
 def test_same_key_reuses_the_first_plan_of_the_forward(monkeypatch) -> None:
@@ -56,7 +73,9 @@ def test_without_a_forward_context_or_plan_nothing_is_shared(monkeypatch) -> Non
 
 
 def test_v41_decode_keys_the_plan_by_layer_type_and_cache_layout() -> None:
-    (patch,) = SERIES.glob("0036-*.patch")
+    (patch,) = SERIES.glob(
+        "*-MUSA-share-the-DeepSeek-V4.1-decode-plan-across-KV-c.patch"
+    )
     text = patch.read_text(encoding="utf-8")
     assert "+    shared_decode_plan," in text
     hook = text[text.index("+        tile_metadata = shared_decode_plan(") :]
@@ -94,7 +113,9 @@ def test_global_topk_is_mapped_once_per_key_and_forward(monkeypatch) -> None:
 
 
 def test_v41_decode_keys_the_global_topk_by_index_source_and_cache() -> None:
-    (patch,) = SERIES.glob("0038-*.patch")
+    (patch,) = SERIES.glob(
+        "*-MUSA-map-the-DeepSeek-V4.1-decode-top-k-once-per-ind.patch"
+    )
     text = patch.read_text(encoding="utf-8")
     assert "+    shared_global_topk," in text
     start = "+            global_indices, topk_lens = shared_global_topk("

@@ -725,6 +725,59 @@ def deepseek_v4_qnorm_rope_kv_insert(
     )
 
 
+def deepseek_v4_kv_rope_insert(
+    kv: torch.Tensor,
+    kv_cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    eps: float = 1e-6,
+    cache_block_size: int = 64,
+) -> None:
+    if slot_mapping.shape[0] > kv.shape[0]:
+        slot_mapping = slot_mapping[: kv.shape[0]].contiguous()
+    from vllm_musa.kernels.deepseek_v4_rope_kv_insert import (
+        kv_rope_insert_only,
+        kv_rope_insert_only_supported,
+    )
+
+    if kv_rope_insert_only_supported(
+        kv,
+        kv_cache,
+        slot_mapping,
+        positions,
+        cos_sin_cache,
+        cache_block_size,
+    ):
+        kv_rope_insert_only(
+            kv,
+            kv_cache,
+            slot_mapping,
+            positions,
+            cos_sin_cache,
+            cache_block_size,
+        )
+        return
+
+    dummy_q = torch.empty(
+        (kv.shape[0], 1, kv.shape[1]),
+        dtype=kv.dtype,
+        device=kv.device,
+    )
+    torch.ops._C_musa_ops.deepseek_v4_qnorm_rope_kv_insert(
+        dummy_q,
+        kv,
+        kv_cache,
+        slot_mapping,
+        positions,
+        cos_sin_cache,
+        eps,
+        cache_block_size,
+        0,
+        False,
+    )
+
+
 def deepseek_v4_c4_indexer_compress_cache(
     state_cache: torch.Tensor,
     token_to_req_indices: torch.Tensor,
