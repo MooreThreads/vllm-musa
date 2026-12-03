@@ -103,7 +103,7 @@ def _direct_out_patches(
         ),
         _mate_tensor_byte_span=lambda tensor: 8192,
         _is_musa_tensor=is_musa_tensor,
-        _is_current_stream_capturing=is_capturing,
+        is_current_stream_capturing=is_capturing,
     )
 
 

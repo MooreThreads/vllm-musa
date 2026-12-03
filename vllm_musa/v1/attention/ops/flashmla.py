@@ -9,6 +9,8 @@ import torch
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
 
+from vllm_musa.utils.graph import is_current_stream_capturing
+
 logger = init_logger(__name__)
 
 _FLASHMLA_IMPORT_ERROR: Exception | None = None
@@ -297,20 +299,6 @@ def _is_musa_tensor(tensor: torch.Tensor) -> bool:
     return bool(callable(is_musa) and is_musa()) and tensor.device.type == "musa"
 
 
-def _is_current_stream_capturing() -> bool:
-    try:
-        is_capturing = getattr(
-            torch.get_device_module(),
-            "is_current_stream_capturing",
-            None,
-        )
-        return True if is_capturing is None else bool(is_capturing())
-    except Exception:
-        # The private direct-output shim is not capture-safe. Fail closed when
-        # the accelerator cannot report capture state.
-        return True
-
-
 def _tensors_overlap(left: torch.Tensor, right: torch.Tensor) -> bool:
     if left.device != right.device or left.numel() == 0 or right.numel() == 0:
         return False
@@ -361,7 +349,7 @@ def _can_use_sparse_direct_out(
         and out is not None
         and topk_length is not None
         and _is_musa_tensor(q)
-        and not _is_current_stream_capturing()
+        and not is_current_stream_capturing()
         and d_v == 512
         and q.ndim == 3
         and q.shape[0] > 0
@@ -592,7 +580,7 @@ def maybe_flash_mla_swa_only_prefill_pack8(
         local_heads != 8
         or causal_window <= 0
         or not _is_musa_tensor(q)
-        or _is_current_stream_capturing()
+        or is_current_stream_capturing()
         or q.ndim != 3
         or q.shape[0] <= 0
         or q.shape[0] % 8 != 0

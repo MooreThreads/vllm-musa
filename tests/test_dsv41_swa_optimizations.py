@@ -73,7 +73,7 @@ def test_swa_only_pack8_routes_aligned_single_request_to_mate(
 
     monkeypatch.setattr(flashmla, "_mate_sparse_pack8_fwd", fake_pack8)
     monkeypatch.setattr(flashmla, "_is_musa_tensor", lambda tensor: True)
-    monkeypatch.setattr(flashmla, "_is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(flashmla.logger, "info_once", lambda *args, **kwargs: None)
 
     q = torch.ones((16, 64, 512), dtype=torch.bfloat16)
@@ -125,7 +125,7 @@ def test_pack8_import_error_warns_on_eligible_fallback(monkeypatch) -> None:
     monkeypatch.setattr(flashmla, "_mate_sparse_pack8_fwd", None)
     monkeypatch.setattr(flashmla, "_MATE_SPARSE_PACK8_IMPORT_ERROR", error)
     monkeypatch.setattr(flashmla, "_is_musa_tensor", lambda tensor: True)
-    monkeypatch.setattr(flashmla, "_is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: False)
     q = torch.empty((8, 8, 512), dtype=torch.bfloat16)
     kv = torch.empty((8, 1, 512), dtype=q.dtype)
     out = torch.empty_like(q)
@@ -264,7 +264,7 @@ def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
         SimpleNamespace(current_stream=lambda device: stream),
         raising=False,
     )
-    monkeypatch.setattr(rk, "_is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(rk, "is_current_stream_capturing", lambda: False)
 
     seen_grids: list[tuple[int, int]] = []
 
@@ -297,7 +297,7 @@ def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
 
     # During graph capture, fall back to fresh per-call output and full 64-head write.
     seen_grids.clear()
-    monkeypatch.setattr(rk, "_is_current_stream_capturing", lambda: True)
+    monkeypatch.setattr(rk, "is_current_stream_capturing", lambda: True)
     out_captured = rk.rope_kv_insert(*args)
     assert out_captured.data_ptr() != out.data_ptr()
     assert seen_grids == [(64, 65)]

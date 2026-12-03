@@ -17,6 +17,8 @@ import os
 import torch
 from vllm.triton_utils import tl, triton
 
+from vllm_musa.utils.graph import is_current_stream_capturing
+
 _ENABLED = os.environ.get("VLLM_MUSA_ROPE_KV_INSERT_TRITON", "1") != "0"
 _NOPE_DIM = 448
 _ROPE_DIM = 64
@@ -34,18 +36,6 @@ _ZERO_PADDED_Q_BUFFERS: dict[
 ] = {}
 
 
-def _is_current_stream_capturing() -> bool:
-    try:
-        is_capturing = getattr(
-            torch.get_device_module(),
-            "is_current_stream_capturing",
-            None,
-        )
-        return True if is_capturing is None else bool(is_capturing())
-    except Exception:
-        return True
-
-
 def _get_eager_zero_padded_q_out(
     num_tokens: int,
     in_heads: int,
@@ -56,7 +46,7 @@ def _get_eager_zero_padded_q_out(
     if (
         num_tokens < _REUSE_ZERO_TAIL_MIN_TOKENS
         or out_heads <= in_heads
-        or _is_current_stream_capturing()
+        or is_current_stream_capturing()
     ):
         return None
     # Reuse is ordered on one stream. Concurrent streams need separate storage.
