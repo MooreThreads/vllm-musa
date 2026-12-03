@@ -29,6 +29,11 @@ def test_radix_topk_lives_in_its_own_dsv4_kernel_file() -> None:
     assert (
         '"deepseek_v4_sparse_indexer_topk_decode(Tensor logits' in BINDINGS.read_text()
     )
+    assert "bool deepseek_v4_sparse_indexer_topk_remap_decode(" in dsv4
+    assert (
+        '"deepseek_v4_sparse_indexer_topk_remap_decode(Tensor logits'
+        in BINDINGS.read_text()
+    )
 
 
 def test_series_routes_small_topk_to_the_staged_radix_op() -> None:
@@ -49,7 +54,7 @@ def test_series_routes_small_topk_to_the_staged_radix_op() -> None:
 
 def test_radix_topk_short_rows_preserve_token_order() -> None:
     source = (ROOT / DSV4_TOPK).read_text()
-    short_row = source.split("if (row_len <= topk) {", 1)[1].split("}", 1)[0]
+    short_row = source.split("if (row_len <= topk) {", 1)[1].split("\n  }", 1)[0]
     assert "fill_all_indices(" in short_row
     assert "return;" in short_row
     fill = source.split("void fill_all_indices(", 1)[1].split("\n}", 1)[0]
@@ -177,3 +182,46 @@ def test_windowed_topk_keeps_the_lowest_tied_positions(
         window = scores[row, start:end].float().cpu()
         expected = torch.sort(-window, stable=True).indices[:topk]
         assert sorted(values) == sorted(expected.tolist())
+
+
+@pytest.mark.parametrize(
+    ("block_size", "topk", "index_dtype"), [(8, 512, "int32"), (16, 2048, "int64")]
+)
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_fused_remap_preserves_selected_order_and_padding(
+    block_size, topk, index_dtype, dtype
+):
+    torch = pytest.importorskip("torch")
+    if not (hasattr(torch, "musa") and torch.musa.is_available()):
+        pytest.skip("MUSA-only test")
+    from vllm_musa import _custom_ops as musa_ops
+
+    rows, width = 5, 16384
+    cols = torch.arange(width, device="musa", dtype=torch.int32)
+    logits = (cols % 17).to(getattr(torch, dtype)).repeat(rows, 1)
+    # A full row of tied winners overflows the radix candidate stage.
+    logits[-1] = 1
+    logits[:, ::3] = -float("inf")
+    lens = torch.tensor(
+        [0, 15, topk + 9, width, width], dtype=torch.int32, device="musa"
+    )
+    blocks = torch.arange(width // block_size, dtype=torch.int32, device="musa")
+    blocks = blocks.flip([0]).repeat(rows, 1)
+    blocks[:, ::5] = -1
+    plain = torch.empty((rows, topk), dtype=getattr(torch, index_dtype), device="musa")
+    fused = torch.empty_like(plain)
+    musa_ops.deepseek_v4_sparse_indexer_topk_decode(logits, lens, plain, topk)
+    if not musa_ops.deepseek_v4_sparse_indexer_topk_remap_decode(
+        logits, lens, blocks, block_size, fused, topk
+    ):
+        pytest.skip("32-lane radix top-k required")
+    for scores, indices, block_ids, actual in zip(
+        logits.cpu(), plain.cpu(), blocks.cpu(), fused.cpu()
+    ):
+        expected = []
+        for col in indices.tolist():
+            if col >= 0 and scores[col] != -float("inf"):
+                block = block_ids[col // block_size].item()
+                if block >= 0:
+                    expected.append(block * block_size + col % block_size)
+        assert actual.tolist() == expected + [-1] * (topk - len(expected))

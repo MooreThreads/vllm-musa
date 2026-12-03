@@ -1009,6 +1009,24 @@ def deepseek_v4_sparse_indexer_topk_decode(
     )
 
 
+def deepseek_v4_sparse_indexer_topk_remap_decode(
+    logits: torch.Tensor,
+    seq_lens: torch.Tensor,
+    candidate_blocks: torch.Tensor | None,
+    candidate_block_size: int,
+    topk_indices: torch.Tensor,
+    topk: int,
+) -> bool:
+    return torch.ops._C_musa_ops.deepseek_v4_sparse_indexer_topk_remap_decode(
+        logits,
+        seq_lens,
+        candidate_blocks,
+        candidate_block_size,
+        topk_indices,
+        topk,
+    )
+
+
 def glm52_indexer_topk_decode(
     q_quant: torch.Tensor,
     kv_cache: torch.Tensor,

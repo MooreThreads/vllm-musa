@@ -71,6 +71,10 @@ constexpr int kRadixBins = 256;
 constexpr int kRadixHistGroups = 4;
 constexpr int kRadixCandidates = 4096;
 constexpr int kRadixTies = 512;
+static_assert(kRadixThreads * 4 >= kMaxTopK,
+              "four remap items per thread must cover the maximum top-k");
+static_assert(kRadixCandidates >= kMaxTopK,
+              "candidate storage must fit the selected columns");
 static_assert(kRadixThreads == 2 * kThreads,
               "two radix threads per sparse_indexer_topk_kernel output owner");
 
@@ -157,11 +161,111 @@ __device__ __forceinline__ void radix_find_bin(
   __syncthreads();
 }
 
+__device__ __forceinline__ int64_t map_candidate_pos(
+    const void *candidate_blocks, int cand_kind, int64_t cand_row_offset,
+    int64_t cand_stride1, int64_t cand_cols, int64_t cand_block_size,
+    int64_t pos) {
+  if (candidate_blocks == nullptr) {
+    return pos;
+  }
+  int64_t slot;
+  int64_t rem;
+  if (cand_block_size == 8) {
+    slot = pos >> 3;
+    rem = pos & 7;
+  } else if (cand_block_size == 16) {
+    slot = pos >> 4;
+    rem = pos & 15;
+  } else {
+    slot = pos / cand_block_size;
+    rem = pos % cand_block_size;
+  }
+  if (slot < 0 || slot >= cand_cols) {
+    return -1;
+  }
+  const int64_t block =
+      load_index(candidate_blocks, cand_kind, cand_row_offset + slot * cand_stride1);
+  return block >= 0 ? (block * cand_block_size + rem) : -1;
+}
+
 template <typename LogitT, typename OutT>
+__device__ __forceinline__ void compact_and_write_remapped_topk(
+    const LogitT *__restrict__ row_logits, int64_t logits_stride1,
+    const int32_t *__restrict__ selected_cols, int64_t num_cols,
+    const void *__restrict__ candidate_blocks, int cand_kind,
+    int64_t cand_row_offset, int64_t cand_stride1, int64_t cand_cols,
+    int64_t cand_block_size, uint32_t *__restrict__ warp_sums,
+    OutT *__restrict__ row_out, int64_t topk_stride1, int64_t topk) {
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31U;
+  const uint32_t warp_id = tid >> 5;
+  // topk <= kMaxTopK (2048), kRadixThreads == 512 -> at most 4 items/thread.
+  int64_t mapped[4];
+  uint32_t valid_mask = 0U;
+  uint32_t local_count = 0U;
+#pragma unroll
+  for (int item = 0; item < 4; ++item) {
+    const int64_t idx = static_cast<int64_t>(tid) * 4 + item;
+    int64_t tok = -1;
+    if (idx < num_cols) {
+      const int32_t col = selected_cols[idx];
+      if (col >= 0 &&
+          __float_as_uint(row_logits[static_cast<int64_t>(col) * logits_stride1]) !=
+              0xFF800000U) {
+        tok = map_candidate_pos(candidate_blocks, cand_kind, cand_row_offset,
+                                cand_stride1, cand_cols, cand_block_size, col);
+      }
+    }
+    mapped[item] = tok;
+    if (tok >= 0) {
+      valid_mask |= (1U << item);
+      ++local_count;
+    }
+  }
+
+  const uint32_t warp_inc = warp_inclusive_sum(lane, local_count);
+  if (lane == 31U) {
+    warp_sums[warp_id] = warp_inc;
+  }
+  __syncthreads();
+
+  uint32_t warp_base = 0U;
+#pragma unroll
+  for (uint32_t w = 0; w < kRadixWarps; ++w) {
+    if (w < warp_id) {
+      warp_base += warp_sums[w];
+    }
+  }
+  uint32_t all_valid = 0U;
+#pragma unroll
+  for (uint32_t w = 0; w < kRadixWarps; ++w) {
+    all_valid += warp_sums[w];
+  }
+
+  int64_t dst = static_cast<int64_t>(warp_base + warp_inc - local_count);
+#pragma unroll
+  for (int item = 0; item < 4; ++item) {
+    if ((valid_mask & (1U << item)) != 0U) {
+      if (dst < topk) {
+        row_out[dst * topk_stride1] = static_cast<OutT>(mapped[item]);
+      }
+      ++dst;
+    }
+  }
+  for (int64_t pad = static_cast<int64_t>(all_valid) + tid; pad < topk;
+       pad += kRadixThreads) {
+    row_out[pad * topk_stride1] = static_cast<OutT>(-1);
+  }
+}
+
+template <typename LogitT, typename OutT, bool REMAP>
 __global__ void sparse_indexer_topk_radix_kernel(
     const LogitT *__restrict__ logits, int64_t logits_stride0,
     int64_t logits_stride1, int64_t columns, const void *__restrict__ row_ends,
-    int row_ends_kind, int64_t row_ends_stride, OutT *__restrict__ topk_indices,
+    int row_ends_kind, int64_t row_ends_stride,
+    const void *__restrict__ candidate_blocks, int cand_kind,
+    int64_t cand_stride0, int64_t cand_stride1, int64_t cand_cols,
+    int64_t cand_block_size, OutT *__restrict__ topk_indices,
     int64_t topk_stride0, int64_t topk_stride1, int64_t rows, int64_t topk) {
   const int64_t row = static_cast<int64_t>(blockIdx.x);
   if (row >= rows) {
@@ -181,15 +285,27 @@ __global__ void sparse_indexer_topk_radix_kernel(
   __shared__ int64_t s_cutoff;
 
   const int tid = threadIdx.x;
+  const LogitT *row_logits = logits + row * logits_stride0;
+  OutT *row_out = topk_indices + row * topk_stride0;
   int64_t row_len = load_index(row_ends, row_ends_kind, row * row_ends_stride);
   row_len = row_len < 0 ? 0 : (row_len > columns ? columns : row_len);
   if (row_len <= topk) {
-    fill_all_indices(topk_indices, topk_stride0, topk_stride1, row, row_len,
-                     topk);
+    if constexpr (!REMAP) {
+      fill_all_indices(topk_indices, topk_stride0, topk_stride1, row, row_len,
+                       topk);
+    } else {
+      for (int64_t i = tid; i < row_len; i += kRadixThreads) {
+        cand_pos[i] = static_cast<int32_t>(i);
+      }
+      __syncthreads();
+      compact_and_write_remapped_topk(
+          row_logits, logits_stride1, cand_pos, row_len, candidate_blocks,
+          cand_kind, row * cand_stride0, cand_stride1, cand_cols, cand_block_size,
+          warp_sums, row_out, topk_stride1, topk);
+    }
     return;
   }
 
-  const LogitT *row_logits = logits + row * logits_stride0;
   const int group = tid / (kRadixThreads / kRadixHistGroups);
   for (int i = tid; i < kRadixHistGroups * kRadixBins; i += kRadixThreads) {
     hist[i / kRadixBins][i % kRadixBins] = 0;
@@ -370,51 +486,96 @@ __global__ void sparse_indexer_topk_radix_kernel(
     }
   }
   __syncthreads();
-  if (tid >= kThreads) {
-    return;
-  }
-  uint32_t before = 0;
-  for (int warp = 0; warp < (tid >> 5); ++warp) {
-    before += warp_sums[warp];
-  }
-  int64_t slot = static_cast<int64_t>(before + inclusive - owned);
-  for (int64_t pos = tid; pos < row_len; pos += kThreads) {
-    const uint32_t key = score_key(score_bits(row_logits[pos * logits_stride1]));
-    if (key > threshold || (key == threshold && pos <= cutoff)) {
-      if (slot < topk) {
-        topk_indices[row * topk_stride0 + slot * topk_stride1] =
-            static_cast<OutT>(pos);
-      }
-      ++slot;
+  if (tid < kThreads) {
+    uint32_t before = 0;
+    for (int warp = 0; warp < (tid >> 5); ++warp) {
+      before += warp_sums[warp];
     }
+    int64_t slot = static_cast<int64_t>(before + inclusive - owned);
+    for (int64_t pos = tid; pos < row_len; pos += kThreads) {
+      const uint32_t key =
+          score_key(score_bits(row_logits[pos * logits_stride1]));
+      if (key > threshold || (key == threshold && pos <= cutoff)) {
+        if (slot < topk) {
+          if constexpr (REMAP) {
+            // The radix pass has finished reading cand_pos.
+            cand_pos[slot] = static_cast<int32_t>(pos);
+          } else {
+            row_out[slot * topk_stride1] = static_cast<OutT>(pos);
+          }
+        }
+        ++slot;
+      }
+    }
+  }
+  if constexpr (REMAP) {
+    __syncthreads();
+    compact_and_write_remapped_topk(
+        row_logits, logits_stride1, cand_pos, topk, candidate_blocks,
+        cand_kind, row * cand_stride0, cand_stride1, cand_cols, cand_block_size,
+        warp_sums, row_out, topk_stride1, topk);
   }
 }
 
 // The radix select relies on 32-lane warp shuffles and lane masks.
-bool radix_topk_supported() {
-  static const bool supported = [] {
-    int device = 0;
+bool radix_topk_supported(int device) {
+  static thread_local int cached_device = -1;
+  static thread_local bool supported = false;
+  if (device != cached_device) {
     musaDeviceProp prop;
-    return musaGetDevice(&device) == musaSuccess &&
-           musaGetDeviceProperties(&prop, device) == musaSuccess &&
-           prop.warpSize == 32;
-  }();
+    if (musaGetDeviceProperties(&prop, device) != musaSuccess) {
+      return false;
+    }
+    supported = prop.warpSize == 32;
+    cached_device = device;
+  }
   return supported;
 }
 
-template <typename LogitT, typename OutT>
-void launch_sparse_indexer_topk_radix(const torch::Tensor &logits,
-                                      const torch::Tensor &seq_lens,
-                                      torch::Tensor &topk_indices,
-                                      int64_t topk, musaStream_t stream) {
+template <typename LogitT, typename OutT, bool REMAP>
+void launch_typed_radix(
+    const torch::Tensor &logits, const torch::Tensor &seq_lens,
+    const c10::optional<torch::Tensor> &candidate_blocks,
+    int64_t candidate_block_size, torch::Tensor &topk_indices, int64_t topk,
+    musaStream_t stream) {
   const dim3 grid(static_cast<unsigned int>(logits.size(0)));
   const dim3 block(kRadixThreads);
-  sparse_indexer_topk_radix_kernel<LogitT, OutT><<<grid, block, 0, stream>>>(
+  const void *cand_ptr = nullptr;
+  int cand_kind = kIndexInt32;
+  int64_t cand_stride0 = 0;
+  int64_t cand_stride1 = 0;
+  int64_t cand_cols = 0;
+  if (candidate_blocks.has_value() && candidate_blocks->defined()) {
+    cand_ptr = candidate_blocks->data_ptr();
+    cand_kind = index_kind(*candidate_blocks, "candidate_blocks");
+    cand_stride0 = candidate_blocks->stride(0);
+    cand_stride1 = candidate_blocks->stride(1);
+    cand_cols = candidate_blocks->size(1);
+  }
+  sparse_indexer_topk_radix_kernel<LogitT, OutT, REMAP><<<grid, block, 0, stream>>>(
       static_cast<const LogitT *>(logits.data_ptr()), logits.stride(0),
       logits.stride(1), logits.size(1), seq_lens.data_ptr(),
-      index_kind(seq_lens, "seq_lens"), seq_lens.stride(0),
+      index_kind(seq_lens, "seq_lens"), seq_lens.stride(0), cand_ptr, cand_kind,
+      cand_stride0, cand_stride1, cand_cols, candidate_block_size,
       static_cast<OutT *>(topk_indices.data_ptr()), topk_indices.stride(0),
       topk_indices.stride(1), logits.size(0), topk);
+}
+
+template <typename OutT, bool REMAP>
+void launch_sparse_indexer_topk_radix(
+    const torch::Tensor &logits, const torch::Tensor &seq_lens,
+    const c10::optional<torch::Tensor> &candidate_blocks,
+    int64_t candidate_block_size, torch::Tensor &topk_indices, int64_t topk,
+    musaStream_t stream) {
+  if (logits.scalar_type() == torch::kBFloat16) {
+    launch_typed_radix<__mt_bfloat16, OutT, REMAP>(
+        logits, seq_lens, candidate_blocks, candidate_block_size, topk_indices,
+        topk, stream);
+  } else {
+    launch_typed_radix<float, OutT, REMAP>(
+        logits, seq_lens, candidate_blocks, candidate_block_size, topk_indices,
+        topk, stream);
+  }
 }
 
 } // namespace
@@ -443,7 +604,7 @@ void deepseek_v4_sparse_indexer_topk_decode(const torch::Tensor &logits,
   TORCH_CHECK(topk_indices.stride(1) == 1,
               "topk_indices last dimension must be contiguous");
   index_kind(seq_lens, "seq_lens");
-  if (!radix_topk_supported()) {
+  if (!radix_topk_supported(logits.get_device())) {
     sparse_indexer_topk_decode(logits, seq_lens, topk_indices, topk);
     return;
   }
@@ -454,21 +615,11 @@ void deepseek_v4_sparse_indexer_topk_decode(const torch::Tensor &logits,
   const at::musa::OptionalMUSAGuard device_guard(device_of(logits));
   musaStream_t stream = at::musa::getCurrentMUSAStream();
   if (topk_indices.scalar_type() == torch::kInt32) {
-    if (logits.scalar_type() == torch::kBFloat16) {
-      launch_sparse_indexer_topk_radix<__mt_bfloat16, int32_t>(
-          logits, seq_lens, topk_indices, topk, stream);
-    } else {
-      launch_sparse_indexer_topk_radix<float, int32_t>(
-          logits, seq_lens, topk_indices, topk, stream);
-    }
+    launch_sparse_indexer_topk_radix<int32_t, false>(
+        logits, seq_lens, c10::nullopt, 0, topk_indices, topk, stream);
   } else if (topk_indices.scalar_type() == torch::kInt64) {
-    if (logits.scalar_type() == torch::kBFloat16) {
-      launch_sparse_indexer_topk_radix<__mt_bfloat16, int64_t>(
-          logits, seq_lens, topk_indices, topk, stream);
-    } else {
-      launch_sparse_indexer_topk_radix<float, int64_t>(
-          logits, seq_lens, topk_indices, topk, stream);
-    }
+    launch_sparse_indexer_topk_radix<int64_t, false>(
+        logits, seq_lens, c10::nullopt, 0, topk_indices, topk, stream);
   } else {
     TORCH_CHECK(false, "topk_indices must be int32 or int64");
   }
@@ -476,4 +627,64 @@ void deepseek_v4_sparse_indexer_topk_decode(const torch::Tensor &logits,
   TORCH_CHECK(err == musaSuccess,
               "deepseek_v4_sparse_indexer_topk_decode launch failed: ",
               musaGetErrorString(err));
+}
+
+bool deepseek_v4_sparse_indexer_topk_remap_decode(
+    const torch::Tensor &logits, const torch::Tensor &seq_lens,
+    const c10::optional<torch::Tensor> &candidate_blocks,
+    int64_t candidate_block_size, torch::Tensor &topk_indices, int64_t topk) {
+  check_musa_tensor(logits, "logits");
+  check_same_device(logits, seq_lens, "seq_lens");
+  check_same_device(logits, topk_indices, "topk_indices");
+  TORCH_CHECK(logits.scalar_type() == torch::kFloat32 ||
+                  logits.scalar_type() == torch::kBFloat16,
+              "logits must be float32 or bfloat16");
+  TORCH_CHECK(logits.dim() == 2, "logits must be 2-D");
+  TORCH_CHECK(seq_lens.dim() == 1 && seq_lens.numel() >= logits.size(0),
+              "seq_lens must have at least one entry per logit row");
+  TORCH_CHECK(topk_indices.dim() == 2 &&
+                  topk_indices.size(0) >= logits.size(0),
+              "topk_indices must have at least one output row per logit row");
+  TORCH_CHECK(topk >= 0 && topk <= topk_indices.size(1),
+              "topk must fit topk_indices width");
+  TORCH_CHECK(topk <= kMaxTopK, "topk > 2048 is not supported");
+  TORCH_CHECK(logits.stride(1) == 1,
+              "logits last dimension must be contiguous");
+  TORCH_CHECK(topk_indices.stride(1) == 1,
+              "topk_indices last dimension must be contiguous");
+  index_kind(seq_lens, "seq_lens");
+  if (candidate_blocks.has_value() && candidate_blocks->defined()) {
+    check_same_device(logits, *candidate_blocks, "candidate_blocks");
+    TORCH_CHECK(candidate_blocks->dim() == 2 &&
+                    candidate_blocks->size(0) >= logits.size(0),
+                "candidate_blocks must be 2-D with at least one row per logit row");
+    TORCH_CHECK(candidate_block_size > 0,
+                "candidate_block_size must be positive when candidate_blocks is set");
+    index_kind(*candidate_blocks, "candidate_blocks");
+  }
+  if (!radix_topk_supported(logits.get_device())) {
+    return false;
+  }
+  if (logits.size(0) == 0 || topk == 0) {
+    return true;
+  }
+
+  const at::musa::OptionalMUSAGuard device_guard(device_of(logits));
+  musaStream_t stream = at::musa::getCurrentMUSAStream();
+  if (topk_indices.scalar_type() == torch::kInt32) {
+    launch_sparse_indexer_topk_radix<int32_t, true>(
+        logits, seq_lens, candidate_blocks, candidate_block_size, topk_indices,
+        topk, stream);
+  } else if (topk_indices.scalar_type() == torch::kInt64) {
+    launch_sparse_indexer_topk_radix<int64_t, true>(
+        logits, seq_lens, candidate_blocks, candidate_block_size, topk_indices,
+        topk, stream);
+  } else {
+    TORCH_CHECK(false, "topk_indices must be int32 or int64");
+  }
+  const auto err = musaGetLastError();
+  TORCH_CHECK(err == musaSuccess,
+              "deepseek_v4_sparse_indexer_topk_remap_decode launch failed: ",
+              musaGetErrorString(err));
+  return true;
 }
