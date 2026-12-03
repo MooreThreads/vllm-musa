@@ -94,3 +94,40 @@ def test_generic_cache_kernel_guards_negative_slots_but_keeps_k_out() -> None:
         )
     assert all("k_out" not in block for block in cache_write_blocks)
     assert body.count("if (k_out != nullptr)") == 2
+
+
+def test_paged_4d_cache_indexing_is_wired_across_h256_and_generic_launchers() -> None:
+    generic_body = _braced_body(
+        SOURCE, "__global__ void fused_qk_rmsnorm_mrope_generic_bf16_kernel("
+    )
+    assert "cache_idx / cache_block_size" in generic_body
+    assert "cache_idx % cache_block_size" in generic_body
+    assert (
+        "cache_block * k_cache_block_stride + cache_token * k_cache_token_stride"
+        in (generic_body)
+    )
+    assert (
+        "cache_block * v_cache_block_stride + cache_token * v_cache_token_stride"
+        in (generic_body)
+    )
+
+    h256_cache_launcher = _braced_body(
+        SOURCE, "void launch_h256r64_mrope_cache_kernel("
+    )
+    assert "k_cache.ndim() == 4 ? static_cast<int>(k_cache.size(1)) : 0" in (
+        h256_cache_launcher
+    )
+    assert "k_cache.stride(1)" in h256_cache_launcher
+    assert "v_cache.stride(1)" in h256_cache_launcher
+
+    for launcher_marker in (
+        "void launch_fused_qk_rmsnorm_mrope_cache_bf16(",
+        "void launch_fused_qk_rmsnorm_mrope_cache_out_bf16(",
+    ):
+        launcher_body = _braced_body(SOURCE, launcher_marker)
+        assert "const bool flat_cache = k_cache.ndim() == 2;" in launcher_body
+        assert "q_heads == 2 && k_heads == 1" in launcher_body
+        assert "q_heads == 3 && k_heads == 1" in launcher_body
+        assert (
+            "paged cache-out requires the h256r64 specialization" not in launcher_body
+        )

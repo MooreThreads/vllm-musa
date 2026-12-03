@@ -159,7 +159,11 @@ def _supports_gated_qkv(
     if not all(tensor.device == packed_qkv.device for tensor in tensors):
         return False
 
-    device_id = packed_qkv.device.index or 0
+    device_id = (
+        packed_qkv.device.index
+        if packed_qkv.device.index is not None
+        else torch.musa.current_device()
+    )
     if device_id < 0 or device_id >= torch.musa.device_count():
         return False
 

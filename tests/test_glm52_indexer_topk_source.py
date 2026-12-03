@@ -101,7 +101,7 @@ def test_deepseek_v4_dispatch_stays_shape_isolated():
 def test_sparse_mla_sanitizes_indices_before_kv_loads():
     source = _read("vllm_musa/v1/attention/ops/sparse_mla_tilelang.py")
 
-    assert 'kv_indices = T.alloc_fragment([BI], "int32")' in source
+    assert 'kv_indices = T.alloc_shared([BI], "int32")' in source
     assert "valid = (index >= 0) & (index < seq_len_kv)" in source
     assert "kv_indices[bi_i] = T.if_then_else(valid, index, 0)" in source
     assert "KV[b_i, kv_indices[bi_i], g_i, d_i]" in source

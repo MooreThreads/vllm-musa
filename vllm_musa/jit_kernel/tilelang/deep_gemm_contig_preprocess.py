@@ -408,6 +408,10 @@ def _prefix_counts_tree_kernel(max_experts: int, max_block_m: int):
     return deep_gemm_contig_preprocess_prefix_counts_tree
 
 
+@functools.lru_cache(maxsize=8)
+@tilelang.jit(
+    out_idx=[], target="musa", pass_configs=_PASS_CONFIGS, compile_flags=_COMPILE_FLAGS
+)
 def _prefix_counts_no_pad_kernel(max_experts: int):
     e = T.dynamic("e")
 
@@ -873,30 +877,12 @@ def _impl_fp8(
     num_local_experts = int(num_local_experts)
     if num_local_experts <= 0:
         raise ValueError(f"num_local_experts must be positive, got {num_local_experts}")
-    clear = _clear_i32_kernel()
-    fill = _fill_i32_kernel()
-    single_block_count = _count_topk_single_block_kernel(num_local_experts)
-    count = _count_topk_block_hist_kernel(num_local_experts)
     block_m = int(block_m)
     if block_m <= 0:
         raise ValueError(f"block_m must be positive, got {block_m}")
-    single_block_count_prefix = _count_prefix_topk_single_block_kernel(
-        num_local_experts, block_m
-    )
-    use_single_block_count = num_slots <= 1024
-    use_single_block_count_prefix = block_m != 1 and use_single_block_count
-    prefix = (
-        _prefix_counts_no_pad_kernel(num_local_experts)
-        if block_m == 1
-        else (
-            _prefix_counts_tree_kernel(num_local_experts, block_m)
-            if num_tokens < 512 and num_local_experts <= 1024
-            else (
-                _prefix_counts_scan_kernel(num_local_experts, block_m)
-                if num_local_experts <= 1024
-                else _prefix_counts_kernel(num_local_experts, block_m)
-            )
-        )
+    use_single_block_count = block_m == 1 and num_slots <= 1024
+    use_single_block_count_prefix = (
+        block_m != 1 and num_slots <= 1024 and num_local_experts <= 1024
     )
     compact = _fp8_assign_compact_kernel(
         hidden_states.dtype,
@@ -907,6 +893,8 @@ def _impl_fp8(
         topk,
     )
     if not use_single_block_count and not use_single_block_count_prefix:
+        clear = _clear_i32_kernel()
+        count = _count_topk_block_hist_kernel(num_local_experts)
         clear(counts, tilelang.cdiv(num_local_experts, 256), num_local_experts)
         count(
             topk_ids.reshape(-1),
@@ -917,11 +905,14 @@ def _impl_fp8(
         )
     if block_m == 1:
         if use_single_block_count:
+            single_block_count = _count_topk_single_block_kernel(num_local_experts)
             single_block_count(
                 topk_ids.reshape(-1), counts, num_slots, num_local_experts
             )
+        prefix = _prefix_counts_no_pad_kernel(num_local_experts)
         prefix(counts, cursor, num_local_experts)
     else:
+        fill = _fill_i32_kernel()
         fill(
             m_indices,
             tilelang.cdiv(m_indices.numel(), 256),
@@ -929,6 +920,9 @@ def _impl_fp8(
             num_local_experts - 1,
         )
         if use_single_block_count_prefix:
+            single_block_count_prefix = _count_prefix_topk_single_block_kernel(
+                num_local_experts, block_m
+            )
             single_block_count_prefix(
                 topk_ids.reshape(-1),
                 counts,
@@ -939,6 +933,15 @@ def _impl_fp8(
                 block_m,
             )
         else:
+            prefix = (
+                _prefix_counts_tree_kernel(num_local_experts, block_m)
+                if num_tokens < 512 and num_local_experts <= 1024
+                else (
+                    _prefix_counts_scan_kernel(num_local_experts, block_m)
+                    if num_local_experts <= 1024
+                    else _prefix_counts_kernel(num_local_experts, block_m)
+                )
+            )
             prefix(counts, cursor, m_indices, num_local_experts, block_m)
     compact(
         hidden_states.reshape(-1),
@@ -983,30 +986,12 @@ def _impl_bf16(
     num_local_experts = int(num_local_experts)
     if num_local_experts <= 0:
         raise ValueError(f"num_local_experts must be positive, got {num_local_experts}")
-    clear = _clear_i32_kernel()
-    fill = _fill_i32_kernel()
-    single_block_count = _count_topk_single_block_kernel(num_local_experts)
-    count = _count_topk_block_hist_kernel(num_local_experts)
     block_m = int(block_m)
     if block_m <= 0:
         raise ValueError(f"block_m must be positive, got {block_m}")
-    single_block_count_prefix = _count_prefix_topk_single_block_kernel(
-        num_local_experts, block_m
-    )
-    use_single_block_count = num_slots <= 1024
-    use_single_block_count_prefix = block_m != 1 and use_single_block_count
-    prefix = (
-        _prefix_counts_no_pad_kernel(num_local_experts)
-        if block_m == 1
-        else (
-            _prefix_counts_tree_kernel(num_local_experts, block_m)
-            if num_tokens < 512 and num_local_experts <= 1024
-            else (
-                _prefix_counts_scan_kernel(num_local_experts, block_m)
-                if num_local_experts <= 1024
-                else _prefix_counts_kernel(num_local_experts, block_m)
-            )
-        )
+    use_single_block_count = block_m == 1 and num_slots <= 1024
+    use_single_block_count_prefix = (
+        block_m != 1 and num_slots <= 1024 and num_local_experts <= 1024
     )
     compact = _bf16_assign_compact_kernel(
         hidden_states.dtype,
@@ -1017,6 +1002,8 @@ def _impl_bf16(
         topk,
     )
     if not use_single_block_count and not use_single_block_count_prefix:
+        clear = _clear_i32_kernel()
+        count = _count_topk_block_hist_kernel(num_local_experts)
         clear(counts, tilelang.cdiv(num_local_experts, 256), num_local_experts)
         count(
             topk_ids.reshape(-1),
@@ -1027,11 +1014,14 @@ def _impl_bf16(
         )
     if block_m == 1:
         if use_single_block_count:
+            single_block_count = _count_topk_single_block_kernel(num_local_experts)
             single_block_count(
                 topk_ids.reshape(-1), counts, num_slots, num_local_experts
             )
+        prefix = _prefix_counts_no_pad_kernel(num_local_experts)
         prefix(counts, cursor, num_local_experts)
     else:
+        fill = _fill_i32_kernel()
         fill(
             m_indices,
             tilelang.cdiv(m_indices.numel(), 256),
@@ -1039,6 +1029,9 @@ def _impl_bf16(
             num_local_experts - 1,
         )
         if use_single_block_count_prefix:
+            single_block_count_prefix = _count_prefix_topk_single_block_kernel(
+                num_local_experts, block_m
+            )
             single_block_count_prefix(
                 topk_ids.reshape(-1),
                 counts,
@@ -1049,6 +1042,15 @@ def _impl_bf16(
                 block_m,
             )
         else:
+            prefix = (
+                _prefix_counts_tree_kernel(num_local_experts, block_m)
+                if num_tokens < 512 and num_local_experts <= 1024
+                else (
+                    _prefix_counts_scan_kernel(num_local_experts, block_m)
+                    if num_local_experts <= 1024
+                    else _prefix_counts_kernel(num_local_experts, block_m)
+                )
+            )
             prefix(counts, cursor, m_indices, num_local_experts, block_m)
     compact(
         hidden_states.reshape(-1),

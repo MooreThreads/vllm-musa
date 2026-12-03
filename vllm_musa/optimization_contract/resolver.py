@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from enum import Enum
 from typing import Any
 
 from transformers.integrations.heterogeneity import (
@@ -27,6 +28,8 @@ def _normalize_dtype(value: Any) -> str | None:
 def _normalize_name(value: Any) -> str | None:
     if value is None:
         return None
+    if isinstance(value, Enum):
+        return value.name.lower()
     return str(value).lower().split(".")[-1]
 
 

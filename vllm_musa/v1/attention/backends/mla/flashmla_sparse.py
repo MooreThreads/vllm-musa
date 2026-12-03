@@ -68,6 +68,8 @@ def _can_use_tilelang_sparse_prefill(
         return False
     if indices.shape[1] != 1 or kv.shape[1] != 1:
         return False
+    if q.shape[1] <= 0 or (q.shape[0] > 0 and kv.shape[0] <= 0):
+        return False
     if q.shape[0] != indices.shape[0] or q.shape[2] != kv.shape[2]:
         return False
     if d_v != 512 or indices.shape[-1] != 2048:
