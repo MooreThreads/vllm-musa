@@ -26,6 +26,8 @@ def mhc_prenorm_fma_config(
             and num_outputs == 24
             and num_tokens <= 12
         ):
+            # Benchmarked on S5000 at T=1, 5, 8, 12.
+            # K / block_k = 5120 / 128 = 40 splits, one K tile per program.
             return (40, 128, 4)
         return None
     for max_tokens, config in _MEASURED_CONFIGS.get(hc_hidden_size, ()):
