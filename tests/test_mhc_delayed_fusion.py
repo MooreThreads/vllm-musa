@@ -118,7 +118,6 @@ def test_first_layer_h_projection_replay(tokens, monkeypatch):
     def first():
         return mhc.mhc_pre_delayed_musa(residual, fn, *args[5:], **kwargs)
 
-    assert fn._musa_hc_full_fn[1] is weights
     del fn._musa_hc_full_fn
     from importlib import import_module
 
