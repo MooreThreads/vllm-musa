@@ -6,7 +6,7 @@ import pytest
 
 def _inputs(tokens):
     torch = pytest.importorskip("torch")
-    if not getattr(torch.version, "musa", None):
+    if not hasattr(torch, "musa") or not torch.musa.is_available():
         pytest.skip("requires a MUSA device")
     import torchada  # noqa: F401
 

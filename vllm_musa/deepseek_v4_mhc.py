@@ -686,7 +686,7 @@ def _mhc_pre_delayed_big_fuse(
         hc_sinkhorn_eps,
         hc_post_mult_value,
         sinkhorn_repeat,
-        mixes_only=residual.shape[0] > _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS,
+        mixes_only=num_tokens >= _MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS,
     )
     rms = torch.rsqrt(sqrsum.sum(dim=0) / float(hc_mult * hidden_size) + rms_eps)
     pre_logits = mixes[:, :, :hc_mult].sum(dim=0) * rms.unsqueeze(-1) * hc_scale[0]
@@ -1457,6 +1457,7 @@ def _mhc_pre_deepgemm_big_fuse_run(
 # The fused kernel runs one block per token; 256 tokens covers 51 DSpark-4
 # decode requests. Above that the unfused path with split-K 32 is faster.
 _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS = 256
+_MHC_DELAYED_PREFILL_MIXES_ONLY_MIN_TOKENS = 257
 
 
 def _mhc_pre_decode_norm_fuse_split_k(num_tokens: int, hc_hidden_size: int) -> int:
