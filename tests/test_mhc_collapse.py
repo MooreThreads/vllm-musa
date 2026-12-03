@@ -36,21 +36,23 @@ def test_collapse_matches_the_fp32_torch_expression(tokens) -> None:
         assert (out == ref.to(torch.bfloat16)).float().mean().item() > 0.99
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("musa", marks=requires_musa)])
-def test_the_off_switch_returns_the_torch_expression(device, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("device", "hidden_stride"),
+    [("cpu", 1), pytest.param("musa", 2, marks=requires_musa)],
+)
+def test_unsupported_input_uses_torch(device, hidden_stride, monkeypatch) -> None:
     pytest.importorskip("torch")
     pytest.importorskip("vllm")
     from vllm_musa.kernels import mhc_collapse as mc
 
     class NoLaunch:
         def __getitem__(self, grid):
-            raise AssertionError("the Triton kernel ran with the switch off")
+            raise AssertionError("the Triton kernel ran for an unsupported input")
 
-    # MUSA calls reach the kernel unless switched off; CPU calls never do.
-    monkeypatch.setattr(mc, "_ENABLED", False)
     monkeypatch.setattr(mc, "_mhc_collapse_kernel", NoLaunch())
     torch.manual_seed(0)
     residual = torch.randn(7, 4, 320).to(torch.bfloat16).to(device)
+    residual = residual[..., ::hidden_stride]
     mix = (torch.rand(7, 4) + 0.5).to(device)
     out, mean = mc.mhc_collapse(residual, mix), mc.mhc_collapse(residual)
     assert out.dtype == mean.dtype == torch.bfloat16

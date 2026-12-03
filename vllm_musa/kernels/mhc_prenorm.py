@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """FP32 split-K mHC prenorm partials for decode token counts.
 
-The mHC prenorm projects each token's flattened hyper-connection residual onto
-the 24 mix logits and also needs the residual's squared sum. At decode token
-counts the TF32 tensor-core GEMM is latency bound; one program per (K slice,
-token) accumulates the products with FMAs and reduces them once, producing the
-same split-K partial layout in full FP32.
+The mHC prenorm projects each token's input onto the 24 mix logits and also
+needs the input's squared sum. At decode token counts the TF32 tensor-core
+GEMM is latency bound. One program per (K slice, token) accumulates the
+products with FMAs and reduces them once, producing the same split-K partial
+layout in full FP32.
 """
 
 from __future__ import annotations
@@ -13,13 +13,9 @@ from __future__ import annotations
 import torch
 from vllm.triton_utils import tl, triton
 
-# hc_hidden_size -> ((max_tokens, (split_k, block_k, num_warps)), ...), measured
-# on S5000. Past the last bucket the tensor-core GEMM is as fast.
-_MEASURED_CONFIGS: dict[int, tuple[tuple[int, tuple[int, int, int]], ...]] = {
-    16384: ((8, (32, 128, 8)), (12, (32, 64, 4))),
-    20480: ((2, (40, 128, 8)), (5, (40, 64, 8)), (8, (40, 64, 4)), (12, (40, 128, 4))),
-}
-_MAX_OUTPUTS = 32
+from vllm_musa.kernels.mhc_config import (
+    mhc_prenorm_fma_config as mhc_prenorm_fma_config,
+)
 
 
 @triton.jit
@@ -58,18 +54,6 @@ def _mhc_prenorm_fma_kernel(
     tl.store(out_sqrsum_ptr + row, tl.sum(sqr, axis=0))
 
 
-def mhc_prenorm_fma_config(
-    num_tokens: int, hc_hidden_size: int, num_outputs: int
-) -> tuple[int, int, int] | None:
-    """Measured (split_k, block_k, num_warps), or None when the GEMM should run."""
-    if num_tokens <= 0 or num_outputs > _MAX_OUTPUTS:
-        return None
-    for max_tokens, config in _MEASURED_CONFIGS.get(hc_hidden_size, ()):
-        if num_tokens <= max_tokens:
-            return config
-    return None
-
-
 def mhc_prenorm_fma(
     x: torch.Tensor,
     fn: torch.Tensor,
@@ -77,14 +61,15 @@ def mhc_prenorm_fma(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Split-K partials of ``x @ fn.T`` and of ``(x * x).sum(-1)``.
 
-    ``x`` is the [tokens, K] bfloat16 residual and ``fn`` the [N, K] FP32
-    projection; returns [split_k, tokens, N] and [split_k, tokens] FP32.
+    ``x`` is the [tokens, K] bfloat16 input and ``fn`` the [N, K] FP32 weight.
+    K is H for a broadcast embedding and hc_mult * H for a flattened residual.
+    Returns [split_k, tokens, N] and [split_k, tokens] FP32.
     """
     split_k, block_k, num_warps = config
-    num_tokens, hc_hidden_size = x.shape
+    num_tokens, projection_k = x.shape
     num_outputs = fn.shape[0]
-    split_len = hc_hidden_size // split_k
-    assert split_len * split_k == hc_hidden_size and split_len % block_k == 0
+    split_len = projection_k // split_k
+    assert split_len * split_k == projection_k and split_len % block_k == 0
     assert x.stride(1) == 1 and fn.stride(1) == 1 and fn.dtype == torch.float32
     out_mul = torch.empty(
         (split_k, num_tokens, num_outputs), dtype=torch.float32, device=x.device
