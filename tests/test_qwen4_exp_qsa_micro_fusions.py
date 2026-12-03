@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-
 from vllm.models.qwen4_exp.nvidia.indexer_qsa import (
     _check_positions,
     _positions_are_host_resident,
@@ -25,9 +24,7 @@ def test_cpu_positions_still_raise_on_mismatch():
     with pytest.raises(
         RuntimeError, match="QSA side-cache metadata positions disagree"
     ):
-        _check_positions(
-            _side(torch.tensor([1, 2, 3])), _side(torch.tensor([1, 2, 4]))
-        )
+        _check_positions(_side(torch.tensor([1, 2, 3])), _side(torch.tensor([1, 2, 4])))
 
 
 def test_matching_cpu_positions_pass():
@@ -167,15 +164,16 @@ def test_dense_row_gate_only_touches_prefix_rows():
     positions = torch.tensor([0, 5, 64, 65], device=device, dtype=torch.int64)
     expected = out.clone()
     dense = positions < 64
-    expected[dense] = (
-        out[dense].float() * torch.sigmoid(gate[dense].float())
-    ).to(out.dtype)
+    expected[dense] = (out[dense].float() * torch.sigmoid(gate[dense].float())).to(
+        out.dtype
+    )
 
     kernel = _qsa_gate_rows_kernel(group, head_dim, "bfloat16", 256)
     kernel(out, gate, positions, 64)
 
     assert not torch.isnan(out).any()
     assert torch.allclose(out.float(), expected.float(), atol=0.02, rtol=0.02)
+
 
 @pytest.mark.skipif(not _musa_available(), reason="needs a MUSA device")
 def test_tilelang_guard_still_rejects_fp8_kv():
@@ -192,6 +190,4 @@ def test_tilelang_guard_still_rejects_fp8_kv():
     assert Qwen4ExpQSAFlashAttentionImpl._musa_tilelang_ok(impl, q, k, v, False)
 
     fp8_k = torch.empty(8, 16, 1, 128, dtype=torch.float8_e4m3fn)
-    assert not Qwen4ExpQSAFlashAttentionImpl._musa_tilelang_ok(
-        impl, q, fp8_k, v, False
-    )
+    assert not Qwen4ExpQSAFlashAttentionImpl._musa_tilelang_ok(impl, q, fp8_k, v, False)

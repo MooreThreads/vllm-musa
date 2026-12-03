@@ -288,8 +288,7 @@ def _qsa_prefill_kernel(
                     if with_gate:
                         gate = T.cast(output_gate[row, m, d], "float32")
                         out[row, m, d] = T.cast(
-                            T.cast(rounded, "float32")
-                            * (1.0 / (1.0 + T.exp(-gate))),
+                            T.cast(rounded, "float32") * (1.0 / (1.0 + T.exp(-gate))),
                             dtype,
                         )
                     else:
@@ -518,8 +517,7 @@ def _qsa_merge_kernel(
                     if with_gate:
                         gate = T.cast(output_gate[row, m, d], "float32")
                         out[row, m, d] = T.cast(
-                            T.cast(rounded, "float32")
-                            * (1.0 / (1.0 + T.exp(-gate))),
+                            T.cast(rounded, "float32") * (1.0 / (1.0 + T.exp(-gate))),
                             dtype,
                         )
                     else:
