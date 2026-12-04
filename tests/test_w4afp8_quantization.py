@@ -318,12 +318,32 @@ def test_model_resolves_int4_despite_checkpoint_fp4_placeholder(implementation):
 def kernel_entrypoint():
     path = ROOT / "vllm_musa/kernels/w4afp8_moe.py"
     tree = ast.parse(path.read_text())
+    helpers = {
+        "w4afp8_moe",
+        "_scratch_specs",
+        "_masked_workspace",
+        "_scratch_views",
+        "_workspace_manager",
+        "_masked_capacity",
+    }
     tree.body = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "w4afp8_moe"
+        if (isinstance(node, ast.FunctionDef) and node.name in helpers)
+        or (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id in {"_MASKED_ROUTE_LIMIT", "_MASKED_ROW_LIMIT"}
+        )
     ]
-    namespace = {"torch": torch}
+    from math import prod
+
+    namespace = {
+        "torch": torch,
+        "prod": prod,
+        "_groupwise_a_max_k": lambda: 256,
+        "is_workspace_manager_initialized": lambda: False,
+    }
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
     return namespace["w4afp8_moe"]
 
@@ -425,10 +445,11 @@ def test_output_allocation_is_contiguous_for_transposed_input(
         (1, 33, 1, "mutlass", 64),
         (1, 17, 2, "mutlass", 64),
         (1, 64, 2, "mutlass", 128),
+        (48, 15, 6, "mutlass", 96),
         (48, 40, 6, "mutlass", 256),
         (48, 64, 6, "mutlass", 384),
-        (48, 128, 6, "mutlass", 768),
-        (48, 129, 6, "mubin", None),
+        (48, 65, 6, "mubin", None),
+        (48, 128, 6, "mubin", None),
         (1, 65, 2, "mubin", None),
         (4, 65, 2, "mubin", None),
     ],
@@ -473,6 +494,36 @@ def test_small_masked_capacity_and_backend_preserve_large_paths(
             assert (capacity * 4) % 16 == 0
 
 
+def test_unrestricted_groupwise_a_policy_enables_group128_above_256(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    kernel_entrypoint, calls = stubbed_kernel_entrypoint
+    monkeypatch.setitem(
+        kernel_entrypoint.__globals__, "_groupwise_a_max_k", lambda: None
+    )
+    experts, tokens, topk, hidden, intermediate = 48, 5, 6, 5120, 2304
+    kernel_entrypoint(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+    )
+
+    assert len(calls) == 2
+    for (arguments, options), dim in zip(calls, (hidden, intermediate)):
+        scale_a = arguments[0][1]
+        assert options["backend"] == "mutlass"
+        assert options["a_quant_recipe"] == (1, 128)
+        assert scale_a.shape == (experts, 32, dim // 128)
+        assert scale_a.stride(1) == 1
+    launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
+    assert launch_grids["_quantize_tokens_group128"] == (tokens, 10)
+    assert launch_grids["_swiglu_quantized_rows"] == (tokens * topk, 5)
+
+
 def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(
     stubbed_kernel_entrypoint, monkeypatch
 ):
@@ -499,7 +550,7 @@ def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(
     )
 
     launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
-    assert launch_grids["_quantize_and_scatter_small"] == (tokens,)
+    assert launch_grids["_quantize_and_scatter_small"] == (routes,)
     assert "_scatter_quantized_rows" not in launch_grids
     assert launch_grids["_swiglu_quantized_rows"] == (routes,)
     assert "_initialize_ragged_indices" not in launch_grids
@@ -590,6 +641,9 @@ def test_ragged_capacity_bounds_only_potentially_active_experts(
     "kernel_name,index_name",
     [
         ("_quantize_tokens_group128", "token"),
+        ("_quantize_and_scatter_small", "route"),
+        ("_quantize_and_scatter_small", "token"),
+        ("_quantize_and_scatter_small", "destination"),
         ("_quantize_tokens_per_row", "token"),
         ("_scatter_quantized_rows", "route"),
         ("_scatter_quantized_rows", "token"),
@@ -640,3 +694,81 @@ def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
     assert "ragged_moe_gemm_mixed_dtype" in names
     assert "masked_moe_gemm_mixed_dtype" in names
     assert "GemmMixedDType" in names
+
+
+def test_ragged_profile_reserves_masked_workspace_before_lock(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    run, calls = stubbed_kernel_entrypoint
+    resources = {}
+    locked = False
+
+    def get_persistent_resource(key, factory):
+        if key not in resources:
+            assert not locked, "late workspace allocation"
+            resources[key] = factory()
+        return resources[key]
+
+    manager = SimpleNamespace(
+        get_persistent_resource=get_persistent_resource,
+        get_simultaneous=lambda *specs: [
+            torch.empty(shape, dtype=dtype) for shape, dtype in specs
+        ],
+    )
+    monkeypatch.setitem(run.__globals__, "_workspace_manager", lambda: manager)
+    experts, hidden, intermediate, topk = 4, 384, 256, 6
+    weights = (
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+    )
+
+    def execute(tokens):
+        run(
+            torch.empty(tokens, hidden, dtype=torch.bfloat16),
+            *weights,
+            torch.ones(tokens, topk),
+            torch.zeros(tokens, topk, dtype=torch.int32),
+        )
+
+    execute(257)
+    assert calls[-1][1]["backend"] == "mubin"
+    assert len(resources) == 1
+    locked = True
+    ptrs = []
+    for tokens in (1, 15, 21, 1):
+        execute(tokens)
+        assert calls[-1][1]["backend"] == "mutlass"
+        gateup_x, gateup_scale = calls[-2][0][0]
+        ptrs.append(gateup_x.data_ptr())
+        assert torch.all(gateup_scale == 1)
+    assert len(set(ptrs)) == 1
+
+
+def test_masked_workspace_handles_large_topk_exceeding_128(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    run, calls = stubbed_kernel_entrypoint
+    resources = {}
+    manager = SimpleNamespace(
+        get_persistent_resource=lambda key, factory: resources.setdefault(
+            key, factory()
+        ),
+        get_simultaneous=lambda *specs: [
+            torch.empty(shape, dtype=dtype) for shape, dtype in specs
+        ],
+    )
+    monkeypatch.setitem(run.__globals__, "_workspace_manager", lambda: manager)
+    experts, hidden, intermediate, topk = 2, 256, 256, 128
+    run(
+        torch.empty(1, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.ones(1, topk),
+        torch.zeros(1, topk, dtype=torch.int32),
+    )
+    assert calls[-1][1]["backend"] == "mutlass"
+    assert calls[-1][0][0][0].shape == (experts, 128, intermediate)
