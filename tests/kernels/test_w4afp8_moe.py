@@ -22,7 +22,10 @@ def _pack_int4(weight):
     ).to(torch.int8)
 
 
-def _dynamic_fp8(values):
+def _dynamic_fp8(values, group_size=None):
+    if group_size is not None:
+        grouped = values.reshape(*values.shape[:-1], -1, group_size)
+        return _dynamic_fp8(grouped).reshape_as(values)
     scale = values.float().abs().amax(dim=-1, keepdim=True).clamp_min(1.0e-4) / 448.0
     quantized = (values.float() / scale).clamp(-448, 448).to(torch.float8_e4m3fn)
     return quantized.float() * scale
@@ -32,9 +35,22 @@ def _reference(
     hidden, gateup, down, gateup_scale, down_scale, weights, ids, expert_map
 ):
     output = torch.zeros_like(hidden, dtype=torch.float32)
+    experts = gateup.shape[0]
+    routes = hidden.shape[0] * ids.shape[1]
+    expect_tokens = (routes + experts - 1) // experts
+    masked_capacity = (
+        max(4, 1 << (routes - 1).bit_length())
+        if routes <= 32
+        else ((routes + 31) // 32) * 32
+    )
+    masked = routes <= 128 or (
+        expect_tokens <= 32 and routes <= 768 and experts * masked_capacity <= 36864
+    )
+    hidden_group_size = 128 if masked and hidden.shape[1] <= 256 else None
+    inter_group_size = 128 if masked and down.shape[2] <= 256 else None
     gateup = gateup.float() * gateup_scale.float().repeat_interleave(128, dim=-1)
     down = down.float() * down_scale.float().repeat_interleave(128, dim=-1)
-    quantized_hidden = _dynamic_fp8(hidden)
+    quantized_hidden = _dynamic_fp8(hidden, group_size=hidden_group_size)
     for token in range(hidden.shape[0]):
         for selection in range(ids.shape[1]):
             expert = int(ids[token, selection])
@@ -49,9 +65,9 @@ def _reference(
             activated = (
                 torch.nn.functional.silu(gate.clamp(max=10)) * up.clamp(-10, 10)
             ).to(torch.bfloat16)
-            expert_output = (_dynamic_fp8(activated) @ down[expert].T).to(
-                torch.bfloat16
-            )
+            expert_output = (
+                _dynamic_fp8(activated, group_size=inter_group_size) @ down[expert].T
+            ).to(torch.bfloat16)
             output[token] += expert_output.float() * weights[token, selection]
     return output.to(torch.bfloat16)
 
@@ -155,7 +171,7 @@ def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
     torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
-@pytest.mark.parametrize("tokens", [2, 17, 65])
+@pytest.mark.parametrize("tokens", [2, 17, 65, 257])
 def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
     from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
 
@@ -169,7 +185,7 @@ def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
     torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
-@pytest.mark.parametrize("tokens", [1, 8, 16, 17, 65])
+@pytest.mark.parametrize("tokens", [1, 8, 16, 17, 65, 257])
 def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
     from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
 
@@ -198,3 +214,62 @@ def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
         for _ in range(2):
             graph.replay()
             torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
+
+
+@pytest.mark.parametrize("tokens", [1, 32, 128, 129])
+def test_ep8_expert_count_boundary_and_workspace_reuse(tokens):
+    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+
+    generator = torch.Generator().manual_seed(2048 + tokens)
+    experts, hidden, intermediate, topk = 48, 512, 256, 6
+    states = (torch.randn(tokens, hidden, generator=generator) * 0.3).to(torch.bfloat16)
+    gateup = torch.randint(
+        -8,
+        8,
+        (experts, 2 * intermediate, hidden),
+        generator=generator,
+        dtype=torch.int8,
+    )
+    down = torch.randint(
+        -8, 8, (experts, hidden, intermediate), generator=generator, dtype=torch.int8
+    )
+    gateup_scale = (
+        torch.rand(experts, 2 * intermediate, hidden // 128, generator=generator) * 0.01
+        + 0.002
+    ).to(torch.bfloat16)
+    down_scale = (
+        torch.rand(experts, hidden, intermediate // 128, generator=generator) * 0.01
+        + 0.002
+    ).to(torch.bfloat16)
+    ids = torch.stack(
+        [torch.randperm(experts, generator=generator)[:topk] for _ in range(tokens)]
+    ).to(torch.int32)
+    weights = torch.softmax(torch.randn(tokens, topk, generator=generator), dim=-1)
+    expected = _reference(
+        states, gateup, down, gateup_scale, down_scale, weights, ids, None
+    )
+    arguments = [
+        value.to("musa")
+        for value in (
+            states,
+            _pack_int4(gateup),
+            _pack_int4(down),
+            gateup_scale,
+            down_scale,
+            weights,
+            ids,
+        )
+    ]
+
+    first = w4afp8_moe(*arguments, swiglu_limit=10.0)
+    raw_stream = int(torch.musa.current_stream(arguments[0].device).musa_stream)
+    cache = getattr(w4afp8_moe, "_scratch_buffers", {})
+    matching_keys = [
+        k for k in cache if k[0] == arguments[0].device and k[1] == raw_stream
+    ]
+    assert matching_keys
+    ptrs_before = {k: cache[k].data_ptr() for k in matching_keys}
+    second = w4afp8_moe(*arguments, swiglu_limit=10.0)
+    assert {k: cache[k].data_ptr() for k in matching_keys} == ptrs_before
+    torch.testing.assert_close(first.cpu(), expected, rtol=0.04, atol=0.008)
+    torch.testing.assert_close(second.cpu(), expected, rtol=0.04, atol=0.008)
