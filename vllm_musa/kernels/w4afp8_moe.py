@@ -9,7 +9,11 @@ from vllm.v1.worker.workspace import (
     is_workspace_manager_initialized,
 )
 
-from vllm_musa.kernels.w4afp8_policy import _groupwise_a_max_k
+from vllm_musa.kernels.w4afp8_policy import (
+    _MASKED_ROUTE_LIMIT,
+    _MASKED_ROW_LIMIT,
+    _groupwise_a_max_k,
+)
 
 
 @triton.jit
@@ -421,10 +425,6 @@ def _combine_expert_rows(
     tl.store(output_ptr + token * HIDDEN + columns, accumulator, columns < HIDDEN)
 
 
-_MASKED_ROUTE_LIMIT = 384
-_MASKED_ROW_LIMIT = 18432
-
-
 def _workspace_manager():
     if is_workspace_manager_initialized():
         return current_workspace_manager()
@@ -444,9 +444,14 @@ def _scratch_specs(
     hidden,
     intermediate,
     capacity,
-    gateup_group128,
-    down_group128,
+    groupwise_a_max_k,
 ):
+    gateup_group128 = capacity > 0 and (
+        groupwise_a_max_k is None or hidden <= groupwise_a_max_k
+    )
+    down_group128 = capacity > 0 and (
+        groupwise_a_max_k is None or intermediate <= groupwise_a_max_k
+    )
     routes = tokens * topk
     if capacity:
         rows = experts * capacity
@@ -493,7 +498,7 @@ def _scratch_views(specs, storage=None, *, device=None):
 
 
 def _masked_workspace(
-    manager, device, experts, topk, hidden, intermediate, gateup_group128, down_group128
+    manager, device, experts, topk, hidden, intermediate, groupwise_a_max_k
 ):
     def allocate():
         # All routes <= 128 are masked. Larger calls must also fit the
@@ -515,8 +520,7 @@ def _masked_workspace(
             hidden,
             intermediate,
             capacity,
-            gateup_group128,
-            down_group128,
+            groupwise_a_max_k,
         )
         # Ensure route-indexed buffers cover max_routes exactly.
         specs[0] = ((max_routes,), torch.int32)
@@ -542,8 +546,7 @@ def _masked_workspace(
         topk,
         hidden,
         intermediate,
-        gateup_group128,
-        down_group128,
+        groupwise_a_max_k,
     )
     return manager.get_persistent_resource(key, allocate)
 
@@ -627,13 +630,6 @@ def w4afp8_moe(
     intermediate_k_blocks = intermediate // 128
     hidden_words = hidden // 4
     groupwise_a_max_k = _groupwise_a_max_k()
-    groupwise_gateup = groupwise_a_max_k is None or hidden <= groupwise_a_max_k
-    groupwise_down = groupwise_a_max_k is None or intermediate <= groupwise_a_max_k
-    gateup_group128 = masked and groupwise_gateup
-    down_group128 = masked and groupwise_down
-    gateup_scale_k_blocks = hidden_k_blocks if gateup_group128 else 1
-    down_scale_k_blocks = intermediate_k_blocks if down_group128 else 1
-
     manager = _workspace_manager()
     storage = None
     if manager is not None:
@@ -646,8 +642,7 @@ def w4afp8_moe(
             topk,
             hidden,
             intermediate,
-            groupwise_gateup,
-            groupwise_down,
+            groupwise_a_max_k,
         )
     specs = _scratch_specs(
         tokens,
@@ -656,8 +651,7 @@ def w4afp8_moe(
         hidden,
         intermediate,
         capacity if masked else 0,
-        gateup_group128,
-        down_group128,
+        groupwise_a_max_k,
     )
     if not masked and manager is not None:
         allocated = manager.get_simultaneous(*specs)
@@ -680,6 +674,10 @@ def w4afp8_moe(
         expert_output,
     ) = allocated[:10]
 
+    gateup_group128 = activation_scales_storage.ndim == 3
+    down_group128 = intermediate_scales_storage.ndim == 3
+    gateup_scale_k_blocks = hidden_k_blocks if gateup_group128 else 1
+    down_scale_k_blocks = intermediate_k_blocks if down_group128 else 1
     counts = torch.zeros(experts, dtype=torch.int32, device=device)
     total_experts = expert_map.numel() if expert_map is not None else experts
     _assign_expert_rows[(triton.cdiv(routes, 256),)](
