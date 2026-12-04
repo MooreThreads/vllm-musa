@@ -1,7 +1,15 @@
 from __future__ import annotations
 
+from math import prod
+
 import torch
 from vllm.triton_utils import tl, triton
+from vllm.v1.worker.workspace import (
+    current_workspace_manager,
+    is_workspace_manager_initialized,
+)
+
+from vllm_musa.kernels.w4afp8_policy import _groupwise_a_max_k
 
 
 @triton.jit
@@ -85,26 +93,23 @@ def _quantize_and_scatter_small(
     CAPACITY: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    token = tl.program_id(0).to(tl.int64)
-    columns = tl.arange(0, BLOCK)
-    mask = columns < HIDDEN
-    values = tl.load(input_ptr + token * HIDDEN + columns, mask, other=0.0).to(
-        tl.float32
-    )
-    scale = tl.maximum(tl.max(tl.abs(values), 0), 1.0e-4) / 448.0
-    quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0).to(
-        quantized_ptr.dtype.element_ty
-    )
-    for selection in range(TOPK):
-        route = token * TOPK + selection
-        expert = tl.load(local_ids_ptr + route)
-        slot = tl.load(slots_ptr + route)
-        if expert >= 0:
-            destination = (expert.to(tl.int64) * CAPACITY + slot.to(tl.int64)).to(
-                tl.int64
-            )
-            tl.store(quantized_ptr + destination * HIDDEN + columns, quantized, mask)
-            tl.store(scales_ptr + destination, scale)
+    route = tl.program_id(0).to(tl.int64)
+    expert = tl.load(local_ids_ptr + route)
+    slot = tl.load(slots_ptr + route)
+    if expert >= 0:
+        token = (route // TOPK).to(tl.int64)
+        destination = (expert.to(tl.int64) * CAPACITY + slot.to(tl.int64)).to(tl.int64)
+        columns = tl.arange(0, BLOCK)
+        mask = columns < HIDDEN
+        values = tl.load(input_ptr + token * HIDDEN + columns, mask, other=0.0).to(
+            tl.float32
+        )
+        scale = tl.maximum(tl.max(tl.abs(values), 0), 1.0e-4) / 448.0
+        quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0).to(
+            quantized_ptr.dtype.element_ty
+        )
+        tl.store(quantized_ptr + destination * HIDDEN + columns, quantized, mask)
+        tl.store(scales_ptr + destination, scale)
 
 
 @triton.jit
@@ -416,6 +421,133 @@ def _combine_expert_rows(
     tl.store(output_ptr + token * HIDDEN + columns, accumulator, columns < HIDDEN)
 
 
+_MASKED_ROUTE_LIMIT = 384
+_MASKED_ROW_LIMIT = 18432
+
+
+def _workspace_manager():
+    if is_workspace_manager_initialized():
+        return current_workspace_manager()
+    return None
+
+
+def _masked_capacity(routes):
+    if routes <= 32:
+        return max(4, triton.next_power_of_2(routes))
+    return triton.cdiv(routes, 32) * 32
+
+
+def _scratch_specs(
+    tokens,
+    topk,
+    experts,
+    hidden,
+    intermediate,
+    capacity,
+    gateup_group128,
+    down_group128,
+):
+    routes = tokens * topk
+    if capacity:
+        rows = experts * capacity
+    else:
+        rows = triton.cdiv(routes + min(experts, routes) * 127, 128) * 128
+    fp8 = torch.float8_e4m3fn
+    specs = [
+        ((routes,), torch.int32),
+        ((routes,), torch.int32),
+        ((tokens, hidden), fp8),
+        ((tokens, hidden // 128 if gateup_group128 else 1), torch.float32),
+        (
+            ((experts, hidden // 128, capacity) if gateup_group128 else (rows,)),
+            torch.float32,
+        ),
+        ((rows, hidden), fp8),
+        ((rows, 2 * intermediate), torch.bfloat16),
+        ((rows, intermediate), fp8),
+        (
+            ((experts, intermediate // 128, capacity) if down_group128 else (rows,)),
+            torch.float32,
+        ),
+        ((rows, hidden), torch.bfloat16),
+    ]
+    if not capacity:
+        specs.append(((rows,), torch.int32))
+    return specs
+
+
+def _scratch_views(specs, storage=None, *, device=None):
+    if storage is None:
+        return [
+            torch.empty(shape, dtype=dtype, device=device) for shape, dtype in specs
+        ]
+    views = []
+    for (shape, _), buf in zip(specs, storage, strict=True):
+        numel = prod(shape)
+        if buf.numel() < numel:
+            raise ValueError(
+                f"Masked workspace slice too small: {buf.numel()} < {numel} for {shape}"
+            )
+        views.append(buf[:numel].view(shape))
+    return views
+
+
+def _masked_workspace(
+    manager, device, experts, topk, hidden, intermediate, gateup_group128, down_group128
+):
+    def allocate():
+        # All routes <= 128 are masked. Larger calls must also fit the
+        # expected routes/expert limit and the 32-aligned expert row budget.
+        max_routes = max(
+            128,
+            min(
+                _MASKED_ROUTE_LIMIT,
+                32 * experts,
+                (_MASKED_ROW_LIMIT // experts // 32) * 32,
+            ),
+        )
+        max_tokens = triton.cdiv(max_routes, topk)
+        capacity = _masked_capacity(max_routes)
+        specs = _scratch_specs(
+            max_tokens,
+            topk,
+            experts,
+            hidden,
+            intermediate,
+            capacity,
+            gateup_group128,
+            down_group128,
+        )
+        # Ensure route-indexed buffers cover max_routes exactly.
+        specs[0] = ((max_routes,), torch.int32)
+        specs[1] = ((max_routes,), torch.int32)
+        sizes = [prod(shape) * dtype.itemsize for shape, dtype in specs]
+        aligned = [triton.cdiv(nbytes, 256) * 256 for nbytes in sizes]
+        buf = torch.empty((sum(aligned),), dtype=torch.uint8, device=device)
+        views = []
+        offset = 0
+        for (_, dtype), nbytes, stride in zip(specs, sizes, aligned):
+            views.append(buf[offset : offset + nbytes].view(dtype))
+            offset += stride
+        # Scale regions stay disjoint from other scratch at every active
+        # capacity. Initialize unused expert slots once before graph capture.
+        views[4].fill_(1.0)
+        views[8].fill_(1.0)
+        return views
+
+    key = (
+        w4afp8_moe,
+        device,
+        experts,
+        topk,
+        hidden,
+        intermediate,
+        gateup_group128,
+        down_group128,
+    )
+    return manager.get_persistent_resource(key, allocate)
+
+
 def w4afp8_moe(
     hidden_states: torch.Tensor,
     gateup_weight: torch.Tensor,
@@ -484,149 +616,57 @@ def w4afp8_moe(
     device = hidden_states.device
     routes = tokens * topk
     expect_tokens = triton.cdiv(routes, experts)
-    masked_capacity = (
-        max(4, triton.next_power_of_2(routes))
-        if routes <= 32
-        else triton.cdiv(routes, 32) * 32
-    )
+    masked_capacity = _masked_capacity(routes)
     masked = routes <= 128 or (
-        expect_tokens <= 32 and routes <= 768 and experts * masked_capacity <= 36864
+        expect_tokens <= 32
+        and routes <= _MASKED_ROUTE_LIMIT
+        and experts * masked_capacity <= _MASKED_ROW_LIMIT
     )
     capacity = masked_capacity if masked else 128
-    active_expert_upper = min(experts, routes)
-    rows = (
-        experts * capacity
-        if masked
-        else triton.cdiv(routes + active_expert_upper * 127, 128) * 128
-    )
     hidden_k_blocks = hidden // 128
     intermediate_k_blocks = intermediate // 128
     hidden_words = hidden // 4
-    # In MATE <= 0.2.8.post1, mp31_masked_moe_gemm_mixed_dtype.hpp has a
-    # prefetch register bug under IsGroupwiseScaleA when k_blocks > 1 (K > 256):
-    # k_block > 0 overwrites tCrScaleAFirstFlat instead of tCrScaleANextFirstFlat,
-    # reusing k_block=0's scale_a across the rest of K. Use group128 on K <= 256
-    # and exact Apertoken (1, -1) on K > 256 until MATE fixes IsGroupwiseScaleA.
-    gateup_group128 = masked and hidden <= 256
-    down_group128 = masked and intermediate <= 256
+    groupwise_a_max_k = _groupwise_a_max_k()
+    groupwise_gateup = groupwise_a_max_k is None or hidden <= groupwise_a_max_k
+    groupwise_down = groupwise_a_max_k is None or intermediate <= groupwise_a_max_k
+    gateup_group128 = masked and groupwise_gateup
+    down_group128 = masked and groupwise_down
     gateup_scale_k_blocks = hidden_k_blocks if gateup_group128 else 1
     down_scale_k_blocks = intermediate_k_blocks if down_group128 else 1
 
-    def allocate_scratch(
-        *specs: tuple[tuple[int, ...], torch.dtype],
-        safe_scale_indices: tuple[int, ...] = (),
-    ) -> list[torch.Tensor]:
-        if device.type != "musa" or getattr(torch.empty, "__module__", "") != "torch":
-            views = [
-                torch.empty(shape, dtype=dtype, device=device) for shape, dtype in specs
-            ]
-            for idx in safe_scale_indices:
-                views[idx].fill_(1.0)
-            return views
-
-        sizes: list[int] = []
-        aligned_sizes: list[int] = []
-        total_bytes = 0
-        for shape, dtype in specs:
-            numel = 1
-            for dim in shape:
-                numel *= dim
-            nbytes = numel * dtype.itemsize
-            aligned = ((nbytes + 255) // 256) * 256
-            sizes.append(nbytes)
-            aligned_sizes.append(aligned)
-            total_bytes += aligned
-
-        ws_fn = getattr(w4afp8_moe, "_workspace_API", False)
-        if ws_fn is False:
-            try:
-                from vllm.v1.worker.workspace import (
-                    current_workspace_manager,
-                    is_workspace_manager_initialized,
-                )
-
-                ws_fn = (is_workspace_manager_initialized, current_workspace_manager)
-            except Exception:
-                ws_fn = None
-            w4afp8_moe._workspace_API = ws_fn
-
-        if ws_fn is not None and not safe_scale_indices and ws_fn[0]():
-            mgr = ws_fn[1]()
-            if not mgr.is_locked():
-                return mgr.get_simultaneous(*specs)
-            ws_slot = mgr._current_workspaces[mgr._get_workspace_id()]
-            if ws_slot is not None and ws_slot.numel() >= total_bytes:
-                return mgr.get_simultaneous(*specs)
-
-        if torch.musa.is_current_stream_capturing():
-            return [
-                (
-                    torch.ones(shape, dtype=dtype, device=device)
-                    if idx in safe_scale_indices
-                    else torch.empty(shape, dtype=dtype, device=device)
-                )
-                for idx, (shape, dtype) in enumerate(specs)
-            ]
-
-        cache = getattr(w4afp8_moe, "_scratch_buffers", None)
-        if cache is None:
-            cache = {}
-            w4afp8_moe._scratch_buffers = cache
-        stream_key = (
+    manager = _workspace_manager()
+    storage = None
+    if manager is not None:
+        # Profile runs often select ragged. Reserve masked scratch there too,
+        # before KV-cache sizing and the workspace lock.
+        storage = _masked_workspace(
+            manager,
             device,
-            int(torch.musa.current_stream(device).musa_stream),
-            bool(safe_scale_indices),
+            experts,
+            topk,
+            hidden,
+            intermediate,
+            groupwise_gateup,
+            groupwise_down,
         )
-        buf = cache.get(stream_key)
-        allocated_new = buf is None or buf.numel() < total_bytes
-        if allocated_new:
-            buf = torch.empty((total_bytes,), dtype=torch.uint8, device=device)
-            cache[stream_key] = buf
-
-        views = []
-        offset = 0
-        for idx, ((shape, dtype), nbytes, aligned) in enumerate(
-            zip(specs, sizes, aligned_sizes)
-        ):
-            view = buf[offset : offset + nbytes].view(dtype).reshape(shape)
-            if allocated_new and idx in safe_scale_indices:
-                view.fill_(1.0)
-            views.append(view)
-            offset += aligned
-        return views
-
-    token_scales_shape = (tokens, hidden_k_blocks) if gateup_group128 else (tokens,)
-    act_scales_storage_shape = (
-        (experts, hidden_k_blocks, capacity) if gateup_group128 else (rows,)
+    specs = _scratch_specs(
+        tokens,
+        topk,
+        experts,
+        hidden,
+        intermediate,
+        capacity if masked else 0,
+        gateup_group128,
+        down_group128,
     )
-    inter_scales_storage_shape = (
-        (experts, intermediate_k_blocks, capacity) if down_group128 else (rows,)
-    )
-    scratch_specs: list[tuple[tuple[int, ...], torch.dtype]] = [
-        ((routes,), torch.int32),
-        ((routes,), torch.int32),
-        ((tokens, hidden), torch.float8_e4m3fn),
-        (token_scales_shape, torch.float32),
-        (act_scales_storage_shape, torch.float32),
-        ((rows, hidden), torch.float8_e4m3fn),
-        ((rows, doubled_intermediate), torch.bfloat16),
-        ((rows, intermediate), torch.float8_e4m3fn),
-        (inter_scales_storage_shape, torch.float32),
-        ((rows, hidden), torch.bfloat16),
-    ]
-    if not masked:
-        scratch_specs.append(((rows,), torch.int32))
-
-    masked_safe_scales: list[int] = []
-    if masked:
-        if not gateup_group128:
-            masked_safe_scales.append(4)
-        if not down_group128:
-            masked_safe_scales.append(8)
-
-    allocated = allocate_scratch(
-        *scratch_specs, safe_scale_indices=tuple(masked_safe_scales)
-    )
+    if not masked and manager is not None:
+        allocated = manager.get_simultaneous(*specs)
+    else:
+        allocated = _scratch_views(specs, storage if masked else None, device=device)
+        if masked and storage is None:
+            allocated[4].fill_(1.0)
+            allocated[8].fill_(1.0)
+    rows = specs[5][0][0]
     (
         local_ids,
         slots,
@@ -677,7 +717,7 @@ def w4afp8_moe(
             activation_scales = activation_scales_storage.transpose(1, 2)
         elif fused_small_scatter:
             row_quant_block = min(8192, triton.next_power_of_2(hidden))
-            _quantize_and_scatter_small[(tokens,)](
+            _quantize_and_scatter_small[(routes,)](
                 hidden_states_contig,
                 local_ids,
                 slots,

@@ -151,21 +151,27 @@ def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
 @pytest.mark.parametrize("tokens", [1, 17])
 @pytest.mark.parametrize("routing", ["mapped", "all_remote", "hot_expert"])
 def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm.v1.worker.workspace import WorkspaceManager
+
+    from vllm_musa.kernels import w4afp8_moe as kernel
 
     arguments, device_map, expected = _make_case(tokens, routing)
+    device = arguments[0].device
+    manager = WorkspaceManager(device)
+    monkeypatch.setattr(kernel, "_workspace_manager", lambda: manager)
+    # Seed the managed backing storage with NaNs before scale initialization.
     allocate = torch.empty
 
     def poisoned_empty(*args, **kwargs):
         result = allocate(*args, **kwargs)
-        if result.dtype == torch.float8_e4m3fn:
-            result.view(torch.uint8).fill_(0x7F)
-        elif result.is_floating_point():
-            result.fill_(float("nan"))
+        if result.dtype == torch.uint8:
+            result.fill_(0xFF)
         return result
 
     monkeypatch.setattr(torch, "empty", poisoned_empty)
-    actual = w4afp8_moe(*arguments, device_map, swiglu_limit=10.0)
+    kernel.w4afp8_moe(*arguments, device_map, swiglu_limit=10.0)
+    manager.lock()
+    actual = kernel.w4afp8_moe(*arguments, device_map, swiglu_limit=10.0)
 
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
@@ -216,9 +222,11 @@ def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
             torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
-@pytest.mark.parametrize("tokens", [1, 32, 128, 129])
-def test_ep8_expert_count_boundary_and_workspace_reuse(tokens):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+@pytest.mark.parametrize("tokens", [1, 32, 64, 65])
+def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
+    from vllm.v1.worker.workspace import WorkspaceManager
+
+    from vllm_musa.kernels import w4afp8_moe as kernel
 
     generator = torch.Generator().manual_seed(2048 + tokens)
     experts, hidden, intermediate, topk = 48, 512, 256, 6
@@ -261,15 +269,10 @@ def test_ep8_expert_count_boundary_and_workspace_reuse(tokens):
         )
     ]
 
-    first = w4afp8_moe(*arguments, swiglu_limit=10.0)
-    raw_stream = int(torch.musa.current_stream(arguments[0].device).musa_stream)
-    cache = getattr(w4afp8_moe, "_scratch_buffers", {})
-    matching_keys = [
-        k for k in cache if k[0] == arguments[0].device and k[1] == raw_stream
-    ]
-    assert matching_keys
-    ptrs_before = {k: cache[k].data_ptr() for k in matching_keys}
-    second = w4afp8_moe(*arguments, swiglu_limit=10.0)
-    assert {k: cache[k].data_ptr() for k in matching_keys} == ptrs_before
+    manager = WorkspaceManager(arguments[0].device)
+    monkeypatch.setattr(kernel, "_workspace_manager", lambda: manager)
+    first = kernel.w4afp8_moe(*arguments, swiglu_limit=10.0)
+    manager.lock()
+    second = kernel.w4afp8_moe(*arguments, swiglu_limit=10.0)
     torch.testing.assert_close(first.cpu(), expected, rtol=0.04, atol=0.008)
     torch.testing.assert_close(second.cpu(), expected, rtol=0.04, atol=0.008)
