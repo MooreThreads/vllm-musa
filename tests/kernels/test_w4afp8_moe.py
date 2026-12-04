@@ -4,12 +4,14 @@ import contextlib
 
 import pytest
 
+from vllm_musa.kernels import w4afp8_policy as policy
+
 with contextlib.suppress(ModuleNotFoundError):
     __import__("torchada")
 
 import torch
 
-pytestmark = pytest.mark.skipif(
+requires_musa = pytest.mark.skipif(
     getattr(torch.version, "musa", None) is None,
     reason="requires leased MUSA hardware",
 )
@@ -31,23 +33,48 @@ def _dynamic_fp8(values, group_size=None):
     return quantized.float() * scale
 
 
+def _reference_group_sizes(routes, experts, hidden_k, intermediate_k):
+    expect_tokens = (routes + experts - 1) // experts
+    padded_routes = ((routes + 31) // 32) * 32
+    masked = routes <= 128 or (
+        routes <= policy._MASKED_ROUTE_LIMIT
+        and expect_tokens <= 32
+        and experts * padded_routes <= policy._MASKED_ROW_LIMIT
+    )
+    if not masked:
+        return None, None
+    max_k = policy._groupwise_a_max_k()
+    return (
+        128 if max_k is None or hidden_k <= max_k else None,
+        128 if max_k is None or intermediate_k <= max_k else None,
+    )
+
+
+@pytest.mark.parametrize(
+    "override,masked_groups",
+    [(None, (None, 128)), ("0", (None, None)), ("1", (128, 128))],
+)
+def test_ep8_reference_scale_granularity(monkeypatch, override, masked_groups):
+    monkeypatch.setattr(policy.metadata, "version", lambda _: "0.2.8.post1")
+    if override is None:
+        monkeypatch.delenv("VLLM_MUSA_W4AFP8_GROUPWISE_A", raising=False)
+    else:
+        monkeypatch.setenv("VLLM_MUSA_W4AFP8_GROUPWISE_A", override)
+    policy._groupwise_a_max_k.cache_clear()
+    try:
+        assert _reference_group_sizes(64 * 6, 48, 512, 256) == masked_groups
+        assert _reference_group_sizes(65 * 6, 48, 512, 256) == (None, None)
+    finally:
+        policy._groupwise_a_max_k.cache_clear()
+
+
 def _reference(
     hidden, gateup, down, gateup_scale, down_scale, weights, ids, expert_map
 ):
     output = torch.zeros_like(hidden, dtype=torch.float32)
-    experts = gateup.shape[0]
-    routes = hidden.shape[0] * ids.shape[1]
-    expect_tokens = (routes + experts - 1) // experts
-    masked_capacity = (
-        max(4, 1 << (routes - 1).bit_length())
-        if routes <= 32
-        else ((routes + 31) // 32) * 32
+    hidden_group_size, inter_group_size = _reference_group_sizes(
+        ids.numel(), gateup.shape[0], hidden.shape[1], down.shape[2]
     )
-    masked = routes <= 128 or (
-        expect_tokens <= 32 and routes <= 768 and experts * masked_capacity <= 36864
-    )
-    hidden_group_size = 128 if masked and hidden.shape[1] <= 256 else None
-    inter_group_size = 128 if masked and down.shape[2] <= 256 else None
     gateup = gateup.float() * gateup_scale.float().repeat_interleave(128, dim=-1)
     down = down.float() * down_scale.float().repeat_interleave(128, dim=-1)
     quantized_hidden = _dynamic_fp8(hidden, group_size=hidden_group_size)
@@ -128,6 +155,7 @@ def _make_case(tokens, routing):
 
 @pytest.mark.parametrize("tokens", [1, 8, 16, 17, 65, 257])
 @pytest.mark.parametrize("routing", ["local", "mapped", "all_remote", "hot_expert"])
+@requires_musa
 def test_mate_s4fp8_moe_matches_dynamic_quantized_reference(tokens, routing):
     from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
 
@@ -136,6 +164,7 @@ def test_mate_s4fp8_moe_matches_dynamic_quantized_reference(tokens, routing):
     torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
+@requires_musa
 def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
     from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
 
@@ -150,6 +179,7 @@ def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
 
 @pytest.mark.parametrize("tokens", [1, 17])
 @pytest.mark.parametrize("routing", ["mapped", "all_remote", "hot_expert"])
+@requires_musa
 def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
 
@@ -178,6 +208,7 @@ def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
 
 
 @pytest.mark.parametrize("tokens", [2, 17, 65, 257])
+@requires_musa
 def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
     from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
 
@@ -192,6 +223,7 @@ def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
 
 
 @pytest.mark.parametrize("tokens", [1, 8, 16, 17, 65, 257])
+@requires_musa
 def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
     from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
 
@@ -223,6 +255,7 @@ def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
 
 
 @pytest.mark.parametrize("tokens", [1, 32, 64, 65])
+@requires_musa
 def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
 

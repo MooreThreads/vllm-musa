@@ -329,18 +329,17 @@ def kernel_entrypoint():
     tree.body = [
         node
         for node in tree.body
-        if (isinstance(node, ast.FunctionDef) and node.name in helpers)
-        or (
-            isinstance(node, ast.Assign)
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id in {"_MASKED_ROUTE_LIMIT", "_MASKED_ROW_LIMIT"}
-        )
+        if isinstance(node, ast.FunctionDef) and node.name in helpers
     ]
     from math import prod
+
+    from vllm_musa.kernels.w4afp8_policy import _MASKED_ROUTE_LIMIT, _MASKED_ROW_LIMIT
 
     namespace = {
         "torch": torch,
         "prod": prod,
+        "_MASKED_ROUTE_LIMIT": _MASKED_ROUTE_LIMIT,
+        "_MASKED_ROW_LIMIT": _MASKED_ROW_LIMIT,
         "_groupwise_a_max_k": lambda: 256,
         "is_workspace_manager_initialized": lambda: False,
     }

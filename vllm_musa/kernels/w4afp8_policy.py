@@ -4,6 +4,9 @@ import os
 from functools import cache
 from importlib import metadata
 
+_MASKED_ROUTE_LIMIT = 384
+_MASKED_ROW_LIMIT = 18432
+
 # Maximum K for MATE masked mutlass group-128 activation scales.
 # The post1/post2 kernels share the same unguarded ScaleA prefetch.
 # A verified fixed release can use None (unrestricted K).
