@@ -2,7 +2,11 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Pytest configuration and fixtures for MUSA platform tests."""
 
+from __future__ import annotations
+
 import sys
+from collections.abc import Callable
+from types import ModuleType
 from unittest.mock import MagicMock
 
 import pytest
@@ -106,3 +110,34 @@ def reset_musa_state():
 
     # Restore original values
     musa_module._musa_cache_ops_registered = original_cache_ops
+
+
+@pytest.fixture
+def use_forward_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[object | None], None]:
+    vllm = pytest.importorskip("vllm")
+    from vllm.platforms import current_platform
+    from vllm.platforms.interface import Platform
+
+    if not hasattr(current_platform, "is_musa"):
+        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
+    try:
+        from vllm import forward_context
+    except Exception:
+        forward_context = ModuleType("vllm.forward_context")
+        monkeypatch.setitem(sys.modules, "vllm.forward_context", forward_context)
+        monkeypatch.setattr(vllm, "forward_context", forward_context, raising=False)
+
+    def use_context(context: object | None) -> None:
+        monkeypatch.setattr(
+            forward_context,
+            "is_forward_context_available",
+            lambda: context is not None,
+            raising=False,
+        )
+        monkeypatch.setattr(
+            forward_context, "get_forward_context", lambda: context, raising=False
+        )
+
+    return use_context

@@ -102,8 +102,9 @@ def _direct_out_patches(
             lambda fn, q_t, kv_t, idx_t: lambda *a, **kw: kernel
         ),
         _mate_tensor_byte_span=lambda tensor: 8192,
+        _mate_use_model1_persistence=lambda seq_len, heads, lengths: True,
         _is_musa_tensor=is_musa_tensor,
-        _is_current_stream_capturing=is_capturing,
+        is_current_stream_capturing=is_capturing,
     )
 
 
@@ -128,13 +129,13 @@ def _call(
             attn_sink=sink_arg,
             topk_length=topk_length,
             out=out,
-            allow_dsv4_tp8_mtp_direct_out=allow_direct_out,
+            allow_sparse_direct_out=allow_direct_out,
         )
     return result, out
 
 
 @pytest.mark.parametrize("with_sink", [True, False])
-def test_dsv4_tp8_sparse_prefill_writes_directly_to_out(with_sink: bool) -> None:
+def test_dsv4_sparse_prefill_writes_directly_to_out(with_sink: bool) -> None:
     fake = _FakeFlashMLA()
     adapter = _FakeAdapter()
     param_names = (
@@ -288,7 +289,7 @@ def test_sparse_prefill_does_not_retry_after_private_launch_failure() -> None:
 @pytest.mark.skipif(not _HAS_MUSA, reason="requires MUSA hardware")
 @pytest.mark.parametrize("seq_len", [128, 1536])
 @pytest.mark.parametrize("with_sink", [True, False])
-def test_dsv4_tp8_sparse_direct_out_matches_public_path_on_musa(
+def test_dsv4_sparse_direct_out_matches_public_path_on_musa(
     seq_len: int,
     with_sink: bool,
 ) -> None:
@@ -335,7 +336,7 @@ def test_dsv4_tp8_sparse_direct_out_matches_public_path_on_musa(
             attn_sink=attn_sink,
             topk_length=topk_length,
             out=direct_buffer,
-            allow_dsv4_tp8_mtp_direct_out=True,
+            allow_sparse_direct_out=True,
         )
 
     assert len(direct_results) == 1

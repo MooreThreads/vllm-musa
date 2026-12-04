@@ -9,6 +9,8 @@ import torch
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
 
+from vllm_musa.utils.graph import is_current_stream_capturing
+
 logger = init_logger(__name__)
 
 _FLASHMLA_IMPORT_ERROR: Exception | None = None
@@ -33,17 +35,20 @@ else:
             break
 
 
-def _identity_decorator[F: Callable[..., Any]](func: F) -> F:
+def _identity_decorator(func: Callable[..., Any]) -> Callable[..., Any]:
     return func
 
 
 _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR: Exception | None = None
+_MATE_SPARSE_PACK8_IMPORT_ERROR: Exception | None = None
 _mate_skip_kernel_launch_if_dry_run = None
 _mate_prep_strided_tensor = None
 _mate_validate_prefill_attn_sink = None
 _mate_validate_token_lengths = None
 _mate_jit_for_tensor_addressing = None
 _mate_tensor_byte_span = None
+_mate_use_model1_persistence = None
+_mate_sparse_pack8_fwd = None
 try:
     from mate.api_logging import mate_api as _mate_api
     from mate.execution_context import (
@@ -58,6 +63,9 @@ try:
     )
     from mate.sparse_mla.tilelang.sparse_mla_model1_fwd_pipelined import (
         sparse_attention_fwd_kernel_model1 as _mate_sparse_model1_kernel,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill import (
+        _use_model1_persistence as _mate_use_model1_persistence,
     )
     from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
         prepare_sparse_mla_strided_tensor as _mate_prep_strided_tensor,
@@ -77,6 +85,19 @@ except Exception as exc:
     _mate_sparse_model1_kernel = None
 
 try:
+    from mate.flashmla import (
+        flash_mla_sparse_fwd_pack8 as _mate_sparse_pack8_fwd,
+    )
+except Exception as exc:
+    _MATE_SPARSE_PACK8_IMPORT_ERROR = exc
+    _mate_sparse_pack8_fwd = None
+
+try:
+    import tvm_ffi as _tvm_ffi
+except Exception:
+    _tvm_ffi = None
+
+try:
     from mate.sparse_mla.tilelang import (
         sparse_mla_decode_scheduled_common as _mate_decode_common,
     )
@@ -84,6 +105,7 @@ except Exception:
     _mate_decode_common = None
 
 _MATE_SPARSE_PREFILL_LOG2E = 1.44269504
+_PREFILL_COMPRESSED_KV_CACHE_BYTES = 1 << 30  # 1 GiB per forward on this rank
 
 _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES = (
     "q_handle",
@@ -240,22 +262,43 @@ def shared_global_topk(
     return result
 
 
-def _is_musa_tensor(tensor: torch.Tensor) -> bool:
-    return current_platform.is_musa() and tensor.device.type == "musa"
+def shared_prefill_compressed_kv_gather(
+    key: tuple[str, int, int, int, int],
+    kv_prefix: torch.Tensor,
+    populate: Callable[[torch.Tensor], None],
+) -> None:
+    """Reuse compressed KV chunks that fit in the current source's byte budget."""
+    from vllm.forward_context import get_forward_context, is_forward_context_available
 
+    if kv_prefix.numel() == 0 or not is_forward_context_available():
+        populate(kv_prefix)
+        return
+    context = get_forward_context()
+    cached = getattr(context, "_musa_prefill_compressed_kv", None)
+    source = key[0]
+    if cached is None or cached[0] != source:
+        cached = (source, {}, _PREFILL_COMPRESSED_KV_CACHE_BYTES)
+        context._musa_prefill_compressed_kv = cached
+    _, chunks, remaining_bytes = cached
+    cache_key = (key, kv_prefix.shape, kv_prefix.dtype, kv_prefix.device)
+    cached_kv = chunks.get(cache_key)
+    if cached_kv is not None:
+        kv_prefix.copy_(cached_kv)
+        return
 
-def _is_current_stream_capturing() -> bool:
-    try:
-        is_capturing = getattr(
-            torch.get_device_module(),
-            "is_current_stream_capturing",
-            None,
+    populate(kv_prefix)
+    if kv_prefix.nbytes <= remaining_bytes:
+        chunks[cache_key] = kv_prefix.clone()
+        context._musa_prefill_compressed_kv = (
+            source,
+            chunks,
+            remaining_bytes - kv_prefix.nbytes,
         )
-        return True if is_capturing is None else bool(is_capturing())
-    except Exception:
-        # The private direct-output shim is not capture-safe. Fail closed when
-        # the accelerator cannot report capture state.
-        return True
+
+
+def _is_musa_tensor(tensor: torch.Tensor) -> bool:
+    is_musa = getattr(current_platform, "is_musa", None)
+    return bool(callable(is_musa) and is_musa()) and tensor.device.type == "musa"
 
 
 def _tensors_overlap(left: torch.Tensor, right: torch.Tensor) -> bool:
@@ -289,7 +332,7 @@ def _has_mate_sparse_direct_out_helpers() -> bool:
     )
 
 
-def _can_use_dsv4_tp8_sparse_direct_out(
+def _can_use_sparse_direct_out(
     q: torch.Tensor,
     kv: torch.Tensor,
     indices: torch.Tensor,
@@ -297,10 +340,10 @@ def _can_use_dsv4_tp8_sparse_direct_out(
     topk_length: torch.Tensor | None,
     out: torch.Tensor | None,
     d_v: int,
-    allow_dsv4_tp8_mtp_direct_out: bool,
+    allow_sparse_direct_out: bool,
 ) -> bool:
     return (
-        allow_dsv4_tp8_mtp_direct_out
+        allow_sparse_direct_out
         and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is None
         and _mate_resolve_num_mps is not None
         and _mate_sparse_model1_kernel is not None
@@ -308,7 +351,7 @@ def _can_use_dsv4_tp8_sparse_direct_out(
         and out is not None
         and topk_length is not None
         and _is_musa_tensor(q)
-        and not _is_current_stream_capturing()
+        and not is_current_stream_capturing()
         and d_v == 512
         and q.ndim == 3
         and q.shape[0] > 0
@@ -354,19 +397,51 @@ def _can_use_dsv4_tp8_sparse_direct_out(
     )
 
 
+def _resolve_mate_sparse_direct_out_executable(
+    adapter: Any, device: torch.device | None = None
+) -> Callable[..., Any] | None:
+    executable = getattr(adapter, "executable", None)
+    if callable(executable):
+        return executable
+    get_executable = getattr(adapter, "_get_executable", None)
+    if callable(get_executable):
+        try:
+            resolved = get_executable(device)
+        except Exception:
+            return None
+        if callable(resolved):
+            return resolved
+    return None
+
+
+@contextlib.contextmanager
+def _musa_tvm_ffi_stream_context(device: torch.device) -> Iterator[None]:
+    if _tvm_ffi is None or device.type != "musa":
+        yield
+        return
+    device_id = (
+        device.index if device.index is not None else torch.musa.current_device()
+    )
+    raw_stream = torch.musa.current_stream(device_id).musa_stream
+    ffi_device = _tvm_ffi.device("ext_dev", device_id)
+    with _tvm_ffi.use_raw_stream(ffi_device, int(raw_stream)):
+        yield
+
+
 def _has_expected_mate_sparse_direct_out_abi(
     kernel: Any,
     *,
     has_attn_sink: bool | None = None,
+    device: torch.device | None = None,
 ) -> bool:
     adapter = getattr(kernel, "adapter", None)
     prim_func = getattr(kernel, "prim_func", None)
     params = getattr(prim_func, "params", ())
     param_names = tuple(getattr(param, "name", None) for param in params)
     result_indices = tuple(getattr(adapter, "result_idx", ()))
-    if getattr(kernel, "execution_backend", None) != "tvm_ffi" or not callable(
-        getattr(adapter, "executable", None)
-    ):
+    if getattr(kernel, "execution_backend", None) != "tvm_ffi":
+        return False
+    if _resolve_mate_sparse_direct_out_executable(adapter, device) is None:
         return False
     if result_indices != _MATE_SPARSE_DIRECT_OUT_RESULT_INDICES:
         return False
@@ -398,9 +473,11 @@ def _flash_mla_sparse_fwd_direct_out(
     assert _mate_validate_token_lengths is not None
     assert _mate_jit_for_tensor_addressing is not None
     assert _mate_tensor_byte_span is not None
+    assert _mate_use_model1_persistence is not None
 
     seq_len, heads, dim = q.shape
-    persistent_blocks = _mate_resolve_num_mps(q.device, None)
+    is_persistence = _mate_use_model1_persistence(seq_len, heads, topk_length)
+    persistent_blocks = _mate_resolve_num_mps(q.device, None) if is_persistence else 0
 
     q_norm, _ = _mate_prep_strided_tensor("q", q, multiple=8)
     kv_norm, _ = _mate_prep_strided_tensor("kv", kv, multiple=8)
@@ -425,16 +502,20 @@ def _flash_mla_sparse_fwd_direct_out(
         threads=640,
         has_attn_sink=has_attn_sink,
         has_topk_length=True,
-        is_persistence=True,
+        is_persistence=is_persistence,
         fused_groups=0,
     )
     if not _has_expected_mate_sparse_direct_out_abi(
-        kernel, has_attn_sink=has_attn_sink
+        kernel, has_attn_sink=has_attn_sink, device=q.device
     ):
         logger.warning_once(
             "MATE sparse-prefill private ABI does not match expected layout; "
             "using the public FlashMLA path."
         )
+        return None
+
+    executable = _resolve_mate_sparse_direct_out_executable(kernel.adapter, q.device)
+    if executable is None:
         return None
 
     max_logits = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
@@ -461,11 +542,98 @@ def _flash_mla_sparse_fwd_direct_out(
             int(_mate_tensor_byte_span(kv_norm)),
         )
     )
-    kernel.adapter.executable(*exec_args)
-    logger.info_once(
-        "Using caller-owned output for DeepSeek-V4 TP8 MATE sparse prefill."
-    )
+    with _musa_tvm_ffi_stream_context(q.device):
+        if _tvm_ffi is not None and q.device.type == "musa":
+            call_args = [
+                _tvm_ffi.from_dlpack(arg)
+                if isinstance(arg, torch.Tensor) and arg.device.type == "musa"
+                else arg
+                for arg in exec_args
+            ]
+        else:
+            call_args = exec_args
+        executable(*call_args)
+    logger.info_once("Using caller-owned output for DeepSeek-V4 MATE sparse prefill.")
     return out, max_logits, lse
+
+
+def maybe_flash_mla_swa_only_prefill_pack8(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    sm_scale: float,
+    attn_sink: torch.Tensor | None,
+    out: torch.Tensor,
+    *,
+    local_heads: int,
+    causal_window: int,
+) -> bool:
+    """Run MATE's H=8 sequence-pack prefill on single-request initial SWA chunks.
+
+    ``flash_mla_sparse_fwd_pack8`` packs 8 adjacent query tokens of 8 local
+    heads into one BM64 tile without padding Q/output to 64 heads or running
+    ``combine_topk_swa_indices``. Its causal mask assumes query row ``t`` is at
+    sequence position ``t`` and ``kv`` starts at position 0, so we restrict it
+    to chunks where ``seq_len_q == seq_len_kv`` and ``seq_len_q % 8 == 0``;
+    chunked continuations and multi-request chunks return ``False`` and fall
+    through to ``flash_mla_sparse_fwd`` direct-out.
+    """
+    if (
+        local_heads != 8
+        or causal_window <= 0
+        or not _is_musa_tensor(q)
+        or is_current_stream_capturing()
+        or q.ndim != 3
+        or q.shape[0] <= 0
+        or q.shape[0] % 8 != 0
+        or q.shape[1] < local_heads
+        or q.shape[2] != 512
+        or q.dtype != torch.bfloat16
+        or kv.ndim != 3
+        or kv.shape != (q.shape[0], 1, 512)
+        or kv.dtype != torch.bfloat16
+        or kv.device != q.device
+        or out.shape != q.shape
+        or out.dtype != q.dtype
+        or out.device != q.device
+        or (
+            attn_sink is not None
+            and (
+                attn_sink.ndim != 1
+                or attn_sink.shape[0] < local_heads
+                or attn_sink.dtype != torch.float32
+                or attn_sink.device != q.device
+            )
+        )
+        or _out_overlaps_inputs(out, q, kv, attn_sink)
+    ):
+        return False
+
+    if _mate_sparse_pack8_fwd is None:
+        logger.warning_once(
+            "MATE pack8 is unavailable (%s); using sparse prefill.",
+            _MATE_SPARSE_PACK8_IMPORT_ERROR,
+        )
+        return False
+
+    q_local = q[:, :local_heads, :].contiguous()
+    kv_contig = kv.contiguous()
+    sink_local = attn_sink[:local_heads].contiguous() if attn_sink is not None else None
+    result, _, _ = _mate_sparse_pack8_fwd(
+        q=q_local,
+        kv=kv_contig,
+        indices=None,
+        sm_scale=sm_scale,
+        d_v=512,
+        attn_sink=sink_local,
+        causal_window=causal_window,
+        compressed_kv_len=0,
+        compress_ratio=1,
+    )
+    out[:, :local_heads, :].copy_(result)
+    logger.info_once(
+        "Using MATE flash_mla_sparse_fwd_pack8 for SWA-only prefill with 8 local heads."
+    )
+    return True
 
 
 def flash_mla_sparse_fwd(
@@ -477,21 +645,18 @@ def flash_mla_sparse_fwd(
     attn_sink: torch.Tensor | None = None,
     topk_length: torch.Tensor | None = None,
     out: torch.Tensor | None = None,
-    allow_dsv4_tp8_mtp_direct_out: bool = False,
+    allow_sparse_direct_out: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flash_mla = _require_flashmla()
 
-    if (
-        allow_dsv4_tp8_mtp_direct_out
-        and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None
-    ):
+    if allow_sparse_direct_out and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None:
         logger.warning_once(
             "MATE sparse direct-out is unavailable (%s); using the "
             "public FlashMLA path.",
             _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR,
         )
 
-    can_use_direct_out = _can_use_dsv4_tp8_sparse_direct_out(
+    can_use_direct_out = _can_use_sparse_direct_out(
         q,
         kv,
         indices,
@@ -499,7 +664,7 @@ def flash_mla_sparse_fwd(
         topk_length,
         out,
         d_v,
-        allow_dsv4_tp8_mtp_direct_out,
+        allow_sparse_direct_out,
     )
     if can_use_direct_out:
         assert topk_length is not None

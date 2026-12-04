@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Wed, 2 Dec 2026 20:18:07 +0800
+Subject: [PATCH] MUSA: DSV4 SWA KV-only insert
+
+---
+ vllm/models/deepseek_v4/nvidia/dspark.py | 18 +++++++-----------
+ vllm/models/deepseek_v41/attention.py    | 11 ++---------
+ 2 files changed, 9 insertions(+), 20 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/nvidia/dspark.py b/vllm/models/deepseek_v4/nvidia/dspark.py
+index 07806df9c0..a032e8ed7e 100644
+--- a/vllm/models/deepseek_v4/nvidia/dspark.py
++++ b/vllm/models/deepseek_v4/nvidia/dspark.py
+@@ -299,20 +299,10 @@ def _insert_context_kv(
+     block_size = attn.swa_cache_layer.block_size
+     cos_sin_cache = attn.rotary_emb.cos_sin_cache
+     cache_dtype = swa_cache.dtype
+-    n_ctx = kv.shape[0]
+-    dummy_q = torch.zeros(
+-        (n_ctx, attn.n_local_heads, attn.head_dim),
+-        dtype=kv.dtype,
+-        device=kv.device,
+-    )
+     if current_platform.is_musa():
+-        # Reuse the regular DSV4 MUSA cache-insertion wrapper. DSpark has no
+-        # query result here; the dummy query is consumed only by the in-place
+-        # fused operator while context KV is written to the sliding-window cache.
+         from vllm_musa import _custom_ops as _musa_custom_ops
+ 
+-        _musa_custom_ops.deepseek_v4_qnorm_rope_kv_insert(
+-            dummy_q,
++        _musa_custom_ops.deepseek_v4_kv_rope_insert(
+             kv,
+             swa_cache,
+             slot_mapping.contiguous(),
+@@ -322,6 +312,12 @@ def _insert_context_kv(
+             block_size,
+         )
+         return
++    n_ctx = kv.shape[0]
++    dummy_q = torch.zeros(
++        (n_ctx, attn.n_local_heads, attn.head_dim),
++        dtype=kv.dtype,
++        device=kv.device,
++    )
+     if cache_dtype == torch.uint8:
+         # fp8_ds_mla UE8M0 paged layout
+         swa_2d = swa_cache.view(swa_cache.shape[0], -1)
+diff --git a/vllm/models/deepseek_v41/attention.py b/vllm/models/deepseek_v41/attention.py
+index 259ed93eb9..de8b4946c7 100644
+--- a/vllm/models/deepseek_v41/attention.py
++++ b/vllm/models/deepseek_v41/attention.py
+@@ -184,18 +184,11 @@ def _musa_deepseek_v4_kv_rope_insert(
+     slot_mapping: torch.Tensor,
+     positions: torch.Tensor,
+ ) -> None:
+-    """MUSA: the fused CUDA KV insert op is not built. The MUSA q-norm, RoPE
+-    and KV insert takes a query; pass a zero one and discard its result."""
++    """MUSA: insert SWA KV without allocating or touching a dummy query."""
+     assert not attn.kv_mxfp8
+     from vllm_musa import _custom_ops as _musa_custom_ops
+ 
+-    dummy_q = torch.zeros(
+-        (kv.shape[0], attn.n_local_heads, attn.head_dim),
+-        dtype=kv.dtype,
+-        device=kv.device,
+-    )
+-    _musa_custom_ops.deepseek_v4_qnorm_rope_kv_insert(
+-        dummy_q,
++    _musa_custom_ops.deepseek_v4_kv_rope_insert(
+         kv,
+         attn.swa_cache_layer.kv_cache,
+         slot_mapping.contiguous(),
