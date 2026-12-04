@@ -47,6 +47,7 @@ _mate_validate_prefill_attn_sink = None
 _mate_validate_token_lengths = None
 _mate_jit_for_tensor_addressing = None
 _mate_tensor_byte_span = None
+_mate_use_model1_persistence = None
 _mate_sparse_pack8_fwd = None
 try:
     from mate.api_logging import mate_api as _mate_api
@@ -62,6 +63,9 @@ try:
     )
     from mate.sparse_mla.tilelang.sparse_mla_model1_fwd_pipelined import (
         sparse_attention_fwd_kernel_model1 as _mate_sparse_model1_kernel,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill import (
+        _use_model1_persistence as _mate_use_model1_persistence,
     )
     from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
         prepare_sparse_mla_strided_tensor as _mate_prep_strided_tensor,
@@ -101,7 +105,6 @@ except Exception:
     _mate_decode_common = None
 
 _MATE_SPARSE_PREFILL_LOG2E = 1.44269504
-_MATE_MODEL1_PERSISTENT_MAX_QUERY_TOKENS = 65535
 
 _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES = (
     "q_handle",
@@ -259,17 +262,14 @@ def shared_global_topk(
 
 
 def shared_prefill_compressed_kv_gather(
-    key: object,
+    key: tuple[str, int, int, int, int],
     kv_prefix: torch.Tensor,
     populate: Callable[[torch.Tensor], None],
 ) -> None:
     """Populate ``kv_prefix`` once per ``key`` in the current forward pass.
 
-    DeepSeek-V4.1 consumer layers share their KV source's compressed cache and
-    block table. Keeping only the latest ``(source, compress_ratio, chunk)``
-    slice avoids re-running ``dequantize_and_gather_k_cache`` across the 18-20
-    consumer layers of a KV-sharing group without accumulating multiple chunk
-    buffers in GPU memory.
+    Consumer layers visit chunks in the same order as their KV source. Keep
+    each chunk of the current source until the next source replaces it.
     """
     from vllm.forward_context import get_forward_context, is_forward_context_available
 
@@ -278,19 +278,23 @@ def shared_prefill_compressed_kv_gather(
         return
     context = get_forward_context()
     cached = getattr(context, "_musa_prefill_compressed_kv", None)
-    if cached is not None:
-        cached_key, cached_kv = cached
-        if (
-            cached_key == key
-            and cached_kv.shape == kv_prefix.shape
-            and cached_kv.dtype == kv_prefix.dtype
-            and cached_kv.device == kv_prefix.device
-        ):
-            kv_prefix.copy_(cached_kv)
-            return
+    source = key[0]
+    if cached is None or cached[0] != source:
+        cached = (source, {})
+        context._musa_prefill_compressed_kv = cached
+    chunks = cached[1]
+    cached_kv = chunks.get(key)
+    if (
+        cached_kv is not None
+        and cached_kv.shape == kv_prefix.shape
+        and cached_kv.dtype == kv_prefix.dtype
+        and cached_kv.device == kv_prefix.device
+    ):
+        kv_prefix.copy_(cached_kv)
+        return
 
     populate(kv_prefix)
-    context._musa_prefill_compressed_kv = (key, kv_prefix.clone())
+    chunks[key] = kv_prefix.clone()
 
 
 def _is_musa_tensor(tensor: torch.Tensor) -> bool:
@@ -326,6 +330,7 @@ def _has_mate_sparse_direct_out_helpers() -> bool:
         and _mate_validate_token_lengths is not None
         and _mate_jit_for_tensor_addressing is not None
         and _mate_tensor_byte_span is not None
+        and _mate_use_model1_persistence is not None
     )
 
 
@@ -470,11 +475,10 @@ def _flash_mla_sparse_fwd_direct_out(
     assert _mate_validate_token_lengths is not None
     assert _mate_jit_for_tensor_addressing is not None
     assert _mate_tensor_byte_span is not None
+    assert _mate_use_model1_persistence is not None
 
     seq_len, heads, dim = q.shape
-    is_persistence = not (
-        heads == 64 and seq_len > _MATE_MODEL1_PERSISTENT_MAX_QUERY_TOKENS
-    )
+    is_persistence = _mate_use_model1_persistence(seq_len, heads, topk_length)
     persistent_blocks = _mate_resolve_num_mps(q.device, None) if is_persistence else 0
 
     q_norm, _ = _mate_prep_strided_tensor("q", q, multiple=8)

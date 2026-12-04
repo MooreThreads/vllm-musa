@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
@@ -17,46 +17,34 @@ ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 
 
-def test_shared_prefill_compressed_kv_gather_reuses_latest_source_chunk(
+def test_shared_prefill_compressed_kv_reuses_chunks_for_current_source(
     use_forward_context,
 ) -> None:
-    context = SimpleNamespace()
-    use_forward_context(context)
-    calls: list[str] = []
+    use_forward_context(SimpleNamespace())
+    workspace = torch.empty((2, 6, 4))
+    populate = Mock()
 
-    def make_populate(tag: str, fill_value: float):
-        def _populate(dst: torch.Tensor) -> None:
-            calls.append(tag)
-            dst.fill_(fill_value)
+    def gather(source, start, width, value):
+        key = (source, 4, start, start + 2, width)
+        prefix = workspace[:, :width]
+        workspace.fill_(-1)
+        populate.side_effect = lambda view: view.fill_(value)
+        flashmla.shared_prefill_compressed_kv_gather(key, prefix, populate)
+        return prefix
 
-        return _populate
+    # The source and each consumer visit both chunks using the same workspace.
+    for _ in range(3):
+        assert torch.all(gather("src", 0, 2, 1) == 1)
+        assert torch.all(gather("src", 2, 3, 2) == 2)
+    assert populate.call_count == 2
 
-    key_a = ("model.layers.2.self_attn", 2, 0, 1, 16)
-    out0 = torch.zeros((1, 16, 512), dtype=torch.bfloat16)
-    flashmla.shared_prefill_compressed_kv_gather(
-        key_a, out0, make_populate("source_a", 3.5)
-    )
-    assert calls == ["source_a"]
-    assert torch.all(out0 == 3.5)
+    assert torch.all(gather("new_src", 0, 2, 3) == 3)
+    assert torch.all(gather("src", 0, 2, 4) == 4)
+    assert populate.call_count == 4
 
-    # Consumer layer sharing the same compressed source & chunk reuses cached KV
-    # even when the caller workspace was overwritten by an intermediate op.
-    out0.fill_(-1.0)
-    flashmla.shared_prefill_compressed_kv_gather(
-        key_a, out0, make_populate("consumer_a", 9.0)
-    )
-    assert calls == ["source_a"]
-    assert torch.all(out0 == 3.5)
-
-    # Next KV-source group replaces the single cached buffer without unbounded growth.
-    key_b = ("model.layers.20.self_attn", 2, 0, 1, 16)
-    out1 = torch.zeros((1, 16, 512), dtype=torch.bfloat16)
-    flashmla.shared_prefill_compressed_kv_gather(
-        key_b, out1, make_populate("source_b", 7.0)
-    )
-    assert calls == ["source_a", "source_b"]
-    assert torch.all(out1 == 7.0)
-    assert context._musa_prefill_compressed_kv[0] == key_b
+    use_forward_context(SimpleNamespace())
+    assert torch.all(gather("src", 0, 2, 5) == 5)
+    assert populate.call_count == 5
 
 
 def test_swa_only_pack8_routes_aligned_single_request_to_mate(
@@ -141,7 +129,9 @@ def test_pack8_import_error_warns_on_eligible_fallback(monkeypatch) -> None:
         assert warn.call_args.args[1] is error
 
 
-def test_direct_out_disables_persistence_above_mate_query_limit() -> None:
+@pytest.mark.parametrize("use_persistence", [False, True])
+def test_direct_out_uses_mate_persistence_policy(use_persistence: bool) -> None:
+    mate_policy = Mock(return_value=use_persistence)
     captured_kwargs: list[dict[str, object]] = []
     captured_exec_args: list[tuple[object, ...]] = []
 
@@ -164,7 +154,7 @@ def test_direct_out_disables_persistence_above_mate_query_limit() -> None:
             ),
         )
 
-    # Use stride-0 expanded views to test seq_len > 65535 without large CPU allocations.
+    # Expand without allocating the full long-query tensors.
     seq_len = 65536
     q = torch.zeros((1, 64, 512), dtype=torch.bfloat16).expand(seq_len, 64, 512)
     kv = torch.zeros((1, 1, 512), dtype=torch.bfloat16)
@@ -183,6 +173,7 @@ def test_direct_out_disables_persistence_above_mate_query_limit() -> None:
             _mate_validate_token_lengths=lambda lengths, n, name: lengths,
             _mate_jit_for_tensor_addressing=lambda fn, q_t, kv_t, idx_t: fake_factory,
             _mate_tensor_byte_span=lambda t: 1024,
+            _mate_use_model1_persistence=mate_policy,
         ),
         patch.object(flashmla.logger, "info_once", lambda *a, **k: None),
     ):
@@ -214,9 +205,10 @@ def test_direct_out_disables_persistence_above_mate_query_limit() -> None:
     assert flashmla._has_expected_mate_sparse_direct_out_abi(
         lazy_kernel, has_attn_sink=False, device=q.device
     )
-    assert captured_kwargs[0]["is_persistence"] is False
+    mate_policy.assert_called_once_with(seq_len, 64, topk_length)
+    assert captured_kwargs[0]["is_persistence"] is use_persistence
     # persistent_blocks is the second-to-last scalar argument before kv_span_bytes.
-    assert captured_exec_args[0][-2] == 0
+    assert captured_exec_args[0][-2] == (60 if use_persistence else 0)
 
 
 def test_kv_rope_insert_only_trims_padded_slots_without_dummy_q(

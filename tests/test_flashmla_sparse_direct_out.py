@@ -102,6 +102,7 @@ def _direct_out_patches(
             lambda fn, q_t, kv_t, idx_t: lambda *a, **kw: kernel
         ),
         _mate_tensor_byte_span=lambda tensor: 8192,
+        _mate_use_model1_persistence=lambda seq_len, heads, lengths: True,
         _is_musa_tensor=is_musa_tensor,
         is_current_stream_capturing=is_capturing,
     )
