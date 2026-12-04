@@ -47,6 +47,39 @@ def test_shared_prefill_compressed_kv_reuses_chunks_for_current_source(
     assert populate.call_count == 5
 
 
+def test_shared_prefill_compressed_kv_caps_retained_bytes(
+    use_forward_context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_forward_context(SimpleNamespace())
+    workspace = torch.empty((2, 8), dtype=torch.bfloat16)
+    monkeypatch.setattr(flashmla, "_PREFILL_COMPRESSED_KV_CACHE_BYTES", 24)
+    populate = Mock()
+
+    def gather(source, start, width, value):
+        prefix = workspace[:, :width]
+        workspace.fill_(-1)
+        populate.side_effect = lambda view: view.fill_(value)
+        key = (source, 1, start, start + 2, width)
+        flashmla.shared_prefill_compressed_kv_gather(key, prefix, populate)
+        return prefix
+
+    # A 32-byte chunk cannot fit even when the cache is empty.
+    with patch.object(torch.Tensor, "clone", side_effect=AssertionError):
+        assert torch.all(gather("src", 0, 8, 1) == 1)
+    assert torch.all(gather("src", 2, 4, 2) == 2)  # 16 bytes
+    assert torch.all(gather("src", 4, 2, 3) == 3)  # 8 bytes, exact fit
+    with patch.object(torch.Tensor, "clone", side_effect=AssertionError):
+        assert torch.all(gather("src", 2, 4, 0) == 2)
+        assert torch.all(gather("src", 4, 2, 0) == 3)
+        for value in (4, 5):
+            assert torch.all(gather("src", 6, 1, value) == value)
+    assert populate.call_count == 5
+
+    assert torch.all(gather("next_src", 0, 6, 6) == 6)
+    assert torch.all(gather("next_src", 0, 6, 0) == 6)
+    assert populate.call_count == 6
+
+
 def test_swa_only_pack8_routes_aligned_single_request_to_mate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

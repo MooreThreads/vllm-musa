@@ -105,6 +105,7 @@ except Exception:
     _mate_decode_common = None
 
 _MATE_SPARSE_PREFILL_LOG2E = 1.44269504
+_PREFILL_COMPRESSED_KV_CACHE_BYTES = 1 << 30  # 1 GiB per forward on this rank
 
 _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES = (
     "q_handle",
@@ -266,11 +267,7 @@ def shared_prefill_compressed_kv_gather(
     kv_prefix: torch.Tensor,
     populate: Callable[[torch.Tensor], None],
 ) -> None:
-    """Populate ``kv_prefix`` once per ``key`` in the current forward pass.
-
-    Consumer layers visit chunks in the same order as their KV source. Keep
-    each chunk of the current source until the next source replaces it.
-    """
+    """Reuse compressed KV chunks that fit in the current source's byte budget."""
     from vllm.forward_context import get_forward_context, is_forward_context_available
 
     if kv_prefix.numel() == 0 or not is_forward_context_available():
@@ -280,21 +277,23 @@ def shared_prefill_compressed_kv_gather(
     cached = getattr(context, "_musa_prefill_compressed_kv", None)
     source = key[0]
     if cached is None or cached[0] != source:
-        cached = (source, {})
+        cached = (source, {}, _PREFILL_COMPRESSED_KV_CACHE_BYTES)
         context._musa_prefill_compressed_kv = cached
-    chunks = cached[1]
-    cached_kv = chunks.get(key)
-    if (
-        cached_kv is not None
-        and cached_kv.shape == kv_prefix.shape
-        and cached_kv.dtype == kv_prefix.dtype
-        and cached_kv.device == kv_prefix.device
-    ):
+    _, chunks, remaining_bytes = cached
+    cache_key = (key, kv_prefix.shape, kv_prefix.dtype, kv_prefix.device)
+    cached_kv = chunks.get(cache_key)
+    if cached_kv is not None:
         kv_prefix.copy_(cached_kv)
         return
 
     populate(kv_prefix)
-    chunks[key] = kv_prefix.clone()
+    if kv_prefix.nbytes <= remaining_bytes:
+        chunks[cache_key] = kv_prefix.clone()
+        context._musa_prefill_compressed_kv = (
+            source,
+            chunks,
+            remaining_bytes - kv_prefix.nbytes,
+        )
 
 
 def _is_musa_tensor(tensor: torch.Tensor) -> bool:
@@ -330,7 +329,6 @@ def _has_mate_sparse_direct_out_helpers() -> bool:
         and _mate_validate_token_lengths is not None
         and _mate_jit_for_tensor_addressing is not None
         and _mate_tensor_byte_span is not None
-        and _mate_use_model1_persistence is not None
     )
 
 
