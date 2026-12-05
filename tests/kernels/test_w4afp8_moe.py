@@ -34,14 +34,7 @@ def _dynamic_fp8(values, group_size=None):
 
 
 def _reference_group_sizes(routes, experts, hidden_k, intermediate_k):
-    expect_tokens = (routes + experts - 1) // experts
-    padded_routes = ((routes + 31) // 32) * 32
-    masked = routes <= 128 or (
-        routes <= policy._MASKED_ROUTE_LIMIT
-        and expect_tokens <= 32
-        and experts * padded_routes <= policy._MASKED_ROW_LIMIT
-    )
-    if not masked:
+    if not policy._masked_capacity(routes, experts):
         return None, None
     max_k = policy._groupwise_a_max_k()
     return (

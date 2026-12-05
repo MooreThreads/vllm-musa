@@ -4,6 +4,8 @@ import os
 from functools import cache
 from importlib import metadata
 
+_SMALL_MASKED_ROUTES = 128
+_MASKED_CAPACITY_ALIGNMENT = 32
 _MASKED_ROUTE_LIMIT = 384
 _MASKED_ROW_LIMIT = 18432
 
@@ -14,6 +16,23 @@ _MATE_GROUPWISE_A_MAX_K: dict[str, int | None] = {
     "0.2.8.post1": 256,
     "0.2.8.post2": 256,
 }
+
+
+def _max_masked_routes(experts: int) -> int:
+    """Always allow 128 routes; larger batches must fit the load and row limits."""
+    alignment = _MASKED_CAPACITY_ALIGNMENT
+    row_limit = (_MASKED_ROW_LIMIT // experts // alignment) * alignment
+    return max(_SMALL_MASKED_ROUTES, min(_MASKED_ROUTE_LIMIT, 32 * experts, row_limit))
+
+
+def _masked_capacity(routes: int, experts: int) -> int:
+    """Return the padded per-expert capacity, or zero for ragged dispatch."""
+    if routes <= 32:
+        return max(4, 1 << (routes - 1).bit_length())
+    if routes > _SMALL_MASKED_ROUTES and routes > _max_masked_routes(experts):
+        return 0
+    alignment = _MASKED_CAPACITY_ALIGNMENT
+    return (routes + alignment - 1) // alignment * alignment
 
 
 @cache
