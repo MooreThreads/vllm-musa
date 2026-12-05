@@ -3,6 +3,7 @@ from __future__ import annotations
 from math import prod
 
 import torch
+from vllm.logger import init_logger
 from vllm.triton_utils import tl, triton
 from vllm.v1.worker.workspace import (
     current_workspace_manager,
@@ -14,6 +15,8 @@ from vllm_musa.kernels.w4afp8_policy import (
     _masked_capacity,
     _max_masked_routes,
 )
+
+logger = init_logger(__name__)
 
 
 @triton.jit
@@ -522,6 +525,16 @@ def _masked_workspace(
         # capacity. Initialize unused expert slots once before graph capture.
         views[4].fill_(1.0)
         views[8].fill_(1.0)
+        logger.info(
+            "Reserved %d bytes (%.2f MiB) for W4AFP8 masked workspace on %s "
+            "(%d local experts, capacity %d, %d rows).",
+            buf.nbytes,
+            buf.nbytes / (1 << 20),
+            device,
+            experts,
+            capacity,
+            experts * capacity,
+        )
         return views
 
     key = (
