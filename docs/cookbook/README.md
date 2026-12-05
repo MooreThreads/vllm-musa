@@ -125,7 +125,7 @@ These differ from every other recipe here: the server takes `--omni`, requests g
 to `/v1/images/generations`, and the image is built rather than pulled as a
 `vllm-openai` tag. All four use the same
 [Omni image build](qwen-image/README.md#building-the-omni-image) and
-[VAE warmup procedure](qwen-image/README.md#warming-up-the-vae-decoder).
+[VAE fast-path options](qwen-image/README.md#vae-fast-path-options).
 
 ## Verify a server
 

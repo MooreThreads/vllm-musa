@@ -28,7 +28,7 @@ this section.
 
 The table records the previous recipe on Omni `31c8986250d`. See the
 [shared image build instructions](README.md#building-the-omni-image) for the
-revision required by the VAE compile flag.
+revisions required by `--vae-fast-path channels_last` on MUSA.
 
 | Item | Value |
 |---|---|
@@ -48,14 +48,15 @@ export MUSA_VISIBLE_DEVICES=0
 
 vllm serve /models/Qwen-Image-2.1 --omni \
   --host 0.0.0.0 \
-  --additional-config '{"qwen_image_21_compile_vae_decoder":true}' \
+  --vae-fast-path channels_last \
   --port 8000
 ```
 
 ## Generating an image
 
-Use this request to [warm up the decoder](README.md#warming-up-the-vae-decoder)
-before measuring steady-state latency.
+Send one warmup request before measuring steady-state latency, and see
+[VAE fast-path options](README.md#vae-fast-path-options) if bitwise `lossless`
+decoding is required instead of `channels_last`.
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/images/generations \

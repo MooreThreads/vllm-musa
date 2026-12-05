@@ -17,8 +17,9 @@ Back to the [full serving cookbook](../README.md).
 
 ## Choosing a recipe
 
-- **BF16** is the reference precision for the DiT. To compare pixels against
-  a reference generated with eager VAE decoding, omit the VAE compile flag.
+- **BF16** is the reference precision for the DiT. To keep VAE decoding bitwise
+  identical to `--vae-fast-path off`, omit `--vae-fast-path channels_last` so the
+  default `lossless` fast path runs instead.
 - **FP8** quantizes the DiT's linears at load time from the same BF16 checkpoint
   and serves it faster. It changes the image, sometimes visibly. Use it for
   throughput, not when a pinned prompt and seed must keep reproducing a known
@@ -36,12 +37,16 @@ deploying either one; neither is under a permissive licence.
 
 ## Building the Omni image
 
-All four performance recipes enable VAE decoder compilation. They require an
-Omni revision containing [vLLM-Omni PR #11061](https://github.com/vllm-project/vllm-omni/pull/11061).
+All four performance recipes select `--vae-fast-path channels_last`. On MUSA,
+the Wan-family VAE fast path requires an Omni revision containing
+[vLLM-Omni PR #11708](https://github.com/vllm-project/vllm-omni/pull/11708), and
+also picks up the wider 2048-channel fused RMSNorm+SiLU path from
+[vLLM-Omni PR #11513](https://github.com/vllm-project/vllm-omni/pull/11513).
 The validation tables record the previous Omni pin, `31c8986250d`, which
-predates this setting. The new pin and four-mode measurements are pending.
+predates MUSA Wan VAE fast-path enablement. The new pin and four-mode
+measurements are pending once both PRs merge.
 
-Set `QWEN_IMAGE_OMNI_REF` to the full commit SHA containing the change and
+Set `QWEN_IMAGE_OMNI_REF` to the full commit SHA containing the changes and
 `VLLM_MUSA_IMAGE` to the pinned vLLM-MUSA v0.32 base image. Build one image
 for all four recipes:
 
@@ -54,19 +59,33 @@ bash docker/build_omni_image.sh --omni-ref "$QWEN_IMAGE_OMNI_REF" \
 
 See [Omni compatibility](../../omni_compat.md) for the vLLM compatibility shim.
 
-## Warming up the VAE decoder
+## VAE fast-path options
+
+With [vLLM-Omni PR #11708](https://github.com/vllm-project/vllm-omni/pull/11708),
+vLLM-Omni installs the eager Wan-family VAE fast path on MUSA at model load,
+matching CUDA and XPU without per-shape `torch.compile` warmup:
+
+- `--vae-fast-path channels_last` (used by the four recipes below) converts the
+  49 decoder convolution weights to NHWC and runs the single-pass fused Triton
+  RMSNorm+SiLU, upsample, and residual kernels. Including
+  [vLLM-Omni PR #11513](https://github.com/vllm-project/vllm-omni/pull/11513)
+  widens the channels-last norm kernel cap to 2048 so all 36 `Qwen-Image-2.1`
+  decoder norms (including the 18 `1152`-channel blocks) fuse, cutting
+  `1024x1024` decode time by ~42% and peak decode memory from ~5.1 GiB to
+  ~2.9 GiB (RGB PSNR typically 57–60 dB against `off`).
+- `--vae-fast-path lossless` (vLLM-Omni's default when `--vae-fast-path` is
+  omitted) is bitwise identical to `--vae-fast-path off` while still cutting
+  `1024x1024` decode time by ~18–19%.
+- `--vae-fast-path off` runs the reference decoder forwards, e.g. for bisecting
+  numerical differences.
 
 After the server is ready, run the selected recipe's **Generating an image**
-command once for every resolution you will benchmark or serve. Match the
-measured request's shape and settings. The examples use CFG 1.0, explicitly
-set 20 steps for the base checkpoint, and use Turbo's bundled eight-step
-schedule. Decode the PNG and confirm its dimensions and prompt content.
-
-The first decode of a new shape can spend significant time compiling. Check
-the server log for `Qwen-Image-2.1: enabled VAE decoder compilation` and check
-that the warmup did not log a compiler failure or eager fallback. Start timing
-after warmup requests complete. For an eager VAE comparison on the same
-image, omit only `--additional-config '{"qwen_image_21_compile_vae_decoder":true}'`.
+command once before measuring steady-state latency so the DiT's regional
+`torch.compile` blocks finish warming up. Match the measured request's shape and
+settings (CFG 1.0, 20 steps for the base checkpoint, and Turbo's bundled
+eight-step schedule), check the startup log for
+`VAE decoder fast path wan_family (channels_last) active on vae`, and decode the
+returned PNG to confirm its dimensions and prompt content.
 
 ## Verify a server
 
