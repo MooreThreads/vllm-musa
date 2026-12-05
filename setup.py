@@ -552,6 +552,39 @@ class _CustomBuildExt(BuildExtension):
         _CustomBuildExt._retry_git_call(candidates[-1], cwd, attempts, delay_s)
 
     @staticmethod
+    def _ensure_clean_checkout(repo_path: Path, git_tag: str) -> None:
+        """Refuse to wipe local edits unless explicitly forced."""
+        if os.environ.get("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY", "0") == "1":
+            return
+        stamp_file = repo_path / ".git" / ".musa-series-applied"
+        if stamp_file.is_file():
+            return
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head_sha = head.stdout.strip() if head.returncode == 0 else ""
+        is_dirty = bool(status.stdout.strip())
+        head_drifted = bool(head_sha and head_sha != git_tag)
+        if is_dirty or head_drifted:
+            raise RuntimeError(
+                f"{repo_path} has local modifications or commits (HEAD={head_sha[:12] or 'none'}, "
+                f"expected={git_tag[:12]}). Refusing to overwrite; build with "
+                "SKIP_THIRD_PARTY=1 to keep your tree or set "
+                "VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY=1 to discard changes."
+            )
+
+    @staticmethod
     def _clone_and_checkout(repo_path, repo_url, git_tag):
         """Materialize a repository at exactly ``git_tag``, without its history.
 
@@ -574,6 +607,8 @@ class _CustomBuildExt(BuildExtension):
             subprocess.check_call(
                 ["git", "remote", "add", "origin", repo_url], cwd=repo_path
             )
+        else:
+            _CustomBuildExt._ensure_clean_checkout(Path(repo_path), git_tag)
         # Skip the network entirely when the pin is already in the object store.
         if subprocess.call(
             ["git", "cat-file", "-e", f"{git_tag}^{{commit}}"],
@@ -590,6 +625,9 @@ class _CustomBuildExt(BuildExtension):
         )
         subprocess.check_call(["git", "reset", "--hard", git_tag], cwd=repo_path)
         subprocess.check_call(["git", "clean", "-fdx"], cwd=repo_path)
+        stamp_file = Path(repo_path) / ".git" / ".musa-series-applied"
+        if stamp_file.is_file():
+            stamp_file.unlink()
 
     @staticmethod
     def _install_vllm(repo_path):

@@ -1,41 +1,145 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""build-time patch-series applier.
+"""Build-time patch-series applier.
 
 Applies the vLLM-MUSA unified-diff series to the cloned ``third_party/vllm@<tag>``
-at **build time** via ``git apply``, idempotently — so the installed vLLM is
-*pre-patched*. This is **the** vLLM source-patch mechanism; there is no runtime
-source-patching and no fallback. (Live-object monkey-patches that have no
-source-diff form — the spec-decode kernel prime and the draft-TP=1 wiring — run
-at import time via ``apply_object_patches``; they are not source patches.)
+at build time via ``git apply``, idempotently — so the installed vLLM is
+pre-patched. This is the only vLLM source-patch mechanism; live-object
+monkey-patches with no source-diff form run at import time via
+``apply_object_patches``.
 
-Idempotency: a patch that already
-``git apply --reverse --check``-es is skipped; otherwise it is applied forward;
-a forward failure is a loud conflict (the pinned vLLM moved — regenerate the
-series). Standard ``git apply`` (no fuzz); for true 3-way merge across a version
-bump use the ``git format-patch``/``git am -3`` maintenance flow (a real git
-checkout), not this build applier.
+Idempotency:
+- Full-series runs write a ``.git/.musa-series-applied`` stamp recording the
+  repository HEAD, exact patch digest, and resulting working-tree digest so
+  repeated builds skip cleanly in O(1) even when later patches touch lines
+  introduced by earlier patches.
+- Individual patches that already ``git apply --reverse --check`` are skipped;
+  otherwise they apply forward, failing loudly on conflict.
 
-**Stdlib only, no ``vllm_musa`` package import** — ``setup.py`` loads this by
-file path (``importlib``) before ``vllm_musa`` is installed, so importing it must
-not trigger ``vllm_musa/__init__.py``.
+Stdlib only, no ``vllm_musa`` package import — ``setup.py`` loads this by file
+path before ``vllm_musa`` is installed.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
 
-# The upstream vLLM commits the pin predates; they apply after the MUSA entries.
+# Upstream vLLM commits the pin predates; applied after MUSA entries.
 UPSTREAM_SUBDIR = "upstream"
+UPSTREAM_TIER = "99-upstream"
+TIERS = ("00-foundation", "01-components", "02-models", UPSTREAM_TIER)
+STAMP_FILENAME = ".musa-series-applied"
 
 
 def _git(repo: Path, args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True
     )
+
+
+def _git_dir(repo: Path) -> Path | None:
+    dot_git = repo / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    r = _git(repo, ["rev-parse", "--git-dir"])
+    if r.returncode != 0:
+        return None
+    git_dir = Path(r.stdout.strip())
+    return git_dir if git_dir.is_absolute() else (repo / git_dir)
+
+
+def _series_digest(patches: list[Path], series_dir: Path | None) -> str:
+    h = hashlib.sha256()
+    for patch in patches:
+        name = entry_name(patch, series_dir)
+        h.update(name.encode("utf-8", errors="surrogateescape"))
+        h.update(b"\0")
+        try:
+            h.update(patch.read_bytes())
+        except OSError:
+            h.update(b"<unreadable>")
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _worktree_state(repo: Path) -> tuple[str, str] | None:
+    head = _git(repo, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if head.returncode != 0:
+        return None
+    diff = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--binary", "HEAD"],
+        capture_output=True,
+    )
+    if diff.returncode != 0:
+        return None
+    untracked = _git(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
+    if untracked.returncode != 0:
+        return None
+    h = hashlib.sha256(diff.stdout)
+    for rel in sorted(filter(None, untracked.stdout.split("\0"))):
+        h.update(b"\0")
+        h.update(rel.encode("utf-8", errors="surrogateescape"))
+        h.update(b"\0")
+        try:
+            h.update((repo / rel).read_bytes())
+        except OSError:
+            h.update(b"<unreadable>")
+    return head.stdout.strip(), h.hexdigest()
+
+
+def _stamp_matches(
+    repo: Path, patches: list[Path], series_dir: Path | None
+) -> bool:
+    git_dir = _git_dir(repo)
+    if git_dir is None:
+        return False
+    stamp_path = git_dir / STAMP_FILENAME
+    if not stamp_path.is_file():
+        return False
+    try:
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    state = _worktree_state(repo)
+    if state is None:
+        return False
+    head_sha, tree_digest = state
+    return (
+        isinstance(stamp, dict)
+        and stamp.get("head") == head_sha
+        and stamp.get("series_sha256") == _series_digest(patches, series_dir)
+        and stamp.get("worktree_sha256") == tree_digest
+    )
+
+
+def _write_stamp(
+    repo: Path, patches: list[Path], series_dir: Path | None
+) -> None:
+    git_dir = _git_dir(repo)
+    if git_dir is None or not git_dir.is_dir():
+        return
+    state = _worktree_state(repo)
+    if state is None:
+        return
+    head_sha, tree_digest = state
+    payload = {
+        "head": head_sha,
+        "patch_count": len(patches),
+        "series_sha256": _series_digest(patches, series_dir),
+        "worktree_sha256": tree_digest,
+    }
+    try:
+        (git_dir / STAMP_FILENAME).write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def apply_patch(
@@ -64,21 +168,38 @@ def apply_patch(
     return "applied" if r.returncode == 0 else "conflict"
 
 
-def entry_name(patch: Path) -> str:
-    """``patch`` as reports name it: ``upstream/<file>`` for an upstream commit."""
-    if patch.parent.name == UPSTREAM_SUBDIR:
-        return f"{UPSTREAM_SUBDIR}/{patch.name}"
+def is_upstream_patch(patch: Path, series_dir: Path | None = None) -> bool:
+    """Return True when ``patch`` lives under ``upstream/`` or ``99-upstream/``."""
+    name = entry_name(patch, series_dir)
+    first = name.split("/", 1)[0] if "/" in name else ""
+    return first in (UPSTREAM_SUBDIR, UPSTREAM_TIER)
+
+
+def entry_name(patch: Path, series_dir: Path | None = None) -> str:
+    """``patch`` relative to ``series_dir`` (e.g. ``00-foundation/foo.patch`` or
+    ``upstream/0001-foo.patch``)."""
+    if series_dir is not None:
+        try:
+            return patch.relative_to(series_dir).as_posix()
+        except ValueError:
+            pass
+    parts = patch.parts
+    for idx in range(len(parts) - 2, -1, -1):
+        if parts[idx] == "series":
+            return "/".join(parts[idx + 1 :])
+    if patch.parent.name in (UPSTREAM_SUBDIR, *TIERS):
+        return f"{patch.parent.name}/{patch.name}"
     return patch.name
 
 
 def series_files(series_dir: Path) -> list[Path]:
-    """Ordered series. A quilt-style ``series`` manifest wins (one patch name per
-    line, ``#`` comments ignored); otherwise the MUSA entries, then the
-    upstream commits in ``upstream/``, each in filename order."""
+    """Ordered series. A quilt-style ``series`` manifest wins (one relative
+    patch path per line, ``#`` comments ignored); otherwise the flat MUSA
+    entries followed by ``upstream/``, each in filename order."""
     manifest = series_dir / "series"
     if manifest.is_file():
         out = []
-        for line in manifest.read_text().splitlines():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#"):
                 out.append(series_dir / line)
@@ -99,31 +220,37 @@ def apply_patch_series(
     Returns ``[(patch_name, status)]``. Raises ``RuntimeError`` on the first
     ``conflict`` when ``strict`` (the default — a drifted required patch must
     fail the build, not silently skip).
-
-    Patch order: if ``order`` (an explicit list of ``.patch`` paths — e.g. the
-    MDM manifest filtered to one ``apply_phase``, in apply order) is given it is
-    used verbatim; this is how ``apply_phase`` ordering is honored.
-    Otherwise the series is discovered from ``series_dir`` (quilt ``series``
-    manifest, or ``series_files``). A missing ``series_dir`` with no ``order`` is a
-    no-op (returns ``[]``), so the build is safe before any patch is migrated.
     """
     results: list[tuple[str, str]] = []
+    sdir = Path(series_dir) if series_dir is not None else None
     if order is not None:
         patches = [Path(p) for p in order]
-    elif series_dir is not None and Path(series_dir).is_dir():
-        patches = series_files(Path(series_dir))
+    elif sdir is not None and sdir.is_dir():
+        patches = series_files(sdir)
     else:
         return results
+    if not patches:
+        return results
+
+    if order is None and _stamp_matches(repo, patches, sdir):
+        return [(entry_name(p, sdir), "already-applied") for p in patches]
+
+    has_conflict = False
     for patch in patches:
         status = apply_patch(repo, patch, check_only=check_only)
-        name = entry_name(patch)
+        name = entry_name(patch, sdir)
         results.append((name, status))
-        if status == "conflict" and strict:
-            raise RuntimeError(
-                f"MUSA build patch {name!r} does not apply to {repo} — the "
-                f"pinned vLLM version likely moved. Regenerate the series against "
-                f"the new tag."
-            )
+        if status == "conflict":
+            has_conflict = True
+            if strict:
+                raise RuntimeError(
+                    f"MUSA build patch {name!r} does not apply to {repo} — the "
+                    "pinned vLLM version likely moved. Regenerate the series "
+                    "against the new tag."
+                )
+
+    if not check_only and not has_conflict and order is None:
+        _write_stamp(repo, patches, sdir)
     return results
 
 

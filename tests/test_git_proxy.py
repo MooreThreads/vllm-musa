@@ -437,3 +437,19 @@ def test_a_non_git_directory_fails_before_it_is_cleaned(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="not a git checkout"):
         _build_ext_class()._clone_and_checkout(dest, str(remote), first)
     assert (dest / "keep.txt").is_file()
+
+
+def test_dirty_git_checkout_refuses_clean_unless_forced(tmp_path, monkeypatch):
+    monkeypatch.setenv(PROXY_ENV, "0")
+    remote, first = _source_repo(tmp_path)
+    dest = tmp_path / "third_party" / "pin"
+    build_ext = _build_ext_class()
+    build_ext._clone_and_checkout(dest, str(remote), first)
+    (dest / "pinned.txt").write_text("developer edit\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="local modifications"):
+        build_ext._clone_and_checkout(dest, str(remote), first)
+    assert (dest / "pinned.txt").read_text(encoding="utf-8") == "developer edit\n"
+
+    monkeypatch.setenv("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY", "1")
+    build_ext._clone_and_checkout(dest, str(remote), first)
+    assert (dest / "pinned.txt").read_text(encoding="utf-8") == "pinned\n"
