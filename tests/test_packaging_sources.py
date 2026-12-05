@@ -61,6 +61,8 @@ def test_sdist_contains_build_inputs_without_git(tmp_path):
             "vllm_musa_omni_compat_pth.py",
         }
     )
+    if (source / "vllm_musa/patches/series/series").is_file():
+        expected.add("vllm_musa/patches/series/series")
     dist = tmp_path / "dist"
     subprocess.run(
         [sys.executable, "-m", "build", "--sdist", "--outdir", str(dist)],

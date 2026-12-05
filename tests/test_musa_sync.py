@@ -75,10 +75,18 @@ SERIES_LENGTH = 227
 
 
 def test_report_metadata_and_gate_rejects_stale_metadata(ms, capsys, monkeypatch):
-    assert len(list(ms.SERIES_DIR.glob("*.patch"))) == SERIES_LENGTH
+    if ms._is_layered_series():
+        expected_len = sum(
+            1
+            for p in ms._series_dir_paths()[0]
+            if not ms._is_upstream_entry(p)
+        )
+    else:
+        assert len(list(ms.SERIES_DIR.glob("*.patch"))) == SERIES_LENGTH
+        expected_len = SERIES_LENGTH
     assert ms.main(["report", "--metadata"]) == 0
     output = capsys.readouterr().out
-    assert f"{SERIES_LENGTH} patches" in output
+    assert f"{expected_len} patches" in output
     assert "26 legacy omissions" in output
     assert "not pass claims" in output
 

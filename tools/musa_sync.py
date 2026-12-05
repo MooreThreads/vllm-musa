@@ -502,20 +502,31 @@ def _verify_rows(clone: Path) -> list[tuple]:
 
 
 def _upstream_dir() -> Path:
-    """``series/upstream/``: the upstream vLLM commits, applied last."""
+    """Upstream patch directory (``series/99-upstream/`` in layered mode,
+    ``series/upstream/`` in flat mode)."""
+    if (SERIES_DIR / "series").is_file():
+        return SERIES_DIR / manifest.UPSTREAM_TIER
     return SERIES_DIR / manifest.UPSTREAM_SUBDIR
 
 
-def _series_dir_paths() -> tuple[list[Path], tuple[str, str] | None]:
-    """The series entries in apply order (``upstream/`` last), or a
-    ``(status, detail)`` refusal when there is nothing to gate.
+def _is_layered_series(series_dir: Path | None = None) -> bool:
+    sdir = SERIES_DIR if series_dir is None else series_dir
+    return (sdir / "series").is_file()
 
-    A missing or empty ``series/`` is a *failure*, never a vacuous pass: a gate
-    that globs zero entries reports "0 clean / 0 total / 0 need attention" and
-    exits 0, which is how a deleted series directory stays green.
-    """
+
+def _series_entry_name(patch: Path, series_dir: Path | None = None) -> str:
+    return build_apply.entry_name(patch, SERIES_DIR if series_dir is None else series_dir)
+
+
+def _series_dir_paths() -> tuple[list[Path], tuple[str, str] | None]:
+    """The series entries in apply order, or a ``(status, detail)`` refusal."""
     if not SERIES_DIR.is_dir():
         return [], ("missing-series-dir", f"no series directory at {SERIES_DIR}")
+    if _is_layered_series():
+        paths = build_apply.series_files(SERIES_DIR)
+        if not paths:
+            return [], ("empty-series", f"{SERIES_DIR}/series lists no *.patch entries")
+        return paths, None
     paths = sorted(SERIES_DIR.glob("*.patch")) + sorted(_upstream_dir().glob("*.patch"))
     if not paths:
         return [], ("empty-series", f"{SERIES_DIR} holds no *.patch entries")
@@ -584,7 +595,7 @@ def _read_entry(patch: Path, texts: dict[str, bytes]) -> tuple[str, str] | None:
             "files, and a symlink would make `regen` write outside series/",
         )
     try:
-        texts[build_apply.entry_name(patch)] = patch.read_bytes()
+        texts[_series_entry_name(patch)] = patch.read_bytes()
     except OSError as exc:
         return ("unreadable", str(exc))
     return None
@@ -779,16 +790,33 @@ def _canonical_form_problem(
             "no `[PATCH] ` subject prefix: `regen` writes one",
         )
     slug = _git_slug(_decode_header_word(subject[len(_TITLE_PREFIX) :]))
-    stem = name[: -len(".patch")]
-    if "-" in stem:
-        number, _, filename_slug = stem.partition("-")
-        if slug != filename_slug:
+    if _is_layered_series():
+        try:
+            _subj, body = manifest._mailbox_message(text.decode("utf-8", "replace"))
+            trailer = manifest.series_trailer(body)
+        except Exception:
+            trailer = None
+        if not trailer:
             return (
-                "non-canonical-subject",
-                f"subject slug {slug!r} does not match the filename slug "
-                f"{filename_slug!r}: `regen` renames the entry to "
-                f"{number}-{slug}.patch",
+                "missing-series-trailer",
+                f"layered entry {name!r} has no `Musa-Series: {name}` trailer",
             )
+        if trailer != name:
+            return (
+                "non-canonical-trailer",
+                f"`Musa-Series: {trailer}` does not match path {name!r}",
+            )
+    else:
+        stem = name[: -len(".patch")]
+        if "-" in stem:
+            number, _, filename_slug = stem.partition("-")
+            if slug != filename_slug:
+                return (
+                    "non-canonical-subject",
+                    f"subject slug {slug!r} does not match the filename slug "
+                    f"{filename_slug!r}: `regen` renames the entry to "
+                    f"{number}-{slug}.patch",
+                )
     if name in duplicates:
         return (
             "non-canonical-duplicate",
@@ -1296,10 +1324,10 @@ def _series_format_rows(
         return [(str(SERIES_DIR), refusal[0], refusal[1])]
     status: dict[str, tuple[str, str]] = {}
     texts: dict[str, bytes] = {}
-    names = {patch: build_apply.entry_name(patch) for patch in paths}
+    names = {patch: _series_entry_name(patch) for patch in paths}
     first_upstream = next((patch for patch in paths if _is_upstream_entry(patch)), None)
     for patch in paths:
-        problem = _entry_name_problem(patch.name) or _read_entry(patch, texts)
+        problem = _entry_name_problem(_series_entry_name(patch)) or _read_entry(patch, texts)
         if problem is not None:
             status[names[patch]] = problem
     order = [names[patch] for patch in paths]
@@ -1523,7 +1551,8 @@ def _round_trip_rows_in(
         ]
     rows: list[tuple[str, str, str]] = []
     for entry, regen in zip(paths, generated):
-        name, regen_name = build_apply.entry_name(entry), build_apply.entry_name(regen)
+        name = _series_entry_name(entry)
+        regen_name = _series_entry_name(regen, staged)
         want, got = entry.read_bytes(), regen.read_bytes()
         if name == regen_name and want == got:
             continue
@@ -1547,7 +1576,7 @@ def _round_trip_rows_in(
     for regen in generated[len(paths) :]:
         rows.append(
             (
-                _safe_name(build_apply.entry_name(regen)),
+                _safe_name(_series_entry_name(regen, staged)),
                 "round-trip-dirty",
                 "`regen` produces this entry; series/ has no file with that name",
             )
@@ -1555,7 +1584,7 @@ def _round_trip_rows_in(
     for entry in paths[len(generated) :]:
         rows.append(
             (
-                _safe_name(build_apply.entry_name(entry)),
+                _safe_name(_series_entry_name(entry)),
                 "round-trip-dirty",
                 "`regen` produces no entry with this name",
             )
@@ -1599,7 +1628,7 @@ def _replay_rows(
         _run_git(clone, "config", "user.name", "musa")
         made: dict[str, str | None] = {}
         for applied, patch in enumerate(paths):
-            name = build_apply.entry_name(patch)
+            name = _series_entry_name(patch)
             head_before = _git(clone, "rev-parse", "HEAD").stdout.strip()
             r = _git(clone, "am", "-3", "--keep-non-patch", str(patch))
             head_after = _git(clone, "rev-parse", "HEAD").stdout.strip()
@@ -1667,7 +1696,7 @@ def _unearned_exemption_rows(
     """
     declared: dict[tuple[str, str], str] = {}
     for patch in paths:
-        name = build_apply.entry_name(patch)
+        name = _series_entry_name(patch)
         text = texts.get(name)
         if text is None:
             continue
@@ -1747,7 +1776,7 @@ def _build_path_rows(
         if r.returncode:
             return [
                 (
-                    _safe_name(build_apply.entry_name(patch)),
+                    _safe_name(_series_entry_name(patch)),
                     "build-path-conflict",
                     "`git apply --recount -p1` (what build_apply.py runs) fails "
                     f"here: {(r.stderr or r.stdout).strip().splitlines()[-1][:120]}",
@@ -1861,9 +1890,45 @@ def _series_numbering_rows(rows) -> list[tuple[str, str, str]]:
     return out
 
 
+def _layered_numbering_rows(rows) -> list[tuple[str, str, str]]:
+    """Validate layered semantic entries and monotonic tier order."""
+    if any(status in _SERIES_FATAL for _, status, _ in rows):
+        return []
+    out: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    last_tier = -1
+    for name, _, _ in rows:
+        if name in seen:
+            out.append((name, "duplicate-entry", "duplicate entry in series/series"))
+            continue
+        seen.add(name)
+        tier = name.split("/", 1)[0] if "/" in name else ""
+        if tier not in manifest.TIERS or not name.endswith(".patch"):
+            out.append(
+                (
+                    name,
+                    "bad-tier",
+                    f"expected <tier>/<slug>.patch under {manifest.TIERS}",
+                )
+            )
+            continue
+        tier_idx = manifest.TIERS.index(tier)
+        if tier_idx < last_tier:
+            out.append(
+                (
+                    name,
+                    "tier-order",
+                    f"tier {tier} appears after {manifest.TIERS[last_tier]}",
+                )
+            )
+        last_tier = max(last_tier, tier_idx)
+    return out
+
+
 def _numbering_rows(rows) -> list[tuple[str, str, str]]:
-    """``_series_numbering_rows`` per directory: ``upstream/`` and the MUSA
-    entries are numbered apart."""
+    """``_series_numbering_rows`` per directory (or tier-order check in layered mode)."""
+    if _is_layered_series():
+        return _layered_numbering_rows(rows)
     prefix = manifest.UPSTREAM_SUBDIR + "/"
     out = _series_numbering_rows([r for r in rows if not r[0].startswith(prefix)])
     upstream = [(r[0][len(prefix) :], *r[1:]) for r in rows if r[0].startswith(prefix)]
@@ -1879,17 +1944,18 @@ def _numbering_rows(rows) -> list[tuple[str, str, str]]:
 
 
 def _numbering_line(rows, number_rows) -> str | None:
-    """The series-level numbering verdict, or None when there is nothing to
-    report (a missing or empty series has no numbering).
-
-    The range printed is the range *observed* (min..max of the prefixes found),
-    never ``0001..<count>``: an entry numbered ``0000`` used to pass and be
-    reported as ``contiguous 0001..0001``.
-    """
+    """The series-level numbering verdict, or None when there is nothing to report."""
     if number_rows:
         return f"--- numbering: {len(number_rows)} problem(s) ---"
     if not rows or any(status in _SERIES_FATAL for _, status, _ in rows):
         return None
+    if _is_layered_series():
+        counts = []
+        for tier in manifest.TIERS:
+            n = sum(1 for name, _, _ in rows if name.startswith(tier + "/"))
+            if n:
+                counts.append(f"{tier}: {n}")
+        return f"--- tiers: {len(rows)} semantic entries ({', '.join(counts)}) ---"
     prefix = manifest.UPSTREAM_SUBDIR + "/"
     groups = (
         ("", [name for name, _, _ in rows if not name.startswith(prefix)]),
@@ -1912,20 +1978,26 @@ def _numbering_line(rows, number_rows) -> str | None:
 
 
 def _series_file_names() -> set[str]:
-    """Entry-file names in ``series/``, both raw and as rows display them.
-
-    `_entry_file_rows` keys on the *display* name (control characters escaped), so
-    the real listing has to be offered in both forms or a hostile filename is rowed
-    and then dropped from the totals.
-    """
+    """Entry-file names in ``series/``, both raw and as rows display them."""
     try:
-        names = {p.name for p in SERIES_DIR.iterdir() if p.is_file()}
-        if _upstream_dir().is_dir():
-            names |= {
-                build_apply.entry_name(p)
-                for p in _upstream_dir().iterdir()
+        if _is_layered_series():
+            names = {
+                p.relative_to(SERIES_DIR).as_posix()
+                for p in SERIES_DIR.rglob("*.patch")
                 if p.is_file()
             }
+            names |= {
+                _series_entry_name(p)
+                for p in build_apply.series_files(SERIES_DIR)
+            }
+        else:
+            names = {p.name for p in SERIES_DIR.iterdir() if p.is_file()}
+            if _upstream_dir().is_dir():
+                names |= {
+                    _series_entry_name(p)
+                    for p in _upstream_dir().iterdir()
+                    if p.is_file()
+                }
     except OSError:
         return set()
     return names | {_safe_name(name) for name in names}
@@ -1945,13 +2017,14 @@ def _entry_file_rows(
     in series/" and number itself twice. Both counts read this list instead.
     """
     seen: dict[str, tuple[str, str, str]] = {}
+    order_names: list[str] = []
     for row in rows:
-        # ``row[0]`` is the *display* name (control characters escaped), so a real
-        # entry with a hostile name must be matched against the directory listing
-        # too — otherwise its row vanishes from the counts while still failing the
-        # run, and the summary reads `0 total`.
         if (SERIES_DIR / row[0]).is_file() or row[0] in _series_file_names():
-            seen.setdefault(row[0], row)
+            if row[0] not in seen:
+                order_names.append(row[0])
+                seen[row[0]] = row
+    if _is_layered_series():
+        return [seen[name] for name in order_names]
     return [seen[name] for name in sorted(seen)]
 
 
@@ -2173,12 +2246,12 @@ def cmd_rebase(args) -> int:
         print("=== musa_sync rebase: FAIL (checkout) ===")
         return 1
     order = manifest.series_apply_order()
-    order = [p for p in order if build_apply.entry_name(p) not in drop]
+    order = [p for p in order if _series_entry_name(p) not in drop]
     for patch in order:
         # --keep-non-patch keeps an upstream subject's "[Core]"-style tags.
         r = _git(WORKDIR, "am", "-3", "--keep-non-patch", str(patch))
         if r.returncode != 0:
-            print(f"CONFLICT: {build_apply.entry_name(patch)}\n{r.stdout}\n{r.stderr}")
+            print(f"CONFLICT: {_series_entry_name(patch)}\n{r.stdout}\n{r.stderr}")
             print(
                 "Resolve in third_party/vllm, then "
                 "`git -C third_party/vllm am --continue`, then `git am -3 "
@@ -2260,23 +2333,9 @@ def cmd_regen(args) -> int:
             print("=== musa_sync regen: FAIL (no-patches) ===")
             return 1
 
-        groups = (
-            (staged / manifest.UPSTREAM_SUBDIR, _upstream_dir()),
-            (staged, SERIES_DIR),
-        )
-        for src, _ in groups:
-            numbers = [p.name.split("-", 1)[0] for p in sorted(src.glob("*.patch"))]
-            expected = [f"{i:04d}" for i in range(1, len(numbers) + 1)]
-            if numbers != expected:
-                print(
-                    "ERROR: git format-patch produced a non-contiguous series: "
-                    f"expected {expected}, got {numbers}"
-                )
-                return 1
-
         headers = {p: p.read_bytes().splitlines()[:2] for p in generated}
         noncanonical_commits = [
-            p.name
+            _series_entry_name(p, staged)
             for p, lines in headers.items()
             if not lines or lines[0] != _ZERO_COMMIT_HEADER
         ]
@@ -2287,7 +2346,7 @@ def cmd_regen(args) -> int:
             )
             return 1
         noncanonical_authors = [
-            p.name
+            _series_entry_name(p, staged)
             for p, lines in headers.items()
             if len(lines) < 2 or lines[1] != _CANONICAL_PATCH_AUTHOR
         ]
@@ -2298,41 +2357,92 @@ def cmd_regen(args) -> int:
             )
             return 1
 
-        known = {p.name for p in _upstream_dir().glob("*.patch")}
-        fixes = [
-            p.name
-            for p in sorted((staged / manifest.UPSTREAM_SUBDIR).glob("*.patch"))
-            if p.name not in known
-            and not manifest.parse_upstream_pick(p.read_bytes()).commits
-        ]
-        SERIES_DIR.mkdir(parents=True, exist_ok=True)
-        stale: list[Path] = []
-        upstream_count = 0
-        for src, dest in groups:
-            fresh = sorted(src.glob("*.patch"))
-            if dest != SERIES_DIR:
-                upstream_count = len(fresh)
-            if fresh:
-                dest.mkdir(parents=True, exist_ok=True)
-            existing = sorted(dest.glob("*.patch")) if dest.is_dir() else []
-            for patch in fresh:
-                shutil.copyfile(patch, dest / patch.name)
-            names = {patch.name for patch in fresh}
-            stale += [patch for patch in existing if patch.name not in names]
-        for patch in stale:
-            patch.unlink()
-        if _upstream_dir().is_dir() and not any(_upstream_dir().iterdir()):
-            _upstream_dir().rmdir()
+        if (staged / "series").is_file():
+            SERIES_DIR.mkdir(parents=True, exist_ok=True)
+            rel_paths = [p.relative_to(staged).as_posix() for p in generated]
+            upstream_count = sum(
+                1 for r in rel_paths if r.startswith(manifest.UPSTREAM_TIER + "/")
+            )
+            fixes = [
+                p.relative_to(staged).as_posix()
+                for p in generated
+                if p.relative_to(staged).as_posix().startswith(manifest.UPSTREAM_TIER + "/")
+                and not (SERIES_DIR / p.relative_to(staged)).is_file()
+                and not manifest.parse_upstream_pick(p.read_bytes()).commits
+            ]
+            existing_patches = sorted(SERIES_DIR.rglob("*.patch"))
+            for patch in generated:
+                rel = patch.relative_to(staged)
+                dest_file = SERIES_DIR / rel
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(patch, dest_file)
+            shutil.copyfile(staged / "series", SERIES_DIR / "series")
+            keep_set = set(rel_paths)
+            stale = [
+                p for p in existing_patches
+                if p.relative_to(SERIES_DIR).as_posix() not in keep_set
+            ]
+            for patch in stale:
+                patch.unlink()
+            for sub in sorted(SERIES_DIR.rglob("*"), reverse=True):
+                if sub.is_dir() and not any(sub.iterdir()):
+                    sub.rmdir()
+        else:
+            groups = (
+                (staged / manifest.UPSTREAM_SUBDIR, SERIES_DIR / manifest.UPSTREAM_SUBDIR),
+                (staged, SERIES_DIR),
+            )
+            for src, _ in groups:
+                numbers = [p.name.split("-", 1)[0] for p in sorted(src.glob("*.patch"))]
+                expected = [f"{i:04d}" for i in range(1, len(numbers) + 1)]
+                if numbers != expected:
+                    print(
+                        "ERROR: git format-patch produced a non-contiguous series: "
+                        f"expected {expected}, got {numbers}"
+                    )
+                    return 1
 
-    upstream_note = f" ({upstream_count} in upstream/)" if upstream_count else ""
+            known = {p.name for p in (SERIES_DIR / manifest.UPSTREAM_SUBDIR).glob("*.patch")}
+            fixes = [
+                f"{manifest.UPSTREAM_SUBDIR}/{p.name}"
+                for p in sorted((staged / manifest.UPSTREAM_SUBDIR).glob("*.patch"))
+                if p.name not in known
+                and not manifest.parse_upstream_pick(p.read_bytes()).commits
+            ]
+            SERIES_DIR.mkdir(parents=True, exist_ok=True)
+            stale = []
+            upstream_count = 0
+            for src, dest in groups:
+                fresh = sorted(src.glob("*.patch"))
+                if dest != SERIES_DIR:
+                    upstream_count = len(fresh)
+                if fresh:
+                    dest.mkdir(parents=True, exist_ok=True)
+                existing = sorted(dest.glob("*.patch")) if dest.is_dir() else []
+                for patch in fresh:
+                    shutil.copyfile(patch, dest / patch.name)
+                names = {patch.name for patch in fresh}
+                stale += [patch for patch in existing if patch.name not in names]
+            for patch in stale:
+                patch.unlink()
+            up_dir = SERIES_DIR / manifest.UPSTREAM_SUBDIR
+            if up_dir.is_dir() and not any(up_dir.iterdir()):
+                up_dir.rmdir()
+
+    upstream_label = (
+        manifest.UPSTREAM_TIER
+        if (SERIES_DIR / "series").is_file()
+        else manifest.UPSTREAM_SUBDIR
+    )
+    upstream_note = f" ({upstream_count} in {upstream_label}/)" if upstream_count else ""
     print(
         f"regenerated {len(generated)} contiguous patches{upstream_note} in "
         f"{SERIES_DIR} from vllm@{target}..HEAD; pruned {len(stale)} stale files"
     )
     for name in fixes:
         print(
-            f"note: {manifest.UPSTREAM_SUBDIR}/{name} changes a file that an "
-            "upstream commit changes, so it stays after them in upstream/; "
+            f"note: {name} changes a file that an "
+            f"upstream commit changes, so it stays after them in {upstream_label}/; "
             "upgrade-plan reviews it unless every upstream entry before it is kept"
         )
     print("=== musa_sync regen: PASS ===")
@@ -2365,18 +2475,19 @@ class _Ref(NamedTuple):
 
 
 def _is_upstream_entry(patch: Path) -> bool:
-    return patch.parent.name == manifest.UPSTREAM_SUBDIR
+    return build_apply.is_upstream_patch(patch, SERIES_DIR)
 
 
 def _group_problem(patch: Path, text: bytes, first: bool) -> tuple[str, str] | None:
     """A MUSA entry is no cherry-pick, and ``upstream/`` starts with one; a later
     entry there without one is a MUSA fix for the upstream commit before it."""
     picked = manifest.parse_upstream_pick(text).commits
+    up_label = manifest.UPSTREAM_TIER if _is_layered_series() else manifest.UPSTREAM_SUBDIR
     if _is_upstream_entry(patch):
         if first and not picked:
             return (
                 "not-a-cherry-pick",
-                f"{manifest.UPSTREAM_SUBDIR}/ starts with a `git cherry-pick -x` of an "
+                f"{up_label}/ starts with a `git cherry-pick -x` of an "
                 "upstream vLLM commit, but this message has no `(cherry picked from "
                 "commit …)` line: add upstream commits with `musa_sync backport <sha>`",
             )
@@ -2385,27 +2496,137 @@ def _group_problem(patch: Path, text: bytes, first: bool) -> tuple[str, str] | N
         return (
             "misplaced-cherry-pick",
             f"cherry-picked from {picked[0][:12]}: an upstream vLLM commit belongs "
-            f"in {manifest.UPSTREAM_SUBDIR}/ (`musa_sync backport <sha>`); drop the "
+            f"in {up_label}/ (`musa_sync backport <sha>`); drop the "
             "line if this is a MUSA change",
         )
     return None
 
 
+def _render_series_manifest(rel_paths: list[str]) -> str:
+    """Render the Quilt-style ``series/series`` manifest with tier section headers."""
+    headers = {
+        "00-foundation": "# 00-foundation: build/ABI, platform, distributed, compile/graph, generic runner hooks",
+        "01-components": "# 01-components: operator & subsystem hooks (attention, moe, quantization, mamba, spec_decode)",
+        "02-models": "# 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)",
+        "99-upstream": "# 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)",
+    }
+    lines = ["# vLLM-MUSA build-time patch series (Quilt manifest)"]
+    current_tier = None
+    for rel in rel_paths:
+        tier = rel.split("/", 1)[0]
+        if tier != current_tier:
+            lines.append("")
+            if tier in headers:
+                lines.append(headers[tier])
+            current_tier = tier
+        lines.append(rel)
+    return "\n".join(lines) + "\n"
+
+
+def _format_layered_series(
+    repo: Path, base: str, staged: Path, commits: list[str], trailers: list[str | None]
+) -> tuple[list[Path], str | None]:
+    """Export layered semantic patches according to ``Musa-Series:`` trailers."""
+    raw_dir = staged / ".raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    out: list[Path] = []
+    rel_paths: list[str] = []
+    seen_paths: set[str] = set()
+    last_tier_idx = -1
+
+    for idx, (sha, trailer) in enumerate(zip(commits, trailers)):
+        if not trailer:
+            subj = _git(repo, "log", "-1", "--format=%s", sha).stdout.strip()
+            slug = _git_slug(subj).lower() or f"patch-{idx + 1}"
+            is_pick = bool(
+                manifest.picked_commits(
+                    _git(repo, "log", "-1", "--format=%B", sha).stdout.splitlines()
+                )
+            )
+            default_tier = manifest.UPSTREAM_TIER if is_pick else "02-models"
+            candidate = f"{default_tier}/{slug}.patch"
+            suffix = 2
+            while candidate in seen_paths:
+                candidate = f"{default_tier}/{slug}-{suffix}.patch"
+                suffix += 1
+            trailer = candidate
+
+        tier = trailer.split("/", 1)[0] if "/" in trailer else ""
+        if tier not in manifest.TIERS or not trailer.endswith(".patch"):
+            return [], f"commit {sha[:12]} has invalid Musa-Series path {trailer!r}"
+        tier_idx = manifest.TIERS.index(tier)
+        if tier_idx < last_tier_idx:
+            return (
+                [],
+                f"commit {sha[:12]} ({trailer}) violates monotonic tier order "
+                f"after {manifest.TIERS[last_tier_idx]}",
+            )
+        last_tier_idx = max(last_tier_idx, tier_idx)
+        if trailer in seen_paths:
+            return [], f"duplicate Musa-Series path {trailer!r} at commit {sha[:12]}"
+        seen_paths.add(trailer)
+
+        r = _git(
+            repo,
+            "-c",
+            "core.abbrev=10",
+            "format-patch",
+            "--no-signature",
+            "--no-numbered",
+            "--zero-commit",
+            "-1",
+            sha,
+            "--stdout",
+        )
+        if r.returncode:
+            return [], f"`regen` (git format-patch) failed: {_git_first_error(r)}"
+        dest = staged / trailer
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # Preserve raw bytes from git format-patch via raw_dir to avoid text re-encoding drift
+        step_dir = raw_dir / str(idx)
+        step_dir.mkdir(parents=True, exist_ok=True)
+        r_file = _git(
+            repo,
+            "-c",
+            "core.abbrev=10",
+            "format-patch",
+            "--no-signature",
+            "--no-numbered",
+            "--zero-commit",
+            "-1",
+            sha,
+            "-o",
+            str(step_dir),
+        )
+        if r_file.returncode:
+            return [], f"`regen` (git format-patch) failed: {_git_first_error(r_file)}"
+        (raw_patch,) = step_dir.glob("*.patch")
+        shutil.copyfile(raw_patch, dest)
+        _normalize_patch_author(dest)
+        out.append(dest)
+        rel_paths.append(trailer)
+
+    shutil.rmtree(raw_dir, ignore_errors=True)
+    (staged / "series").write_text(_render_series_manifest(rel_paths), encoding="utf-8")
+    return out, None
+
+
 def _format_series(
     repo: Path, base: str, staged: Path
 ) -> tuple[list[Path], str | None]:
-    """Write what ``regen`` writes for ``base..HEAD`` of ``repo`` into ``staged``.
+    """Write what ``regen`` writes for ``base..HEAD`` of ``repo`` into ``staged``."""
+    log = _git(repo, "log", "--reverse", "--format=%H%x1f%B%x1e", f"{base}..HEAD")
+    if log.returncode == 0:
+        commit_list: list[str] = []
+        trailers: list[str | None] = []
+        for record in log.stdout.split("\x1e"):
+            sha, sep, body = record.strip("\n").partition("\x1f")
+            if sep:
+                commit_list.append(sha.strip())
+                trailers.append(manifest.series_trailer(body.splitlines()))
+        if commit_list and (any(trailers) or _is_layered_series()):
+            return _format_layered_series(repo, base, staged, commit_list, trailers)
 
-    The MUSA entries go to ``staged/``. After them, ``upstream/`` takes the
-    upstream commits (``git cherry-pick -x``) and the MUSA fixes made on top of
-    them, the commits above the first cherry-pick that change a file those
-    commits change. Any other commit above the first cherry-pick is a MUSA
-    entry: it shares no file with ``upstream/``, so its patch is the same
-    when it applies before them. Each directory is numbered from 0001, with the
-    canonical author and a fixed ``core.abbrev``, so the ``index`` lines do not
-    depend on how many objects the repository holds.
-    Returns ``(entries in apply order, error)``.
-    """
     split = _split_stack(repo, base)
     if isinstance(split, str):
         return [], split
@@ -2790,7 +3011,7 @@ def _upgrade_plan_rows(
             regular = False
         if not regular:
             raise RepoUnusable(
-                f"{build_apply.entry_name(p)} is not a regular file "
+                f"{_series_entry_name(p)} is not a regular file "
                 "(run `musa_sync check-series`)"
             )
     history = _UpstreamHistory(history_repo, target, pin, fetch=fetch)
@@ -2804,7 +3025,7 @@ def _upgrade_plan_rows(
     rows = []
     moved: list[tuple[str, str]] = []  # upstream commits so far that are not kept
     for p in paths:
-        name = build_apply.entry_name(p)
+        name = _series_entry_name(p)
         if not _is_upstream_entry(p):
             verdict = _plan_verdict(False, ("out", ""), statuses.get(p), None)
             rows.append((name, "musa", *verdict))
@@ -2926,11 +3147,12 @@ def _git_in_progress() -> str | None:
 def _stack_problem(paths: list[Path], pin: str) -> str | None:
     """Why the clone does not hold exactly the series on ``pin``."""
     with tempfile.TemporaryDirectory(prefix="musa-stack-") as tmp:
-        generated, error = _format_series(WORKDIR, pin, Path(tmp))
+        staged = Path(tmp)
+        generated, error = _format_series(WORKDIR, pin, staged)
         if error:
             return error
         same = len(generated) == len(paths) and all(
-            build_apply.entry_name(g) == build_apply.entry_name(p)
+            _series_entry_name(g, staged) == _series_entry_name(p)
             and g.read_bytes() == p.read_bytes()
             for g, p in zip(generated, paths)
         )
@@ -3002,7 +3224,7 @@ def cmd_backport(args) -> int:
         (p for p in upstream if sha in manifest.upstream_pick(p).commits), None
     )
     if carried is not None:
-        print(f"ERROR: {sha[:12]} is already {build_apply.entry_name(carried)}")
+        print(f"ERROR: {sha[:12]} is already {_series_entry_name(carried)}")
         print("=== musa_sync backport: FAIL (commit) ===")
         return 1
     problem = _restack(paths, pin)
@@ -3028,6 +3250,21 @@ def cmd_backport(args) -> int:
         print(f"ERROR: cherry-picking {sha[:12]} failed: {_git_first_error(picked)}")
         print("=== musa_sync backport: FAIL (commit) ===")
         return 1
+    if _is_layered_series():
+        subj = _run_git(WORKDIR, "log", "-1", "--format=%s", "HEAD").stdout.strip()
+        slug = _git_slug(subj).lower() or sha[:12]
+        trailer_rel = f"{manifest.UPSTREAM_TIER}/{slug}.patch"
+        existing_rels = {_series_entry_name(p) for p in paths}
+        suffix = 2
+        while trailer_rel in existing_rels:
+            trailer_rel = f"{manifest.UPSTREAM_TIER}/{slug}-{suffix}.patch"
+            suffix += 1
+        body = _run_git(WORKDIR, "log", "-1", "--format=%B", "HEAD").stdout.rstrip("\n")
+        new_msg = f"{body}\nMusa-Series: {trailer_rel}\n"
+        _run_git(WORKDIR, "commit", "--amend", "-F", "-", stdin_text=new_msg)
+        up_entry_label = trailer_rel
+    else:
+        up_entry_label = f"{manifest.UPSTREAM_SUBDIR}/{len(upstream) + 1:04d}"
     ours = _run_git(WORKDIR, "show", "--format=", "HEAD").stdout
     theirs = _run_git(WORKDIR, "show", "--format=", sha).stdout
     note = (
@@ -3035,10 +3272,7 @@ def cmd_backport(args) -> int:
         if _change_lines(ours) == _change_lines(theirs)
         else " (its changed lines differ from upstream)"
     )
-    print(
-        f"backported {sha[:12]} as {manifest.UPSTREAM_SUBDIR}/"
-        f"{len(upstream) + 1:04d}{note}"
-    )
+    print(f"backported {sha[:12]} as {up_entry_label}{note}")
     if args.no_regen:
         print("=== musa_sync backport: PASS ===")
         return 0
@@ -3106,7 +3340,11 @@ def cmd_report(args) -> int:
         f"MDM manifest: {len(manifest.ENTRIES)} divergences by category "
         f"{dict(sorted(by_cat.items()))}"
     )
-    prefix = manifest.UPSTREAM_SUBDIR + "/"
+    prefix = (
+        manifest.UPSTREAM_TIER + "/"
+        if _is_layered_series()
+        else manifest.UPSTREAM_SUBDIR + "/"
+    )
     upstream = [e for e in manifest.ENTRIES if e.id.startswith(prefix)]
     if upstream:
         print(f"upstream commits ({prefix}, applied last): {len(upstream)}")

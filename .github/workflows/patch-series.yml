@@ -130,10 +130,9 @@ jobs:
           test "$(git -C third_party/vllm rev-parse HEAD)" = "$(sed -n 's/^VLLM_COMMIT=//p' third_party/PINS)"
           export GIT_COMMITTER_NAME='musa-series-ci'
           export GIT_COMMITTER_EMAIL='musa-series-ci@example.invalid'
-          shopt -s nullglob
-          patches=(vllm_musa/patches/series/[0-9][0-9][0-9][0-9]-*.patch vllm_musa/patches/series/upstream/*.patch)
+          mapfile -t patches < <(python -c 'import importlib.util, pathlib; spec=importlib.util.spec_from_file_location("ba", "vllm_musa/patches/build_apply.py"); ba=importlib.util.module_from_spec(spec); spec.loader.exec_module(ba); print("\n".join(str(p) for p in ba.series_files(pathlib.Path("vllm_musa/patches/series"))))')
           for patch in "${patches[@]}"; do
-            git -C third_party/vllm am -3 "$GITHUB_WORKSPACE/$patch"
+            git -C third_party/vllm am -3 --keep-non-patch "$GITHUB_WORKSPACE/$patch"
           done
           echo "Applied ${#patches[@]} mailbox entries to separate holder"
           python tools/musa_sync.py check-series --repo third_party/vllm --round-trip

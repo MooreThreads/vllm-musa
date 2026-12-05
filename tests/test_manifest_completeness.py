@@ -65,7 +65,8 @@ def test_series_bijection_with_manifest(m):
     series = PATCHES / "series"
     on_disk = {
         p.relative_to(series).as_posix()
-        for p in [*series.glob("*.patch"), *(series / "upstream").glob("*.patch")]
+        for p in series.rglob("*.patch")
+        if p.is_file()
     }
     in_manifest = {
         e.path.split("/series/", 1)[1]
@@ -79,16 +80,25 @@ def test_series_bijection_with_manifest(m):
 
 
 def test_series_readme_count_matches_disk() -> None:
-    readme = (PATCHES / "series" / "README.md").read_text(encoding="utf-8")
+    series = PATCHES / "series"
+    readme = (series / "README.md").read_text(encoding="utf-8")
     match = re.search(r"Currently \*\*(\d+) patches\*\*", readme)
     assert match is not None, "series README must state the current patch count"
-    on_disk = sum(1 for _ in (PATCHES / "series").glob("*.patch"))
-    assert int(match.group(1)) == on_disk
+    if (series / "series").is_file():
+        all_rel = [
+            p.relative_to(series).as_posix()
+            for p in series.rglob("*.patch")
+            if p.is_file()
+        ]
+        musa_disk = sum(1 for r in all_rel if not r.startswith("99-upstream/"))
+        upstream_disk = sum(1 for r in all_rel if r.startswith("99-upstream/"))
+    else:
+        musa_disk = sum(1 for _ in series.glob("*.patch"))
+        upstream_disk = sum(1 for _ in (series / "upstream").glob("*.patch"))
+    assert int(match.group(1)) == musa_disk
     upstream = re.search(r"\*\*(\d+) upstream entries\*\*", readme)
     assert upstream is not None, "series README must state the upstream entry count"
-    assert int(upstream.group(1)) == sum(
-        1 for _ in (PATCHES / "series" / "upstream").glob("*.patch")
-    )
+    assert int(upstream.group(1)) == upstream_disk
 
 
 def test_object_patches_have_cat6_entries(m):

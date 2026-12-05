@@ -77,8 +77,17 @@ def _validate(series, metadata, lineage, groups):
 def test_real_series_has_exact_coverage():
     result = patch_metadata.validate(SERIES, METADATA)
     assert result.errors == []
-    assert result.patch_count == SERIES_LENGTH
-    assert len(list(SERIES.glob("*.patch"))) == SERIES_LENGTH
+    if (SERIES / "series").is_file():
+        rel_paths = [
+            line.strip()
+            for line in (SERIES / "series").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        expected_musa = sum(1 for r in rel_paths if not r.startswith("99-upstream/"))
+        assert result.patch_count == expected_musa
+    else:
+        assert result.patch_count == SERIES_LENGTH
+        assert len(list(SERIES.glob("*.patch"))) == SERIES_LENGTH
     assert result.omission_count == 26
     assert result.group_count > 1
 
