@@ -24,7 +24,11 @@ FP8 on the DiT linears. This is the fastest of the four profiles in this section
 | Guidance | `true_cfg_scale` 1.0 |
 | Endpoint | `POST /v1/images/generations` |
 
-## Validation
+## Baseline validation
+
+The table records the previous recipe on Omni `31c8986250d`. See the
+[shared image build instructions](README.md#building-the-omni-image) for the
+revisions required by `--vae-fast-path channels_last` on MUSA.
 
 | Item | Value |
 |---|---|
@@ -44,11 +48,15 @@ export MUSA_VISIBLE_DEVICES=0
 
 vllm serve /models/Qwen-Image-2.1-Turbo --omni \
   --host 0.0.0.0 \
+  --vae-fast-path channels_last \
   --port 8000 \
   --diffusion-quantization-config '{"transformer":{"method":"fp8"}}'
 ```
 
 ## Generating an image
+
+Send one warmup request before measuring steady-state latency; see
+[VAE fast-path options](README.md#vae-fast-path-options).
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/images/generations \
