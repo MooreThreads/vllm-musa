@@ -13,6 +13,7 @@ from vllm.logger import init_logger
 logger = init_logger(__name__)
 
 PATCHES: list = []
+PATCH_REQUIRED: bool = False
 
 
 def _try_qwen2_rope_kv_presplit(backend, graph) -> int:

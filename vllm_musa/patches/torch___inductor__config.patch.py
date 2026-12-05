@@ -9,6 +9,7 @@ from vllm_musa.patches._shared import make_config_patch_filter
 logger = init_logger(__name__)
 
 PATCHES: list = []
+PATCH_REQUIRED: bool = False
 
 
 def apply() -> None:

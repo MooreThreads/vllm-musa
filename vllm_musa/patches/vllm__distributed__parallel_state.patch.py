@@ -63,6 +63,7 @@ import logging
 import os
 
 PATCHES: list = []  # No file mutation; the monkey-patch install is the side effect.
+PATCH_REQUIRED: bool = False
 
 _log = logging.getLogger(__name__)
 

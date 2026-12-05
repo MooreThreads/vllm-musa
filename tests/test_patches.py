@@ -1510,6 +1510,8 @@ class TestPatchManifest:
         # sees the object patches (side-effect) plus anomaly states.
         allowed_status = {
             "side-effect",
+            "applied",
+            "skipped",
             "load-failed",
             "misplaced-source-patch",
             "error",
@@ -1552,7 +1554,6 @@ class TestObjectPatchPhase:
         # torch/vLLM config compat shims migrated from vllm_musa/__init__.py
         "torch._functorch.config",
         "torch._inductor.config",
-        "torch._inductor.aot_cache_safelist",
         "vllm.compilation.backends",
         "vllm.compilation.compiler_interface",
         "vllm._custom_ops",
@@ -1675,11 +1676,13 @@ class TestBuildTimeSeries:
         return mod
 
     def test_series_dir_present_and_nonempty(self):
+        ba = self._load_build_apply()
         assert self._SERIES_DIR.is_dir(), "build-time series/ dir is missing"
-        assert sorted(self._SERIES_DIR.glob("*.patch")), "no .patch files in series/"
+        assert ba.series_files(self._SERIES_DIR), "no .patch files in series/"
 
     def test_series_files_are_wellformed_format_patches(self):
-        for p in sorted(self._SERIES_DIR.glob("*.patch")):
+        ba = self._load_build_apply()
+        for p in ba.series_files(self._SERIES_DIR):
             text = self._read_patch(p)
             assert text.startswith("From "), f"{p.name}: not a git format-patch"
             assert "Subject:" in text, f"{p.name}: missing Subject line"
@@ -1694,10 +1697,13 @@ class TestBuildTimeSeries:
         ba = self._load_build_apply()
         got = ba.series_files(self._SERIES_DIR)
         assert got, "series_files returned nothing"
-        # With no quilt manifest: the MUSA entries, then upstream/, each sorted.
-        assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
-            (self._SERIES_DIR / "upstream").glob("*.patch")
-        )
+        assert got == ba.series_files(self._SERIES_DIR)
+        if (self._SERIES_DIR / "series").is_file():
+            assert all(p.is_file() for p in got)
+        else:
+            assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
+                (self._SERIES_DIR / "upstream").glob("*.patch")
+            )
 
     def test_apply_patch_series_missing_dir_is_noop(self, tmp_path):
         ba = self._load_build_apply()

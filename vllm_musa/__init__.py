@@ -13,6 +13,7 @@ Usage:
 """
 
 import logging
+import os
 
 __all__ = [
     "MUSAPlatform",
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 # Import torchada early to ensure torch.device patching happens before
 # any torch.device("cuda:X") calls in vLLM. This is critical for MUSA
 # to work correctly - it patches torch.cuda to redirect to MUSA.
+# MUSA: report Tensor.is_cuda as True inside torch.compile to match eager.
+os.environ.setdefault("TORCHADA_DYNAMO_TENSOR_IS_CUDA", "1")
 try:
     # isort: off
     import torchada  # noqa: F401
@@ -83,21 +86,14 @@ def musa_platform_plugin() -> str | None:
 
 
 def _apply_object_patches() -> None:
-    """Apply explicit in-process object/monkey patches for MUSA.
+    """Apply explicit in-process object/monkey patches for MUSA."""
+    from .patches import _strict_patches_enabled, apply_object_patches
 
-    These are the runtime patches: the spec-decode kernel prime, the draft-TP=1
-    wiring, and the torch/vLLM config compat shims and dflash
-    _custom_ops fallbacks — live-object edits with no source-diff form. (vLLM
-    source edits are applied at build time; see the note above.) They
-    are explicit, ordered, and idempotent ``apply()`` functions called by
-    ``vllm_musa.patches.apply_object_patches``. Best-effort: a failure is logged,
-    not raised.
-    """
     try:
-        from .patches import apply_object_patches
-
         apply_object_patches()
     except Exception as e:
+        if _strict_patches_enabled():
+            raise
         logger.error("Failed to apply object patches: %s", e)
 
 

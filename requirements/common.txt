@@ -1,5 +1,5 @@
 # Runtime Python dependencies that are portable across MUSA images.
-torchada==0.1.115
+torchada==0.1.117
 mthreads-ml-py>=2.4.3
 numpy<2
 openai>=2.25.0

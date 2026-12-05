@@ -86,6 +86,9 @@ class DivSpec:
 # commit, and a squash-merged upstream subject ends in its "(#N)". An entry
 # there without that line is a MUSA fix for the upstream commit before it.
 UPSTREAM_SUBDIR = "upstream"
+UPSTREAM_TIER = "99-upstream"
+TIERS = ("00-foundation", "01-components", "02-models", UPSTREAM_TIER)
+_SERIES_TRAILER_RE = re.compile(r"^Musa-Series:\s*(\S+)\s*$")
 _CHERRY_LINE = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)$")
 _PR_SUFFIX = re.compile(r"\(#([0-9]+)\)\s*$")
 
@@ -183,25 +186,39 @@ def _patch_target(patch_path: Path) -> str:
     return m.group(1) if m else ""
 
 
+def series_trailer(lines) -> str | None:
+    """Return the ``Musa-Series: <tier>/<slug>.patch`` trailer path if present."""
+    found: str | None = None
+    for line in lines:
+        m = _SERIES_TRAILER_RE.match(line.strip())
+        if m:
+            found = m.group(1)
+    return found
+
+
+def _discover_series_paths(series_dir: Path) -> list[Path]:
+    manifest_file = series_dir / "series"
+    if manifest_file.is_file():
+        out: list[Path] = []
+        for raw in manifest_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#"):
+                out.append(series_dir / line)
+        return out
+    upstream = sorted((series_dir / UPSTREAM_SUBDIR).glob("*.patch"))
+    return sorted(series_dir.glob("*.patch")) + upstream
+
+
 def _series_entries() -> list:
-    """One DivSpec per series entry, ``upstream/`` last, classified by its
-    target file:
-
-    - ``csrc/`` whole-file rewrite (in ``_CAT3_FILES``) → category 3, pre-compile
-    - other ``csrc/`` edit → category 2, pre-compile
-    - everything else (``vllm/*.py``) → category 1, pre-install
-
-    Derived from the series directory so the manifest stays in sync with the
-    build-applied diffs by construction. Per-patch intent/version_range will be
-    enriched from the PatchSpec commit-trailers in a later phase.
-    """
+    """One DivSpec per series entry, classified by its target file."""
     out: list = []
     if not _SERIES_DIR.is_dir():
         return out
-    entries = [("", p) for p in sorted(_SERIES_DIR.glob("*.patch"))]
-    upstream = sorted((_SERIES_DIR / UPSTREAM_SUBDIR).glob("*.patch"))
-    entries += [(UPSTREAM_SUBDIR + "/", p) for p in upstream]
-    for sub, p in entries:
+    for p in _discover_series_paths(_SERIES_DIR):
+        rel = p.relative_to(_SERIES_DIR).as_posix()
+        rel_stem = rel[: -len(".patch")] if rel.endswith(".patch") else rel
+        top_dir = rel.split("/", 1)[0] if "/" in rel else ""
+        is_upstream = top_dir in (UPSTREAM_SUBDIR, UPSTREAM_TIER)
         target = _patch_target(p)
         if target.startswith("csrc/"):
             cat = "3" if target in _CAT3_FILES else "2"
@@ -219,16 +236,16 @@ def _series_entries() -> list:
                 if target.endswith(".py")
                 else f"build-applied edit to upstream {target}"
             )
-        commits = upstream_pick(p).commits if sub else ()
+        commits = upstream_pick(p).commits if is_upstream else ()
         if commits:
             intent = "upstream vLLM commit the pin predates"
-        elif sub:
+        elif is_upstream:
             intent = "MUSA fix for the upstream commit before it"
         out.append(
             DivSpec(
-                id=sub + p.stem,
+                id=rel_stem,
                 category=cat,
-                path=f"vllm_musa/patches/series/{sub}{p.name}",
+                path=f"vllm_musa/patches/series/{rel}",
                 upstream_path=(target or None),
                 apply_phase=phase,
                 required=True,
@@ -298,17 +315,6 @@ _CAT6: list[DivSpec] = [
         apply_phase="runtime",
         required=False,
         intent="filter missing torch._inductor.config keys in vLLM compile contexts",
-    ),
-    DivSpec(
-        id="torch___inductor__aot_cache_safelist",
-        category="6",
-        path="vllm_musa/patches/torch___inductor__aot_cache_safelist.patch.py",
-        upstream_path=None,
-        apply_phase="runtime",
-        required=False,
-        intent=(
-            "mark torch-wrap Tensor methods AOT-cache safe on torch 2.9 (compile cache)"
-        ),
     ),
     DivSpec(
         id="vllm__compilation__backends",

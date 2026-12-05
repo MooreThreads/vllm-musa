@@ -14,6 +14,7 @@ from vllm_musa.patches._shared import musa_safe_rms_norm, musa_safe_rotary_embed
 logger = init_logger(__name__)
 
 PATCHES: list = []
+PATCH_REQUIRED: bool = False
 
 
 @triton.jit
