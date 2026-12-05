@@ -112,4 +112,16 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
 
 The recorded semantic response is `5`.
 
+## Configuration notes
+
+### Masked MoE activation scales
+
+With MATE 0.2.8.post1 or 0.2.8.post2, the masked mutlass GEMMs use group-128
+activation scales for K up to 256 and per-token scales for larger K to avoid
+the ScaleA prefetch bug. Unclassified builds use the same limit and log a
+warning. Each GEMM uses its own K. To override the default, set
+`VLLM_MUSA_W4AFP8_GROUPWISE_A` before starting the server. Set it to `1` to
+force group-128 scales for all K on a verified patched MATE build, or `0` to
+force per-token scales for all K.
+
 Return to the [cookbook index](../README.md).

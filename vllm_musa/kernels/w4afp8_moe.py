@@ -1,17 +1,37 @@
 from __future__ import annotations
 
+from math import prod
+
 import torch
+from vllm.logger import init_logger
 from vllm.triton_utils import tl, triton
+from vllm.v1.worker.workspace import (
+    current_workspace_manager,
+    is_workspace_manager_initialized,
+)
+
+from vllm_musa.kernels.w4afp8_policy import (
+    _groupwise_a_max_k,
+    _masked_capacity,
+    _max_masked_routes,
+)
+
+logger = init_logger(__name__)
 
 
 @triton.jit
 def _initialize_ragged_indices(
     indices_ptr,
+    act_scales_ptr,
+    inter_scales_ptr,
     ROWS: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    tl.store(indices_ptr + rows, tl.where(rows % 128 == 0, 0, -1), rows < ROWS)
+    mask = rows < ROWS
+    tl.store(indices_ptr + rows, tl.where(rows % 128 == 0, 0, -1), mask)
+    tl.store(act_scales_ptr + rows, 1.0, mask)
+    tl.store(inter_scales_ptr + rows, 1.0, mask)
 
 
 @triton.jit
@@ -41,17 +61,42 @@ def _assign_expert_rows(
 
 
 @triton.jit
-def _scatter_quantized_rows(
+def _quantize_tokens_group128(
+    input_ptr,
+    quantized_ptr,
+    scales_ptr,
+    HIDDEN: tl.constexpr,
+    K_BLOCKS: tl.constexpr,
+    GROUPS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    token = tl.program_id(0).to(tl.int64)
+    groups = (tl.program_id(1) * GROUPS + tl.arange(0, GROUPS)).to(tl.int64)
+    group_mask = groups < K_BLOCKS
+    columns = groups[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
+    mask = group_mask[:, None] & (columns < HIDDEN)
+    values = tl.load(input_ptr + token * HIDDEN + columns, mask, other=0.0).to(
+        tl.float32
+    )
+    scale = tl.maximum(tl.max(tl.abs(values), 1), 1.0e-4) / 448.0
+    quantized = tl.maximum(tl.minimum(values / scale[:, None], 448.0), -448.0)
+    tl.store(
+        quantized_ptr + token * HIDDEN + columns,
+        quantized.to(quantized_ptr.dtype.element_ty),
+        mask,
+    )
+    tl.store(scales_ptr + token * K_BLOCKS + groups, scale, group_mask)
+
+
+@triton.jit
+def _quantize_and_scatter_small(
     input_ptr,
     local_ids_ptr,
     slots_ptr,
-    offsets_ptr,
     quantized_ptr,
     scales_ptr,
-    indices_ptr,
     TOPK: tl.constexpr,
     HIDDEN: tl.constexpr,
-    MASKED: tl.constexpr,
     CAPACITY: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
@@ -59,71 +104,293 @@ def _scatter_quantized_rows(
     expert = tl.load(local_ids_ptr + route)
     slot = tl.load(slots_ptr + route)
     if expert >= 0:
-        if MASKED:
-            destination = expert * CAPACITY + slot
-        else:
-            destination = tl.load(offsets_ptr + expert) + slot
-        destination = destination.to(tl.int64)
+        token = (route // TOPK).to(tl.int64)
+        destination = (expert.to(tl.int64) * CAPACITY + slot.to(tl.int64)).to(tl.int64)
         columns = tl.arange(0, BLOCK)
-        values = tl.load(
-            input_ptr + (route // TOPK) * HIDDEN + columns, columns < HIDDEN, other=0
-        ).to(tl.float32)
+        mask = columns < HIDDEN
+        values = tl.load(input_ptr + token * HIDDEN + columns, mask, other=0.0).to(
+            tl.float32
+        )
+        scale = tl.maximum(tl.max(tl.abs(values), 0), 1.0e-4) / 448.0
+        quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0).to(
+            quantized_ptr.dtype.element_ty
+        )
+        tl.store(quantized_ptr + destination * HIDDEN + columns, quantized, mask)
+        tl.store(scales_ptr + destination, scale)
+
+
+@triton.jit
+def _quantize_tokens_per_row(
+    input_ptr,
+    quantized_ptr,
+    scales_ptr,
+    HIDDEN: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    token = tl.program_id(0).to(tl.int64)
+    if HIDDEN <= BLOCK:
+        columns = tl.arange(0, BLOCK)
+        mask = columns < HIDDEN
+        values = tl.load(input_ptr + token * HIDDEN + columns, mask, other=0.0).to(
+            tl.float32
+        )
         scale = tl.maximum(tl.max(tl.abs(values), 0), 1.0e-4) / 448.0
         quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0)
         tl.store(
-            quantized_ptr + destination * HIDDEN + columns,
+            quantized_ptr + token * HIDDEN + columns,
             quantized.to(quantized_ptr.dtype.element_ty),
-            columns < HIDDEN,
+            mask,
         )
-        tl.store(scales_ptr + destination, scale)
-        if not MASKED:
+        tl.store(scales_ptr + token, scale)
+    else:
+        max_abs = 1.0e-4
+        for start in range(0, HIDDEN, BLOCK):
+            columns = start + tl.arange(0, BLOCK)
+            values = tl.load(
+                input_ptr + token * HIDDEN + columns, columns < HIDDEN, other=0.0
+            ).to(tl.float32)
+            max_abs = tl.maximum(max_abs, tl.max(tl.abs(values), 0))
+        scale = max_abs / 448.0
+        for start in range(0, HIDDEN, BLOCK):
+            columns = start + tl.arange(0, BLOCK)
+            values = tl.load(
+                input_ptr + token * HIDDEN + columns, columns < HIDDEN, other=0.0
+            ).to(tl.float32)
+            quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0)
+            tl.store(
+                quantized_ptr + token * HIDDEN + columns,
+                quantized.to(quantized_ptr.dtype.element_ty),
+                columns < HIDDEN,
+            )
+        tl.store(scales_ptr + token, scale)
+
+
+@triton.jit
+def _scatter_quantized_rows(
+    token_quantized_i32_ptr,
+    token_scales_ptr,
+    local_ids_ptr,
+    slots_ptr,
+    offsets_ptr,
+    quantized_i32_ptr,
+    scales_ptr,
+    indices_ptr,
+    TOPK: tl.constexpr,
+    HIDDEN_WORDS: tl.constexpr,
+    K_BLOCKS: tl.constexpr,
+    MASKED: tl.constexpr,
+    CAPACITY: tl.constexpr,
+    BLOCK_WORDS: tl.constexpr,
+    SCALE_BLOCK: tl.constexpr,
+):
+    route = tl.program_id(0).to(tl.int64)
+    expert = tl.load(local_ids_ptr + route)
+    slot = tl.load(slots_ptr + route)
+    if expert >= 0:
+        token = (route // TOPK).to(tl.int64)
+        expert_idx = expert.to(tl.int64)
+        slot_idx = slot.to(tl.int64)
+        if MASKED:
+            destination = expert_idx * CAPACITY + slot_idx
+        else:
+            destination = tl.load(offsets_ptr + expert_idx) + slot_idx
+        destination = destination.to(tl.int64)
+        if HIDDEN_WORDS <= BLOCK_WORDS:
+            words = tl.arange(0, BLOCK_WORDS)
+            word_mask = words < HIDDEN_WORDS
+            values = tl.load(
+                token_quantized_i32_ptr + token * HIDDEN_WORDS + words,
+                word_mask,
+                other=0,
+            )
+            tl.store(
+                quantized_i32_ptr + destination * HIDDEN_WORDS + words,
+                values,
+                word_mask,
+            )
+        else:
+            for start in range(0, HIDDEN_WORDS, BLOCK_WORDS):
+                words = start + tl.arange(0, BLOCK_WORDS)
+                word_mask = words < HIDDEN_WORDS
+                values = tl.load(
+                    token_quantized_i32_ptr + token * HIDDEN_WORDS + words,
+                    word_mask,
+                    other=0,
+                )
+                tl.store(
+                    quantized_i32_ptr + destination * HIDDEN_WORDS + words,
+                    values,
+                    word_mask,
+                )
+        if MASKED:
+            if K_BLOCKS > 1:
+                scale_cols = tl.arange(0, SCALE_BLOCK)
+                scales = tl.load(
+                    token_scales_ptr + token * K_BLOCKS + scale_cols,
+                    scale_cols < K_BLOCKS,
+                    other=1.0,
+                )
+                tl.store(
+                    scales_ptr
+                    + (expert_idx * K_BLOCKS + scale_cols) * CAPACITY
+                    + slot_idx,
+                    scales,
+                    scale_cols < K_BLOCKS,
+                )
+            else:
+                scale = tl.load(token_scales_ptr + token)
+                tl.store(scales_ptr + destination, scale)
+        else:
+            scale = tl.load(token_scales_ptr + token)
+            tl.store(scales_ptr + destination, scale)
             tl.store(indices_ptr + destination, expert)
 
 
 @triton.jit
 def _swiglu_quantized_rows(
     gateup_ptr,
+    local_ids_ptr,
+    slots_ptr,
+    offsets_ptr,
     quantized_ptr,
     scales_ptr,
-    counts_ptr,
     INTERMEDIATE: tl.constexpr,
+    K_BLOCKS: tl.constexpr,
     LIMIT: tl.constexpr,
-    BLOCK: tl.constexpr,
+    MASKED: tl.constexpr,
     CAPACITY: tl.constexpr,
+    GROUPS: tl.constexpr,
+    BLOCK: tl.constexpr,
 ):
-    row = tl.program_id(0).to(tl.int64)
-    active = True
-    if CAPACITY > 0:
-        active = row % CAPACITY < tl.load(counts_ptr + row // CAPACITY)
-    if active:
-        columns = tl.arange(0, BLOCK)
-        gate = tl.load(
-            gateup_ptr + row * 2 * INTERMEDIATE + columns,
-            columns < INTERMEDIATE,
-            other=0,
-        ).to(tl.float32)
-        up = tl.load(
-            gateup_ptr + row * 2 * INTERMEDIATE + INTERMEDIATE + columns,
-            columns < INTERMEDIATE,
-            other=0,
-        ).to(tl.float32)
-        if LIMIT is not None:
-            gate = tl.minimum(gate, LIMIT)
-            up = tl.maximum(tl.minimum(up, LIMIT), -LIMIT)
-        values = (
-            (gate / (1.0 + tl.exp(-gate)) * up)
-            .to(gateup_ptr.dtype.element_ty)
-            .to(tl.float32)
-        )
-        values = tl.where(columns < INTERMEDIATE, values, 0.0)
-        scale = tl.maximum(tl.max(tl.abs(values), 0), 1.0e-4) / 448.0
-        quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0)
-        tl.store(
-            quantized_ptr + row * INTERMEDIATE + columns,
-            quantized.to(quantized_ptr.dtype.element_ty),
-            columns < INTERMEDIATE,
-        )
-        tl.store(scales_ptr + row, scale)
+    route = tl.program_id(0).to(tl.int64)
+    expert = tl.load(local_ids_ptr + route)
+    slot = tl.load(slots_ptr + route)
+    if expert >= 0:
+        expert_idx = expert.to(tl.int64)
+        slot_idx = slot.to(tl.int64)
+        if MASKED:
+            row = expert_idx * CAPACITY + slot_idx
+        else:
+            row = tl.load(offsets_ptr + expert_idx) + slot_idx
+        row = row.to(tl.int64)
+        if MASKED and K_BLOCKS > 1:
+            groups = (tl.program_id(1) * GROUPS + tl.arange(0, GROUPS)).to(tl.int64)
+            group_mask = groups < K_BLOCKS
+            columns = groups[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
+            mask = group_mask[:, None] & (columns < INTERMEDIATE)
+            gate = tl.load(
+                gateup_ptr + row * 2 * INTERMEDIATE + columns,
+                mask,
+                other=0.0,
+            ).to(tl.float32)
+            up = tl.load(
+                gateup_ptr + row * 2 * INTERMEDIATE + INTERMEDIATE + columns,
+                mask,
+                other=0.0,
+            ).to(tl.float32)
+            if LIMIT is not None:
+                gate = tl.minimum(gate, LIMIT)
+                up = tl.maximum(tl.minimum(up, LIMIT), -LIMIT)
+            values = (
+                (gate / (1.0 + tl.exp(-gate)) * up)
+                .to(gateup_ptr.dtype.element_ty)
+                .to(tl.float32)
+            )
+            values = tl.where(mask, values, 0.0)
+            scale = tl.maximum(tl.max(tl.abs(values), 1), 1.0e-4) / 448.0
+            quantized = tl.maximum(tl.minimum(values / scale[:, None], 448.0), -448.0)
+            tl.store(
+                quantized_ptr + row * INTERMEDIATE + columns,
+                quantized.to(quantized_ptr.dtype.element_ty),
+                mask,
+            )
+            tl.store(
+                scales_ptr + (expert_idx * K_BLOCKS + groups) * CAPACITY + slot_idx,
+                scale,
+                group_mask,
+            )
+        elif INTERMEDIATE <= BLOCK:
+            columns = tl.arange(0, BLOCK)
+            mask = columns < INTERMEDIATE
+            gate = tl.load(
+                gateup_ptr + row * 2 * INTERMEDIATE + columns,
+                mask,
+                other=0.0,
+            ).to(tl.float32)
+            up = tl.load(
+                gateup_ptr + row * 2 * INTERMEDIATE + INTERMEDIATE + columns,
+                mask,
+                other=0.0,
+            ).to(tl.float32)
+            if LIMIT is not None:
+                gate = tl.minimum(gate, LIMIT)
+                up = tl.maximum(tl.minimum(up, LIMIT), -LIMIT)
+            values = (
+                (gate / (1.0 + tl.exp(-gate)) * up)
+                .to(gateup_ptr.dtype.element_ty)
+                .to(tl.float32)
+            )
+            values = tl.where(mask, values, 0.0)
+            scale = tl.maximum(tl.max(tl.abs(values), 0), 1.0e-4) / 448.0
+            quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0)
+            tl.store(
+                quantized_ptr + row * INTERMEDIATE + columns,
+                quantized.to(quantized_ptr.dtype.element_ty),
+                mask,
+            )
+            tl.store(scales_ptr + row, scale)
+        else:
+            max_abs = 1.0e-4
+            for start in range(0, INTERMEDIATE, BLOCK):
+                columns = start + tl.arange(0, BLOCK)
+                gate = tl.load(
+                    gateup_ptr + row * 2 * INTERMEDIATE + columns,
+                    columns < INTERMEDIATE,
+                    other=0.0,
+                ).to(tl.float32)
+                up = tl.load(
+                    gateup_ptr + row * 2 * INTERMEDIATE + INTERMEDIATE + columns,
+                    columns < INTERMEDIATE,
+                    other=0.0,
+                ).to(tl.float32)
+                if LIMIT is not None:
+                    gate = tl.minimum(gate, LIMIT)
+                    up = tl.maximum(tl.minimum(up, LIMIT), -LIMIT)
+                values = (
+                    (gate / (1.0 + tl.exp(-gate)) * up)
+                    .to(gateup_ptr.dtype.element_ty)
+                    .to(tl.float32)
+                )
+                values = tl.where(columns < INTERMEDIATE, values, 0.0)
+                max_abs = tl.maximum(max_abs, tl.max(tl.abs(values), 0))
+            scale = max_abs / 448.0
+            for start in range(0, INTERMEDIATE, BLOCK):
+                columns = start + tl.arange(0, BLOCK)
+                gate = tl.load(
+                    gateup_ptr + row * 2 * INTERMEDIATE + columns,
+                    columns < INTERMEDIATE,
+                    other=0.0,
+                ).to(tl.float32)
+                up = tl.load(
+                    gateup_ptr + row * 2 * INTERMEDIATE + INTERMEDIATE + columns,
+                    columns < INTERMEDIATE,
+                    other=0.0,
+                ).to(tl.float32)
+                if LIMIT is not None:
+                    gate = tl.minimum(gate, LIMIT)
+                    up = tl.maximum(tl.minimum(up, LIMIT), -LIMIT)
+                values = (
+                    (gate / (1.0 + tl.exp(-gate)) * up)
+                    .to(gateup_ptr.dtype.element_ty)
+                    .to(tl.float32)
+                )
+                quantized = tl.maximum(tl.minimum(values / scale, 448.0), -448.0)
+                tl.store(
+                    quantized_ptr + row * INTERMEDIATE + columns,
+                    quantized.to(quantized_ptr.dtype.element_ty),
+                    columns < INTERMEDIATE,
+                )
+            tl.store(scales_ptr + row, scale)
 
 
 @triton.jit
@@ -159,6 +426,127 @@ def _combine_expert_rows(
             weight = tl.load(weights_ptr + route).to(tl.float32)
             accumulator += values * weight
     tl.store(output_ptr + token * HIDDEN + columns, accumulator, columns < HIDDEN)
+
+
+def _workspace_manager():
+    if is_workspace_manager_initialized():
+        return current_workspace_manager()
+    return None
+
+
+def _scratch_specs(
+    tokens,
+    topk,
+    experts,
+    hidden,
+    intermediate,
+    capacity,
+    groupwise_a_max_k,
+):
+    gateup_group128 = capacity > 0 and (
+        groupwise_a_max_k is None or hidden <= groupwise_a_max_k
+    )
+    down_group128 = capacity > 0 and (
+        groupwise_a_max_k is None or intermediate <= groupwise_a_max_k
+    )
+    routes = tokens * topk
+    if capacity:
+        rows = experts * capacity
+    else:
+        rows = triton.cdiv(routes + min(experts, routes) * 127, 128) * 128
+    fp8 = torch.float8_e4m3fn
+    specs = [
+        ((routes,), torch.int32),
+        ((routes,), torch.int32),
+        ((tokens, hidden), fp8),
+        ((tokens, hidden // 128 if gateup_group128 else 1), torch.float32),
+        (
+            ((experts, hidden // 128, capacity) if gateup_group128 else (rows,)),
+            torch.float32,
+        ),
+        ((rows, hidden), fp8),
+        ((rows, 2 * intermediate), torch.bfloat16),
+        ((rows, intermediate), fp8),
+        (
+            ((experts, intermediate // 128, capacity) if down_group128 else (rows,)),
+            torch.float32,
+        ),
+        ((rows, hidden), torch.bfloat16),
+    ]
+    if not capacity:
+        specs.append(((rows,), torch.int32))
+    return specs
+
+
+def _scratch_views(specs, storage=None, *, device=None):
+    if storage is None:
+        return [
+            torch.empty(shape, dtype=dtype, device=device) for shape, dtype in specs
+        ]
+    views = []
+    for (shape, _), buf in zip(specs, storage, strict=True):
+        numel = prod(shape)
+        if buf.numel() < numel:
+            raise ValueError(
+                f"Masked workspace slice too small: {buf.numel()} < {numel} for {shape}"
+            )
+        views.append(buf[:numel].view(shape))
+    return views
+
+
+def _masked_workspace(
+    manager, device, experts, topk, hidden, intermediate, groupwise_a_max_k
+):
+    def allocate():
+        max_routes = _max_masked_routes(experts)
+        max_tokens = triton.cdiv(max_routes, topk)
+        capacity = _masked_capacity(max_routes, experts)
+        specs = _scratch_specs(
+            max_tokens,
+            topk,
+            experts,
+            hidden,
+            intermediate,
+            capacity,
+            groupwise_a_max_k,
+        )
+        # Ensure route-indexed buffers cover max_routes exactly.
+        specs[0] = ((max_routes,), torch.int32)
+        specs[1] = ((max_routes,), torch.int32)
+        sizes = [prod(shape) * dtype.itemsize for shape, dtype in specs]
+        aligned = [triton.cdiv(nbytes, 256) * 256 for nbytes in sizes]
+        buf = torch.empty((sum(aligned),), dtype=torch.uint8, device=device)
+        views = []
+        offset = 0
+        for (_, dtype), nbytes, stride in zip(specs, sizes, aligned):
+            views.append(buf[offset : offset + nbytes].view(dtype))
+            offset += stride
+        # Scale regions stay disjoint from other scratch at every active
+        # capacity. Initialize unused expert slots once before graph capture.
+        views[4].fill_(1.0)
+        views[8].fill_(1.0)
+        logger.info(
+            "Reserved %d bytes (%.2f MiB) for W4AFP8 masked workspace on %s "
+            "(%d local experts, capacity %d, %d rows).",
+            buf.nbytes,
+            buf.nbytes / (1 << 20),
+            device,
+            experts,
+            capacity,
+            experts * capacity,
+        )
+        return views
+
+    key = (
+        w4afp8_moe,
+        device,
+        experts,
+        topk,
+        hidden,
+        intermediate,
+        groupwise_a_max_k,
+    )
+    return manager.get_persistent_resource(key, allocate)
 
 
 def w4afp8_moe(
@@ -221,26 +609,70 @@ def w4afp8_moe(
         return torch.empty_like(hidden_states)
     import mate.gemm
 
+    hidden_states_contig = hidden_states.contiguous()
     topk_ids = topk_ids.contiguous()
     topk_weights = topk_weights.contiguous()
     if expert_map is not None:
         expert_map = expert_map.contiguous()
     device = hidden_states.device
     routes = tokens * topk
-    masked = routes <= 128
-    small_masked = masked and routes <= 32
-    capacity = triton.next_power_of_2(routes) if small_masked else 128
-    active_expert_upper = min(experts, routes)
-    rows = (
-        experts * capacity
-        if masked
-        else triton.cdiv(routes + active_expert_upper * 127, 128) * 128
+    expect_tokens = triton.cdiv(routes, experts)
+    masked_capacity = _masked_capacity(routes, experts)
+    masked = masked_capacity != 0
+    capacity = masked_capacity if masked else 128
+    hidden_k_blocks = hidden // 128
+    intermediate_k_blocks = intermediate // 128
+    hidden_words = hidden // 4
+    groupwise_a_max_k = _groupwise_a_max_k()
+    manager = _workspace_manager()
+    storage = None
+    if manager is not None:
+        # Profile runs often select ragged. Reserve masked scratch there too,
+        # before KV-cache sizing and the workspace lock.
+        storage = _masked_workspace(
+            manager,
+            device,
+            experts,
+            topk,
+            hidden,
+            intermediate,
+            groupwise_a_max_k,
+        )
+    specs = _scratch_specs(
+        tokens,
+        topk,
+        experts,
+        hidden,
+        intermediate,
+        capacity if masked else 0,
+        groupwise_a_max_k,
     )
+    if not masked and manager is not None:
+        allocated = manager.get_simultaneous(*specs)
+    else:
+        allocated = _scratch_views(specs, storage if masked else None, device=device)
+        if masked and storage is None:
+            allocated[4].fill_(1.0)
+            allocated[8].fill_(1.0)
+    rows = specs[5][0][0]
+    (
+        local_ids,
+        slots,
+        token_quantized,
+        token_scales,
+        activation_scales_storage,
+        quantized,
+        gateup,
+        intermediate_quantized,
+        intermediate_scales_storage,
+        expert_output,
+    ) = allocated[:10]
+
+    gateup_group128 = activation_scales_storage.ndim == 3
+    down_group128 = intermediate_scales_storage.ndim == 3
+    gateup_scale_k_blocks = hidden_k_blocks if gateup_group128 else 1
+    down_scale_k_blocks = intermediate_k_blocks if down_group128 else 1
     counts = torch.zeros(experts, dtype=torch.int32, device=device)
-    local_ids = torch.empty(routes, dtype=torch.int32, device=device)
-    slots = torch.empty_like(local_ids)
-    offsets = torch.zeros(experts + 1, dtype=torch.int32, device=device)
-    indices = torch.empty(rows, dtype=torch.int32, device=device)
     total_experts = expert_map.numel() if expert_map is not None else experts
     _assign_expert_rows[(triton.cdiv(routes, 256),)](
         topk_ids,
@@ -254,31 +686,103 @@ def w4afp8_moe(
         expert_map is not None,
         256,
     )
-    if not masked:
-        _initialize_ragged_indices[(triton.cdiv(rows, 256),)](indices, rows, 256)
+    fused_small_scatter = (
+        masked and not gateup_group128 and tokens <= 8 and hidden <= 8192
+    )
+    if masked:
+        offsets = counts
+        indices = counts
+        if gateup_group128:
+            quant_groups = min(4, hidden_k_blocks)
+            _quantize_tokens_group128[
+                (tokens, triton.cdiv(hidden_k_blocks, quant_groups))
+            ](
+                hidden_states_contig,
+                token_quantized,
+                token_scales,
+                hidden,
+                hidden_k_blocks,
+                quant_groups,
+                128,
+                num_warps=4,
+            )
+            activation_scales = activation_scales_storage.transpose(1, 2)
+        elif fused_small_scatter:
+            row_quant_block = min(8192, triton.next_power_of_2(hidden))
+            _quantize_and_scatter_small[(routes,)](
+                hidden_states_contig,
+                local_ids,
+                slots,
+                quantized,
+                activation_scales_storage,
+                topk,
+                hidden,
+                capacity,
+                row_quant_block,
+                num_warps=4 if row_quant_block <= 1024 else 8,
+            )
+            activation_scales = activation_scales_storage.view(experts, capacity, 1)
+        else:
+            row_quant_block = min(8192, triton.next_power_of_2(hidden))
+            _quantize_tokens_per_row[(tokens,)](
+                hidden_states_contig,
+                token_quantized,
+                token_scales,
+                hidden,
+                row_quant_block,
+                num_warps=4 if row_quant_block <= 1024 else 8,
+            )
+            activation_scales = activation_scales_storage.view(experts, capacity, 1)
+        intermediate_scales = (
+            intermediate_scales_storage.transpose(1, 2)
+            if down_group128
+            else intermediate_scales_storage.view(experts, capacity, 1)
+        )
+    else:
+        offsets = torch.zeros(experts + 1, dtype=torch.int32, device=device)
+        indices = allocated[10]
+        _initialize_ragged_indices[(triton.cdiv(rows, 256),)](
+            indices,
+            activation_scales_storage,
+            intermediate_scales_storage,
+            rows,
+            256,
+        )
         torch.cumsum(
             ((counts + 127) // 128) * 128, dim=0, dtype=torch.int32, out=offsets[1:]
         )
-    quantized = torch.empty((rows, hidden), dtype=torch.float8_e4m3fn, device=device)
-    if not masked:
-        quantized.view(torch.uint8).zero_()
-    scale_allocator = torch.empty if masked else torch.ones
-    activation_scales = scale_allocator(rows, dtype=torch.float32, device=device)
-    _scatter_quantized_rows[(routes,)](
-        hidden_states.contiguous(),
-        local_ids,
-        slots,
-        offsets,
-        quantized,
-        activation_scales,
-        indices,
-        topk,
-        hidden,
-        masked,
-        capacity,
-        triton.next_power_of_2(hidden),
-        num_warps=8,
-    )
+        row_quant_block = min(8192, triton.next_power_of_2(hidden))
+        _quantize_tokens_per_row[(tokens,)](
+            hidden_states_contig,
+            token_quantized,
+            token_scales,
+            hidden,
+            row_quant_block,
+            num_warps=4 if row_quant_block <= 1024 else 8,
+        )
+        activation_scales = activation_scales_storage.view(-1, 1)
+        intermediate_scales = intermediate_scales_storage.view(-1, 1)
+
+    if not fused_small_scatter:
+        scatter_block_words = min(2048, triton.next_power_of_2(hidden_words))
+        _scatter_quantized_rows[(routes,)](
+            token_quantized.view(torch.int32),
+            token_scales,
+            local_ids,
+            slots,
+            offsets,
+            quantized.view(torch.int32),
+            activation_scales_storage,
+            indices,
+            topk,
+            hidden_words,
+            gateup_scale_k_blocks,
+            masked,
+            capacity,
+            scatter_block_words,
+            triton.next_power_of_2(gateup_scale_k_blocks),
+            num_warps=4 if scatter_block_words <= 512 else 8,
+        )
 
     def gemm(
         activation: torch.Tensor,
@@ -286,27 +790,28 @@ def w4afp8_moe(
         weight: torch.Tensor,
         weight_scales: torch.Tensor,
         output: torch.Tensor,
+        use_group128: bool,
     ) -> None:
         if masked:
             mate.gemm.masked_moe_gemm_mixed_dtype(
                 (
                     activation.view(experts, capacity, -1),
-                    scales.view(experts, capacity, 1),
+                    scales,
                 ),
                 (weight, weight_scales),
                 counts,
                 output.view(experts, capacity, -1),
-                expect_tokens=routes,
+                expect_tokens=expect_tokens,
                 enable_overlap=False,
                 signal=None,
                 mixed_dtype=mate.gemm.GemmMixedDType.S4FP8,
-                backend="auto",
-                a_quant_recipe=(1, -1),
+                backend="mutlass",
+                a_quant_recipe=(1, 128) if use_group128 else (1, -1),
                 b_quant_recipe=(1, 128),
             )
         else:
             mate.gemm.ragged_moe_gemm_mixed_dtype(
-                (activation, scales.view(-1, 1)),
+                (activation, scales),
                 (weight, weight_scales),
                 indices,
                 output,
@@ -317,33 +822,48 @@ def w4afp8_moe(
                 b_quant_recipe=(1, 128),
             )
 
-    gateup_allocator = torch.empty if masked else torch.zeros
-    gateup = gateup_allocator(
-        (rows, doubled_intermediate), dtype=torch.bfloat16, device=device
-    )
-    gemm(quantized, activation_scales, gateup_weight, gateup_scale, gateup)
-    intermediate_quantized = torch.empty(
-        (rows, intermediate), dtype=torch.float8_e4m3fn, device=device
-    )
-    intermediate_scales = torch.empty(rows, dtype=torch.float32, device=device)
-    _swiglu_quantized_rows[(rows,)](
+    gemm(
+        quantized,
+        activation_scales,
+        gateup_weight,
+        gateup_scale,
         gateup,
-        intermediate_quantized,
-        intermediate_scales,
-        counts,
-        intermediate,
-        swiglu_limit,
-        triton.next_power_of_2(intermediate),
-        capacity if masked else 0,
-        num_warps=8,
+        gateup_group128,
     )
-    expert_output = torch.empty((rows, hidden), dtype=torch.bfloat16, device=device)
+    if down_group128:
+        swiglu_groups = min(4, intermediate_k_blocks)
+        swiglu_grid = (routes, triton.cdiv(intermediate_k_blocks, swiglu_groups))
+        swiglu_block = 128
+        swiglu_warps = 4
+    else:
+        swiglu_groups = 1
+        swiglu_grid = (routes,)
+        swiglu_block = min(8192, triton.next_power_of_2(intermediate))
+        swiglu_warps = 4 if swiglu_block <= 1024 else 8
+
+    _swiglu_quantized_rows[swiglu_grid](
+        gateup,
+        local_ids,
+        slots,
+        offsets,
+        intermediate_quantized,
+        intermediate_scales_storage,
+        intermediate,
+        down_scale_k_blocks,
+        swiglu_limit,
+        masked,
+        capacity,
+        swiglu_groups,
+        swiglu_block,
+        num_warps=swiglu_warps,
+    )
     gemm(
         intermediate_quantized,
         intermediate_scales,
         down_weight,
         down_scale,
         expert_output,
+        down_group128,
     )
     output = torch.empty_like(hidden_states, memory_format=torch.contiguous_format)
     _combine_expert_rows[(tokens, triton.cdiv(hidden, 256))](
