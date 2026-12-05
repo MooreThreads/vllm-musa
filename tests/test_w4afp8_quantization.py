@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -337,6 +338,7 @@ def kernel_entrypoint():
     namespace = {
         "torch": torch,
         "prod": prod,
+        "logger": logging.getLogger("vllm_musa.kernels.w4afp8_moe"),
         "_masked_capacity": _masked_capacity,
         "_max_masked_routes": _max_masked_routes,
         "_groupwise_a_max_k": lambda: 256,
@@ -699,7 +701,7 @@ def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
 
 
 def test_ragged_profile_reserves_masked_workspace_before_lock(
-    stubbed_kernel_entrypoint, monkeypatch
+    stubbed_kernel_entrypoint, monkeypatch, caplog
 ):
     run, calls = stubbed_kernel_entrypoint
     resources = {}
@@ -734,6 +736,7 @@ def test_ragged_profile_reserves_masked_workspace_before_lock(
             torch.zeros(tokens, topk, dtype=torch.int32),
         )
 
+    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.w4afp8_moe")
     execute(257)
     assert calls[-1][1]["backend"] == "mubin"
     assert len(resources) == 1
@@ -746,6 +749,18 @@ def test_ragged_profile_reserves_masked_workspace_before_lock(
         ptrs.append(gateup_x.data_ptr())
         assert torch.all(gateup_scale == 1)
     assert len(set(ptrs)) == 1
+    views = next(iter(resources.values()))
+    nbytes = views[0].untyped_storage().nbytes()
+    records = [r for r in caplog.records if r.name == "vllm_musa.kernels.w4afp8_moe"]
+    assert len(records) == 1
+    assert records[0].args == (
+        nbytes,
+        nbytes / (1 << 20),
+        torch.device("cpu"),
+        4,
+        128,
+        512,
+    )
 
 
 def test_masked_workspace_handles_large_topk_exceeding_128(
