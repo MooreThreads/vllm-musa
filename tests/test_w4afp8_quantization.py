@@ -324,7 +324,6 @@ def kernel_entrypoint():
         "_masked_workspace",
         "_scratch_views",
         "_workspace_manager",
-        "_masked_capacity",
     }
     tree.body = [
         node
@@ -333,13 +332,13 @@ def kernel_entrypoint():
     ]
     from math import prod
 
-    from vllm_musa.kernels.w4afp8_policy import _MASKED_ROUTE_LIMIT, _MASKED_ROW_LIMIT
+    from vllm_musa.kernels.w4afp8_policy import _masked_capacity, _max_masked_routes
 
     namespace = {
         "torch": torch,
         "prod": prod,
-        "_MASKED_ROUTE_LIMIT": _MASKED_ROUTE_LIMIT,
-        "_MASKED_ROW_LIMIT": _MASKED_ROW_LIMIT,
+        "_masked_capacity": _masked_capacity,
+        "_max_masked_routes": _max_masked_routes,
         "_groupwise_a_max_k": lambda: 256,
         "is_workspace_manager_initialized": lambda: False,
     }
@@ -444,6 +443,10 @@ def test_output_allocation_is_contiguous_for_transposed_input(
         (1, 33, 1, "mutlass", 64),
         (1, 17, 2, "mutlass", 64),
         (1, 64, 2, "mutlass", 128),
+        (5, 160, 1, "mutlass", 160),
+        (5, 161, 1, "mubin", None),
+        (96, 192, 1, "mutlass", 192),
+        (96, 193, 1, "mubin", None),
         (48, 15, 6, "mutlass", 96),
         (48, 40, 6, "mutlass", 256),
         (48, 64, 6, "mutlass", 384),

@@ -10,9 +10,9 @@ from vllm.v1.worker.workspace import (
 )
 
 from vllm_musa.kernels.w4afp8_policy import (
-    _MASKED_ROUTE_LIMIT,
-    _MASKED_ROW_LIMIT,
     _groupwise_a_max_k,
+    _masked_capacity,
+    _max_masked_routes,
 )
 
 
@@ -431,12 +431,6 @@ def _workspace_manager():
     return None
 
 
-def _masked_capacity(routes):
-    if routes <= 32:
-        return max(4, triton.next_power_of_2(routes))
-    return triton.cdiv(routes, 32) * 32
-
-
 def _scratch_specs(
     tokens,
     topk,
@@ -501,18 +495,9 @@ def _masked_workspace(
     manager, device, experts, topk, hidden, intermediate, groupwise_a_max_k
 ):
     def allocate():
-        # All routes <= 128 are masked. Larger calls must also fit the
-        # expected routes/expert limit and the 32-aligned expert row budget.
-        max_routes = max(
-            128,
-            min(
-                _MASKED_ROUTE_LIMIT,
-                32 * experts,
-                (_MASKED_ROW_LIMIT // experts // 32) * 32,
-            ),
-        )
+        max_routes = _max_masked_routes(experts)
         max_tokens = triton.cdiv(max_routes, topk)
-        capacity = _masked_capacity(max_routes)
+        capacity = _masked_capacity(max_routes, experts)
         specs = _scratch_specs(
             max_tokens,
             topk,
@@ -619,12 +604,8 @@ def w4afp8_moe(
     device = hidden_states.device
     routes = tokens * topk
     expect_tokens = triton.cdiv(routes, experts)
-    masked_capacity = _masked_capacity(routes)
-    masked = routes <= 128 or (
-        expect_tokens <= 32
-        and routes <= _MASKED_ROUTE_LIMIT
-        and experts * masked_capacity <= _MASKED_ROW_LIMIT
-    )
+    masked_capacity = _masked_capacity(routes, experts)
+    masked = masked_capacity != 0
     capacity = masked_capacity if masked else 128
     hidden_k_blocks = hidden // 128
     intermediate_k_blocks = intermediate // 128
