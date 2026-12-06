@@ -321,7 +321,7 @@ $EDITOR third_party/vllm/<conflicted files>
 git -C third_party/vllm add <resolved files>
 git -C third_party/vllm am --continue
 
-E=01-components/attention/sparse-attn-indexer.patch   # the entry after "CONFLICT:"
+E=01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch   # the entry after "CONFLICT:"
 S=$PWD/vllm_musa/patches/series
 rest=$(grep -v -e '^#' -e '^$' "$S/series" | sed "0,\#^$E\$#d" |
        grep -v -e '^99-upstream/dropped-entry\.patch$' | sed "s#^#$S/#")

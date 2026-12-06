@@ -128,6 +128,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from email.header import decode_header, make_header
 from pathlib import Path
@@ -157,6 +158,7 @@ SUBCOMMANDS = (
     "upgrade-plan",
     "backport",
     "regen",
+    "sync-files",
     "report",
 )
 # Series generation form (see _series_format_rows).
@@ -2327,6 +2329,123 @@ def _regen_module_tripwires() -> int:
     return 0
 
 
+def cmd_sync_files(args) -> int:
+    """Rebuild a 1-file-per-patch MUSA stack from the current third_party/vllm tree
+    (preserving 99-upstream/ cherry-picks) and regenerate series/."""
+    target = _default_target()
+    if not target:
+        print("ERROR: no target ref: set VLLM_COMMIT or VLLM_TAG in third_party/PINS")
+        print("=== musa_sync sync-files: FAIL (usage) ===")
+        return 2
+    pin = _git(WORKDIR, "rev-parse", "--verify", f"{target}^{{commit}}")
+    if pin.returncode != 0:
+        print(f"ERROR: cannot resolve {target} in {WORKDIR}")
+        print("=== musa_sync sync-files: FAIL (base) ===")
+        return 1
+    pin_sha = pin.stdout.strip()
+
+    upstream_patches = [
+        p
+        for p in build_apply.series_files(SERIES_DIR)
+        if build_apply.is_upstream_patch(p, SERIES_DIR) and p.is_file()
+    ]
+    upstream_files: set[str] = set()
+    for up in upstream_patches:
+        upstream_files.update(manifest.patch_targets(up))
+
+    with tempfile.TemporaryDirectory(prefix="musa-sync-files-") as tmp:
+        snap = Path(tmp) / "snap"
+        r = _run_git(Path(tmp), "clone", "--quiet", "--shared", str(WORKDIR), str(snap))
+        if r.returncode:
+            print(f"ERROR: cannot clone {WORKDIR}: {_git_first_error(r)}")
+            print("=== musa_sync sync-files: FAIL (clone) ===")
+            return 1
+        # Overlay uncommitted/untracked working-tree files from WORKDIR onto snap.
+        status_lines = _git(WORKDIR, "status", "--porcelain", "-z").stdout.split("\0")
+        idx = 0
+        while idx < len(status_lines):
+            entry = status_lines[idx]
+            idx += 1
+            if not entry:
+                continue
+            code = entry[:2]
+            rel_file = entry[3:]
+            if "R" in code or "C" in code:
+                idx += 1
+            src = WORKDIR / rel_file
+            dst = snap / rel_file
+            if src.is_file() or src.is_symlink():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst, follow_symlinks=False)
+            elif dst.exists():
+                dst.unlink()
+        _run_git(snap, "config", "user.name", "musa")
+        _run_git(snap, "config", "user.email", "musa@local")
+        _run_git(snap, "add", "-A")
+        tree_sha = _git(snap, "write-tree").stdout.strip()
+
+        diff_files = [
+            f.strip()
+            for f in _git(
+                snap, "diff", "--name-only", pin_sha, tree_sha
+            ).stdout.splitlines()
+            if f.strip()
+        ]
+        musa_files = [f for f in diff_files if f not in upstream_files]
+        ordered = sorted(
+            musa_files,
+            key=lambda f: (
+                manifest.TIERS.index(manifest.tier_for_upstream_path(f)),
+                f,
+            ),
+        )
+
+        _run_git(snap, "checkout", "--quiet", "-f", "--detach", pin_sha)
+        _run_git(snap, "clean", "--quiet", "-fdx")
+        for f in ordered:
+            series_rel = manifest.musa_series_path_for_file(f)
+            in_target = _git(snap, "cat-file", "-e", f"{tree_sha}:{f}").returncode == 0
+            if in_target:
+                _run_git(snap, "checkout", tree_sha, "--", f)
+            else:
+                _run_git(snap, "rm", "-q", "--", f)
+            msg = f"MUSA: adapt {f}\n\nMusa-Series: {series_rel}\n"
+            c_res = _run_git(
+                snap,
+                "commit",
+                "-q",
+                "--author=musa <musa@local>",
+                "--date=2026-10-10T03:42:53Z",
+                "-F",
+                "-",
+                stdin_text=msg,
+            )
+            if c_res.returncode:
+                print(f"ERROR: failed committing {f}: {_git_first_error(c_res)}")
+                print("=== musa_sync sync-files: FAIL (commit) ===")
+                return 1
+
+        for up in upstream_patches:
+            am_res = _run_git(snap, "am", "-3", "--keep-non-patch", str(up))
+            if am_res.returncode:
+                print(f"ERROR: failed replaying {up.name}: {_git_first_error(am_res)}")
+                print("=== musa_sync sync-files: FAIL (upstream) ===")
+                return 1
+
+        final_head = _git(snap, "rev-parse", "HEAD").stdout.strip()
+        _run_git(WORKDIR, "fetch", "--quiet", str(snap), final_head)
+        _run_git(WORKDIR, "checkout", "--quiet", "-f", "--detach", final_head)
+        _run_git(WORKDIR, "clean", "--quiet", "-fdx")
+        _run_git(WORKDIR, "update-ref", _BASE_REF, pin_sha)
+
+    rc = cmd_regen(argparse.Namespace(area=None))
+    if rc != 0:
+        print("=== musa_sync sync-files: FAIL (regen) ===")
+        return rc
+    print("=== musa_sync sync-files: PASS ===")
+    return 0
+
+
 def cmd_regen(args) -> int:
     target = _default_target()
     if args.area == "module":
@@ -2590,22 +2709,30 @@ def _format_layered_series(
     seen_paths: set[str] = set()
     last_tier_idx = -1
 
+    resolved: list[tuple[int, str, str]] = []
     for idx, (sha, trailer) in enumerate(zip(commits, trailers)):
         if not trailer:
-            subj = _git(repo, "log", "-1", "--format=%s", sha).stdout.strip()
-            slug = _git_slug(subj).lower() or f"patch-{idx + 1}"
-            is_pick = bool(
-                manifest.picked_commits(
-                    _git(repo, "log", "-1", "--format=%B", sha).stdout.splitlines()
-                )
-            )
-            default_tier = manifest.UPSTREAM_TIER if is_pick else "02-models"
-            candidate = f"{default_tier}/{slug}.patch"
-            suffix = 2
-            while candidate in seen_paths:
-                candidate = f"{default_tier}/{slug}-{suffix}.patch"
-                suffix += 1
-            trailer = candidate
+            body_lines = _git(repo, "log", "-1", "--format=%B", sha).stdout.splitlines()
+            is_pick = bool(manifest.picked_commits(body_lines))
+            changed = [
+                f.strip()
+                for f in _git(
+                    repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
+                ).stdout.splitlines()
+                if f.strip()
+            ]
+            if not is_pick and len(changed) == 1:
+                trailer = manifest.musa_series_path_for_file(changed[0])
+            else:
+                subj = _git(repo, "log", "-1", "--format=%s", sha).stdout.strip()
+                slug = _git_slug(subj).lower() or f"patch-{idx + 1}"
+                default_tier = manifest.UPSTREAM_TIER if is_pick else "02-models"
+                candidate = f"{default_tier}/{slug}.patch"
+                suffix = 2
+                while candidate in seen_paths:
+                    candidate = f"{default_tier}/{slug}-{suffix}.patch"
+                    suffix += 1
+                trailer = candidate
 
         tier = trailer.split("/", 1)[0] if "/" in trailer else ""
         if tier not in manifest.TIERS or not trailer.endswith(".patch"):
@@ -2621,24 +2748,10 @@ def _format_layered_series(
         if trailer in seen_paths:
             return [], f"duplicate Musa-Series path {trailer!r} at commit {sha[:12]}"
         seen_paths.add(trailer)
+        resolved.append((idx, sha, trailer))
 
-        r = _git(
-            repo,
-            "-c",
-            "core.abbrev=10",
-            "format-patch",
-            "--no-signature",
-            "--no-numbered",
-            "--zero-commit",
-            "-1",
-            sha,
-            "--stdout",
-        )
-        if r.returncode:
-            return [], f"`regen` (git format-patch) failed: {_git_first_error(r)}"
-        dest = staged / trailer
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        # Preserve raw bytes from git format-patch via raw_dir without re-encoding.
+    def _export_one(item: tuple[int, str, str]) -> tuple[Path | None, str | None]:
+        idx, sha, trailer = item
         step_dir = raw_dir / str(idx)
         step_dir.mkdir(parents=True, exist_ok=True)
         r_file = _git(
@@ -2655,10 +2768,24 @@ def _format_layered_series(
             str(step_dir),
         )
         if r_file.returncode:
-            return [], f"`regen` (git format-patch) failed: {_git_first_error(r_file)}"
+            return (
+                None,
+                f"`regen` (git format-patch) failed: {_git_first_error(r_file)}",
+            )
         (raw_patch,) = step_dir.glob("*.patch")
+        dest = staged / trailer
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(raw_patch, dest)
         _normalize_patch_author(dest)
+        return dest, None
+
+    with ThreadPoolExecutor(max_workers=min(12, max(1, len(resolved)))) as pool:
+        results = list(pool.map(_export_one, resolved))
+
+    for (_, _, trailer), (dest, err) in zip(resolved, results):
+        if err is not None or dest is None:
+            shutil.rmtree(raw_dir, ignore_errors=True)
+            return [], err or "`regen` failed"
         out.append(dest)
         rel_paths.append(trailer)
 
@@ -3533,6 +3660,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("regen", help="regenerate the series from the clone's commits")
     p.add_argument("--area", default=None, help="(reserved) py|csrc|module")
     p.set_defaults(func=cmd_regen)
+
+    p = sub.add_parser(
+        "sync-files",
+        help="export third_party/vllm edits into 1-file-per-patch MUSA tiers",
+    )
+    p.set_defaults(func=cmd_sync_files)
 
     p = sub.add_parser("report", help="manifest census")
     p.add_argument(

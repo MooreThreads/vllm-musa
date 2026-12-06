@@ -87,10 +87,74 @@ class DivSpec:
 # there without that line is a MUSA fix for the upstream commit before it.
 UPSTREAM_SUBDIR = "upstream"
 UPSTREAM_TIER = "99-upstream"
-TIERS = ("00-foundation", "01-components", "02-models", UPSTREAM_TIER)
+MUSA_TIERS = ("00-foundation", "01-components", "02-models")
+TIERS = (*MUSA_TIERS, UPSTREAM_TIER)
 _SERIES_TRAILER_RE = re.compile(r"^Musa-Series:\s*(\S+)\s*$")
 _CHERRY_LINE = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)$")
 _PR_SUFFIX = re.compile(r"\(#([0-9]+)\)\s*$")
+
+_MODELS_PREFIXES = (
+    "vllm/models/",
+    "vllm/model_executor/models/",
+    "vllm/tokenizers/",
+    "tests/models/",
+    "tests/tokenizers_/",
+)
+_FOUNDATION_PREFIXES = (
+    "csrc/",
+    "vllm/compilation/",
+    "vllm/platforms/",
+    "vllm/profiler/",
+    "vllm/tilelang_utils/",
+    "vllm/triton_utils/",
+)
+_FOUNDATION_EXACT_PATHS = frozenset(
+    {
+        "tests/conftest.py",
+        "tests/utils_/test_mem_utils.py",
+        "vllm/config/profiler.py",
+        "vllm/forward_context.py",
+        "vllm/ir/tolerances.py",
+        "vllm/model_executor/warmup/kernel_warmup.py",
+        "vllm/third_party/flash_linear_attention/ops/layernorm_guard.py",
+        "vllm/v1/attention/backends/fa_utils.py",
+        "vllm/v1/cudagraph_dispatcher.py",
+        "vllm/v1/sample/metadata.py",
+    }
+)
+
+
+def tier_for_upstream_path(upstream_rel: str) -> str:
+    """Return the canonical MUSA tier owning adaptations to ``upstream_rel``."""
+    path = upstream_rel.lstrip("/")
+    if path.startswith(_MODELS_PREFIXES):
+        return "02-models"
+    if (
+        path.startswith("vllm/model_executor/warmup/")
+        and path != "vllm/model_executor/warmup/kernel_warmup.py"
+    ):
+        return "02-models"
+    if (
+        path.startswith(_FOUNDATION_PREFIXES)
+        or (path.startswith("vllm/utils/") and path != "vllm/utils/deep_gemm.py")
+        or (
+            path.startswith("vllm/distributed/")
+            and not path.startswith("vllm/distributed/kv_transfer/")
+        )
+        or (
+            path.startswith("vllm/v1/worker/")
+            and not path.startswith("vllm/v1/worker/gpu/spec_decode/")
+        )
+        or path in _FOUNDATION_EXACT_PATHS
+    ):
+        return "00-foundation"
+    return "01-components"
+
+
+def musa_series_path_for_file(upstream_rel: str) -> str:
+    """Return ``<tier>/<upstream_rel>.patch`` for a MUSA-adapted upstream file."""
+    clean = upstream_rel.lstrip("/")
+    return f"{tier_for_upstream_path(clean)}/{clean}.patch"
 
 
 @dataclass(frozen=True)
@@ -158,6 +222,25 @@ def parse_upstream_pick(text) -> UpstreamPick:
         return UpstreamPick(picked_commits(body), pr.group(1) if pr else None)
     except Exception:  # the build must survive any entry
         return UpstreamPick()
+
+
+def patch_targets(patch_path: Path) -> list:
+    """All ``diff --git a/<path>`` targets edited by ``patch_path``, in order."""
+    try:
+        mode = patch_path.lstat().st_mode
+    except OSError:
+        return []
+    if not stat.S_ISREG(mode):
+        return []
+    try:
+        text = patch_path.read_text(errors="replace")
+    except OSError:
+        return []
+    out: list = []
+    for target in _DIFF_RE.findall(text):
+        if target not in out:
+            out.append(target)
+    return out
 
 
 def _patch_target(patch_path: Path) -> str:

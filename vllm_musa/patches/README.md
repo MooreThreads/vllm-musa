@@ -18,19 +18,21 @@ idempotency stamp at `third_party/vllm/.git/.musa-series-applied`.
 ```text
 series/
 ├── series                   # explicit Quilt-style apply-order manifest
-├── 00-foundation/           # build/ABI, platform, distributed, compile, generic runner hooks
-├── 01-components/           # operator & subsystem hooks (attention, moe, quantization, mamba, spec_decode)
-├── 02-models/               # model-family adaptations (deepseek_v4, qwen, multimodal)
-└── 99-upstream/             # verbatim single-commit upstream cherry-picks (dropped on pin bump)
+├── 00-foundation/           # 1:1 <vllm-path>.patch: csrc, platform, dist, compile, worker hooks
+├── 01-components/           # 1:1 <vllm-path>.patch: attention, moe, quantization, mamba, spec_decode
+├── 02-models/               # 1:1 <vllm-path>.patch: model-family adaptations (vllm/models/**, etc.)
+└── 99-upstream/             # multi-file upstream PR cherry-picks (auto-dropped on pin bump)
 ```
 
-Tier dependency contract:
+Tier dependency & ownership contract:
 - Unidirectional ordering (`00-foundation -> 01-components -> 02-models -> 99-upstream`).
-- `00-foundation/` must not reference specific model families (`qwen`, `deepseek`, etc.);
+- Every patch in `00-foundation/`, `01-components/`, and `02-models/` modifies
+  exactly one upstream file at `<tier>/<vllm-relpath>.patch` (`manifest.musa_series_path_for_file`),
+  preventing multi-patch hunk collisions and fixup chains.
+- `00-foundation/` must not introduce specific model-family references (`qwen`, `deepseek`, etc.);
   model-specific fast paths live in `vllm_musa/` behind generic runner hooks.
-- Each commit in `third_party/vllm` carries a `Musa-Series: <tier>/<slug>.patch`
-  trailer so `tools/musa_sync.py regen` deterministically exports semantic patch
-  files and regenerates `series/series`.
+- Run `python tools/musa_sync.py sync-files` after editing `third_party/vllm` to
+  export/refresh the 1:1 file-mapped series and `series/series` manifest.
 
 Useful environment controls:
 - `VLLM_MUSA_NO_BUILD_PATCH=1` — skip build-time patch application.

@@ -142,12 +142,47 @@ def _list(record: dict, field: str, location: str, errors: list[str]) -> list:
     return value
 
 
+def _layered_group_id(rel: str) -> str:
+    parts = rel.split("/")
+    tier = parts[0]
+    if tier == "99-upstream" or len(parts) < 3:
+        return tier
+    if parts[1] not in ("csrc", "vllm", "tests"):
+        return f"{tier}/{parts[1]}"
+    subpath = "/".join(parts[1:])
+    if tier == "00-foundation":
+        return "00-foundation/csrc" if parts[1] == "csrc" else "00-foundation/runtime"
+    if tier == "01-components":
+        if any(
+            tok in subpath
+            for tok in ("attention", "mla", "gated_qkv", "rotary_embedding")
+        ):
+            return "01-components/attention"
+        if "moe" in subpath:
+            return "01-components/moe"
+        if any(tok in subpath for tok in ("quant", "scaled_mm", "deep_gemm")):
+            return "01-components/quantization"
+        if any(
+            tok in subpath
+            for tok in ("spec_decode", "draft_tokens", "rejection_sampler")
+        ):
+            return "01-components/spec_decode"
+        if any(tok in subpath for tok in ("mamba", "gdn")):
+            return "01-components/mamba"
+        return "01-components/core"
+    if tier == "02-models":
+        if "deepseek" in subpath:
+            return "02-models/deepseek_v4"
+        if "qwen" in subpath:
+            return "02-models/qwen"
+        return "02-models/models"
+    return f"{tier}/{parts[1]}"
+
+
 def _derive_layered_groups(rel_paths: list[str]) -> list[dict]:
     by_group: dict[str, list[str]] = {}
     for rel in rel_paths:
-        parts = rel.split("/")
-        tier = parts[0]
-        group_id = f"{tier}/{parts[1]}" if len(parts) >= 3 else tier
+        group_id = _layered_group_id(rel)
         by_group.setdefault(group_id, []).append(rel)
 
     groups: list[dict] = []

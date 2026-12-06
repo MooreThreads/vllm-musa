@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
+
+Musa-Series: 00-foundation/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh.patch
+---
+ .../w8a8/fp8/nvidia/quant_utils.cuh           | 30 ++++++++-----------
+ 1 file changed, 13 insertions(+), 17 deletions(-)
+
+diff --git a/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh b/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
+index 77aabe4651..31c1533b21 100644
+--- a/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
++++ b/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
+@@ -1,7 +1,6 @@
+ #pragma once
+ 
+ #include "core/vec_dtypes/vec_dtypes.h"
+-#include <torch/headeronly/core/ScalarType.h>
+ #include <assert.h>
+ #include <float.h>
+ #include <stdint.h>
+@@ -303,40 +302,37 @@ __inline__ __device__ Tout scaled_convert(const Tin& x, const float scale) {
+     vllm::Fp8KVCacheDataType KV_CACHE_DTYPE =                                  \
+         vllm::get_fp8_kv_cache_data_type(KV_DTYPE);                            \
+     if (KV_CACHE_DTYPE == vllm::Fp8KVCacheDataType::kAuto) {                   \
+-      if (SRC_DTYPE == torch::headeronly::ScalarType::Float) {                 \
++      if (SRC_DTYPE == at::ScalarType::Float) {                                \
+         FN(float, float, vllm::Fp8KVCacheDataType::kAuto);                     \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::Half) {           \
++      } else if (SRC_DTYPE == at::ScalarType::Half) {                          \
+         FN(uint16_t, uint16_t, vllm::Fp8KVCacheDataType::kAuto);               \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::BFloat16) {       \
++      } else if (SRC_DTYPE == at::ScalarType::BFloat16) {                      \
+         FN(__nv_bfloat16, __nv_bfloat16, vllm::Fp8KVCacheDataType::kAuto);     \
+       } else {                                                                 \
+-        STD_TORCH_CHECK(false,                                                 \
+-                        "Unsupported input type of kv cache: ", SRC_DTYPE);    \
++        TORCH_CHECK(false, "Unsupported input type of kv cache: ", SRC_DTYPE); \
+       }                                                                        \
+     } else if (KV_CACHE_DTYPE == vllm::Fp8KVCacheDataType::kFp8E4M3) {         \
+-      if (SRC_DTYPE == torch::headeronly::ScalarType::Float) {                 \
++      if (SRC_DTYPE == at::ScalarType::Float) {                                \
+         FN(float, uint8_t, vllm::Fp8KVCacheDataType::kFp8E4M3);                \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::Half) {           \
++      } else if (SRC_DTYPE == at::ScalarType::Half) {                          \
+         FN(uint16_t, uint8_t, vllm::Fp8KVCacheDataType::kFp8E4M3);             \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::BFloat16) {       \
++      } else if (SRC_DTYPE == at::ScalarType::BFloat16) {                      \
+         FN(__nv_bfloat16, uint8_t, vllm::Fp8KVCacheDataType::kFp8E4M3);        \
+       } else {                                                                 \
+-        STD_TORCH_CHECK(false,                                                 \
+-                        "Unsupported input type of kv cache: ", SRC_DTYPE);    \
++        TORCH_CHECK(false, "Unsupported input type of kv cache: ", SRC_DTYPE); \
+       }                                                                        \
+     } else if (KV_CACHE_DTYPE == vllm::Fp8KVCacheDataType::kFp8E5M2) {         \
+-      if (SRC_DTYPE == torch::headeronly::ScalarType::Float) {                 \
++      if (SRC_DTYPE == at::ScalarType::Float) {                                \
+         FN(float, uint8_t, vllm::Fp8KVCacheDataType::kFp8E5M2);                \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::Half) {           \
++      } else if (SRC_DTYPE == at::ScalarType::Half) {                          \
+         FN(uint16_t, uint8_t, vllm::Fp8KVCacheDataType::kFp8E5M2);             \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::BFloat16) {       \
++      } else if (SRC_DTYPE == at::ScalarType::BFloat16) {                      \
+         FN(__nv_bfloat16, uint8_t, vllm::Fp8KVCacheDataType::kFp8E5M2);        \
+       } else {                                                                 \
+-        STD_TORCH_CHECK(false,                                                 \
+-                        "Unsupported input type of kv cache: ", SRC_DTYPE);    \
++        TORCH_CHECK(false, "Unsupported input type of kv cache: ", SRC_DTYPE); \
+       }                                                                        \
+     } else {                                                                   \
+-      STD_TORCH_CHECK(false, "Unsupported data type of kv cache: ", KV_DTYPE); \
++      TORCH_CHECK(false, "Unsupported data type of kv cache: ", KV_DTYPE);     \
+     }
+ 
+ }  // namespace fp8

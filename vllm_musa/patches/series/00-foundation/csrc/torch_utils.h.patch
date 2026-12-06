@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/torch_utils.h
+
+Musa-Series: 00-foundation/csrc/torch_utils.h.patch
+---
+ csrc/torch_utils.h | 46 +++++++++++++++++++++++++---------------------
+ 1 file changed, 25 insertions(+), 21 deletions(-)
+
+diff --git a/csrc/torch_utils.h b/csrc/torch_utils.h
+index f02346739e..cb47291966 100644
+--- a/csrc/torch_utils.h
++++ b/csrc/torch_utils.h
+@@ -14,6 +14,10 @@
+ #include <string>
+ #include <vector>
+ 
++#ifndef TORCH_UTILS_CHECK
++#define TORCH_UTILS_CHECK STD_TORCH_CHECK
++#endif
++
+ // Stable ABI equivalent of TORCH_CHECK_NOT_IMPLEMENTED.
+ #define STD_TORCH_CHECK_NOT_IMPLEMENTED(cond, ...) \
+   STD_TORCH_CHECK(cond, "NotImplementedError: ", __VA_ARGS__)
+@@ -22,15 +26,15 @@
+ // Uses raw CUDA/HIP APIs instead of ATen functions.
+ // Using inline ensures a single instance across all translation units.
+ inline std::deque<std::once_flag> device_flags;
+-inline std::vector<cudaDeviceProp> device_properties;
++inline std::vector<musaDeviceProp> device_properties;
+ inline std::once_flag vectors_init_flag;
+ 
+ inline void do_init_device_vectors() {
+   int device_count;
+-  cudaError_t err = cudaGetDeviceCount(&device_count);
+-  if (err != cudaSuccess) {
+-    STD_TORCH_CHECK(false, "cudaGetDeviceCount failed: " +
+-                               std::string(cudaGetErrorString(err)));
++  musaError_t err = musaGetDeviceCount(&device_count);
++  if (err != musaSuccess) {
++    STD_TORCH_CHECK(false, "musaGetDeviceCount failed: " +
++                               std::string(musaGetErrorString(err)));
+   }
+   device_flags.resize(device_count);
+   device_properties.resize(device_count);
+@@ -41,25 +45,25 @@ inline void initDeviceVectors() {
+ }
+ 
+ inline void initDeviceProperty(int device_index) {
+-  cudaDeviceProp device_prop{};
+-  cudaError_t err = cudaGetDeviceProperties(&device_prop, device_index);
+-  if (err != cudaSuccess) {
+-    STD_TORCH_CHECK(false, "cudaGetDeviceProperties failed: " +
+-                               std::string(cudaGetErrorString(err)));
++  musaDeviceProp device_prop{};
++  musaError_t err = musaGetDeviceProperties(&device_prop, device_index);
++  if (err != musaSuccess) {
++    STD_TORCH_CHECK(false, "musaGetDeviceProperties failed: " +
++                               std::string(musaGetErrorString(err)));
+   }
+   device_properties[device_index] = device_prop;
+ }
+ 
+ // Get device properties using raw CUDA/HIP APIs (stable ABI compatible).
+-// Caches results per device so cudaGetDeviceProperties is called at most once
++// Caches results per device so musaGetDeviceProperties is called at most once
+ // per device.
+-inline cudaDeviceProp* get_device_prop() {
++inline musaDeviceProp* get_device_prop() {
+   initDeviceVectors();
+   int device_index;
+-  cudaError_t err = cudaGetDevice(&device_index);
+-  if (err != cudaSuccess) {
++  musaError_t err = musaGetDevice(&device_index);
++  if (err != musaSuccess) {
+     STD_TORCH_CHECK(
+-        false, "cudaGetDevice failed: " + std::string(cudaGetErrorString(err)));
++        false, "musaGetDevice failed: " + std::string(musaGetErrorString(err)));
+   }
+   STD_TORCH_CHECK(device_index >= 0 && static_cast<size_t>(device_index) <
+                                            device_properties.size(),
+@@ -72,17 +76,17 @@ inline cudaDeviceProp* get_device_prop() {
+ }
+ 
+ // Utility to get the current CUDA stream for a given device using stable APIs.
+-// Returns a cudaStream_t for use in kernel launches.
+-inline cudaStream_t get_current_cuda_stream(int32_t device_index = -1) {
++// Returns a musaStream_t for use in kernel launches.
++inline musaStream_t get_current_cuda_stream(int32_t device_index = -1) {
+   void* stream_ptr = nullptr;
+   TORCH_ERROR_CODE_CHECK(
+-      aoti_torch_get_current_cuda_stream(device_index, &stream_ptr));
+-  return reinterpret_cast<cudaStream_t>(stream_ptr);
++      aoti_torch_get_current_musa_stream(device_index, &stream_ptr));
++  return reinterpret_cast<musaStream_t>(stream_ptr);
+ }
+ 
+ // Utility to get the current cuBLAS handle using stable APIs.
+-inline cublasHandle_t get_current_cuda_blas_handle() {
++inline mublasHandle_t get_current_cuda_blas_handle() {
+   void* blas_handle_ptr = nullptr;
+   TORCH_ERROR_CODE_CHECK(torch_get_current_cuda_blas_handle(&blas_handle_ptr));
+-  return reinterpret_cast<cublasHandle_t>(blas_handle_ptr);
++  return reinterpret_cast<mublasHandle_t>(blas_handle_ptr);
+ }
