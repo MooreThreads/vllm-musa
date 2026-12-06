@@ -37,9 +37,6 @@ def test_series_numbers_are_contiguous_and_lineage_is_complete() -> None:
         assert mapped == [patch.name for patch in patches]
         assert f"Currently **{SERIES_LENGTH} patches**" in readme
 
-    assert "v0.28 0065: superseded" in readme
-    assert "v0.28 0177: superseded" in readme
-
 
 def test_superseded_changes_are_applied_directly() -> None:
     compiler_source = combined_target_diff(

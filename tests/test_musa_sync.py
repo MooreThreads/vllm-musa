@@ -85,7 +85,7 @@ def test_report_metadata_and_gate_rejects_stale_metadata(ms, capsys, monkeypatch
     assert ms.main(["report", "--metadata"]) == 0
     output = capsys.readouterr().out
     assert f"{expected_len} patches" in output
-    assert "26 legacy omissions" in output
+    assert "functional groups" in output
     assert "not pass claims" in output
 
     actual = ms._metadata_result()
@@ -744,9 +744,6 @@ def _cli_tree(tmp_path: Path, files: dict) -> Path:
     )
     metadata = tmp_path / "vllm_musa" / "patches" / "metadata"
     metadata.mkdir()
-    (metadata / "legacy-lineage.json").write_text(
-        '{"schema_version": 1, "omissions": []}'
-    )
     numbers = sorted({name[:4] for name in files if re.match(r"[0-9]{4}-", name)})
     groups = (
         [

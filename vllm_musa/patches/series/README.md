@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **183 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **176 patches** (+ **3 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -13,16 +13,16 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (75 single-file patches): `csrc/` regular-ABI and `mcc`
+- `00-foundation/` (74 single-file patches): `csrc/` regular-ABI and `mcc`
   adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral V1/V2 worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (67 single-file patches): shared operator and subsystem
+- `01-components/` (62 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
-- `02-models/` (41 single-file patches): model-family adaptations mirroring
+- `02-models/` (40 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
 - `99-upstream/` (3 PR entries): multi-file upstream vLLM cherry-picks
@@ -33,43 +33,6 @@ Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
 commits directly), then verify with
 `python3.12 tools/musa_sync.py check-series --repo third_party/vllm --round-trip`.
-
-## Legacy v0.28 lineage dispositions
-
-v0.28 0065: superseded by the Triton boolean-grouping adaptation in
-`01-components/vllm/v1/attention/ops/triton_attention_helpers.py.patch` and
-`02-models/vllm/models/deepseek_v32/common/kernels.py.patch`.
-v0.28 0177: superseded by the staged indexer dispatcher in
-`01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch`.
-
-| v0.28 | Disposition / v0.32 source evidence | Validation still needed |
-| --- | --- | --- |
-| `0065` | Intermediate Triton grouping is directly provided by `01-components/vllm/v1/attention/ops/triton_attention_helpers.py.patch` and `02-models/vllm/models/deepseek_v32/common/kernels.py.patch`. | No separate intermediate patch needed. |
-| `0069` | Sparse MLA zero-offset allocation is absent: `kv_cache_utils.py` packs per-spec `offset=byte_offset` into shared tensors, exposed by `kv_cache_interface.py` as strided views. | MATE sparse decode with multiple blocks and a nonzero spec offset; do not force zero offset on the shared allocation. |
-| `0088` | Installed pinned-vLLM planner APIs expose dedicated-pool accounting inconsistent with shared-pool precheck, override and auto-fit; connectors exclude separate pooling. | Align dedicated-pool memory/override/auto-fit checks with actual per-pool allocations and null blocks; run a fully instantiated Qwen model config and MUSA scheduler/model regression. |
-| `0089` | The 288-thread small-batch MoE alignment scan was not carried into the relocated `csrc/moe/moe_align_sum_kernels.cu` (1024-thread path). | Performance opportunity, not an established correctness failure; profile small-batch Qwen MoE first. |
-| `0090` | Folded into `02-models/vllm/models/deepseek_v4/attention.py.patch` (small-M FP32 score GEMM dispatch). | Check the model's score path on MUSA. |
-| `0093` | Folded into `02-models/vllm/models/deepseek_v4/compressor.py.patch` (C4 indexer compression). | Check the DeepSeek-V4 C4 path on MUSA. |
-| `0108` | Qwen3-VL vision-block graph capture was carried from v0.28 and is canceled on v0.32: the vision encoder runs the ordinary path. | Qwen3-VL/Qwen3.5 multimodal smoke on the ordinary encoder path. |
-| `0114` | Regular-ABI `csrc/musa_cuda_view.cu` and `_C` registration live in `00-foundation/csrc/musa_cuda_view.cu.patch`. | Native build/import and pinned-memory CPU-offload view smoke. |
-| `0115` | Relocated MoE helper includes live in `00-foundation/csrc/core/cuda_compat.h.patch`. | Native extension build. |
-| `0116` | Pinned `csrc/torch_bindings.cpp` registers `_C_cuda_utils` schemas and implementations; `setup.py` links `cuda_utils_kernels.cu` into the stable extension. | Native build and op invocation. |
-| `0118` | Folded into `00-foundation/vllm/triton_utils/__init__.py.patch`. | Import with the installed Triton distribution. |
-| `0119` | The v0.32 runner passes `num_scheduled_tokens_np` and `batch_req_state.is_prefilling_np` to `_musa_select_uniform_decode_model_inputs`; the Qwen hook checks both arrays' shapes, values and prefill state. | Source call contract matches; run Qwen uniform decode including fallback/priming. |
-| `0126` | Chained rejection predicate is folded into `01-components/vllm/v1/sample/rejection_sampler.py.patch`. | Speculative rejection test on MUSA. |
-| `0129` | Scalarized stochastic rejection predicate is folded into `01-components/vllm/v1/sample/rejection_sampler.py.patch`. | Speculative rejection test on MUSA. |
-| `0131` | The DeepSeek-V4 Model Runner V1 pin is canceled on v0.32: DeepseekV32, DeepseekV4 and GlmMoeDsa default to Model Runner V2. | DeepSeek-V4.1 and GLM-5.3 on Model Runner V2, including MTP with async scheduling and PP2. |
-| `0137` | Dedicated Mamba pools with Mooncake remain excluded because the store scheduler owns the coordinator's shared `block_pool`. | Connector-to-pool ownership routing and hybrid P/D validation before admission. |
-| `0139` | Pinned `ModelConfig._get_transformers_backend_cls` guards empty `self.architectures` before indexing. | Nested Transformers model-config test. |
-| `0140` | Coupled SSD shape-key/pruning and tile adaptation lives in `01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch`. | SSD shape and model test. |
-| `0148` | MTP metadata ownership is folded into `01-components/vllm/v1/spec_decode/llm_base_proposer.py.patch`. | Async MTP lifecycle test. |
-| `0158` | Recent-indexer metadata removal is an intermediate change canceled by the final attention-layer adaptation. | Check final learned-indexer dispatch; do not replay the temporary deletion. |
-| `0161` | Learned decode graph guard belongs to `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` and `02-models/vllm/models/deepseek_v4/attention.py.patch`. | Captured DeepSeek-V4 learned-indexer decode. |
-| `0162` | Learned paged-MQA decode belongs to `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` and `01-components/vllm/v1/attention/backends/mla/indexer.py.patch`. | Captured DeepSeek-V4 paged-MQA decode. |
-| `0175` | Pinned `gather_batch_req_state` sets `prefill_runs_as_decode_np` for one-token extension over existing context and passes `decode_graph_eligible` to graph selection. | Confirm padded-draft and PCP cases on MUSA. |
-| `0177` | Intermediate top-k selector is superseded by staged indexer dispatch in `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch`. | No separate intermediate patch needed. |
-| `0186` | Pinned `triton_w4a16_gemm` calls `torch.ops.vllm.triton_w4a16_gemm`; its registered implementation chooses M-dependent tiles and split-K at invocation. | Compile/capture with distinct runtime M values. |
-| `0192` | Old hybrid attention page-64/alignment fast path has no proven equivalent across the new grouping and Mamba layouts. | Supported hybrid configuration, group pages/addresses and MUSA model run. |
 
 ## Current patch inventory
 
@@ -102,7 +65,6 @@ v0.28 0177: superseded by the staged indexer dispatcher in
 | `00-foundation/csrc/torch_utils.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/torch_utils.h` |
 | `00-foundation/csrc/type_convert.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/type_convert.cuh` |
 | `00-foundation/tests/conftest.py.patch` | `00-foundation` | MUSA source adaptation for `tests/conftest.py` |
-| `00-foundation/tests/utils_/test_mem_utils.py.patch` | `00-foundation` | MUSA source adaptation for `tests/utils_/test_mem_utils.py` |
 | `00-foundation/vllm/compilation/backends.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/compilation/backends.py` |
 | `00-foundation/vllm/compilation/caching.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/compilation/caching.py` |
 | `00-foundation/vllm/compilation/cuda_graph.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/compilation/cuda_graph.py` |
@@ -150,13 +112,8 @@ v0.28 0177: superseded by the staged indexer dispatcher in
 | `00-foundation/vllm/v1/worker/gpu_worker.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu_worker.py` |
 | `00-foundation/vllm/v1/worker/mamba_utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/mamba_utils.py` |
 | `00-foundation/vllm/v1/worker/utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/utils.py` |
-| `01-components/tests/kernels/ir/test_gated_qkv.py.patch` | `01-components` | MUSA source adaptation for `tests/kernels/ir/test_gated_qkv.py` |
 | `01-components/tests/kernels/quantization/test_triton_w4a16.py.patch` | `01-components` | MUSA source adaptation for `tests/kernels/quantization/test_triton_w4a16.py` |
-| `01-components/tests/test_config.py.patch` | `01-components` | MUSA source adaptation for `tests/test_config.py` |
-| `01-components/tests/v1/attention/test_gdn_metadata_builder.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/attention/test_gdn_metadata_builder.py` |
 | `01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/sample/test_diffusion_gemma_reads.py` |
-| `01-components/tests/v1/sample/test_rejection_sampler.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/sample/test_rejection_sampler.py` |
-| `01-components/tests/v1/worker/test_draft_tokens_handler.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/worker/test_draft_tokens_handler.py` |
 | `01-components/vllm/config/kernel.py.patch` | `01-components` | MUSA source adaptation for `vllm/config/kernel.py` |
 | `01-components/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py.patch` | `01-components` | MUSA source adaptation for `vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py` |
 | `01-components/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py.patch` | `01-components` | MUSA source adaptation for `vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py` |
@@ -217,7 +174,6 @@ v0.28 0177: superseded by the staged indexer dispatcher in
 | `01-components/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/dflash/speculator.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/utils.py` |
-| `02-models/tests/tokenizers_/test_registry.py.patch` | `02-models` | MUSA source adaptation for `tests/tokenizers_/test_registry.py` |
 | `02-models/vllm/model_executor/models/deepseek_ocr.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/deepseek_ocr.py` |
 | `02-models/vllm/model_executor/models/deepseek_v2.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/deepseek_v2.py` |
 | `02-models/vllm/model_executor/models/paddleocr_vl.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/paddleocr_vl.py` |

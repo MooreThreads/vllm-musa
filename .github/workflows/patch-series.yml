@@ -164,4 +164,7 @@ jobs:
             -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
             numpy psutil pyzmq urllib3 msgspec regex
-          python -m pytest -q tests/test_dsv41_swa_optimizations.py
+          python -m pytest -q tests/test_dsv41_swa_optimizations.py \
+            tests/test_musa_mem_utils_accounting.py \
+            tests/test_gated_qkv_ir_op.py \
+            tests/test_deepseek_ocr_tokenizer_registry.py

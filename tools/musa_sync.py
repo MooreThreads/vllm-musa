@@ -3518,20 +3518,13 @@ def cmd_report(args) -> int:
             return 1
         print(
             f"Patch metadata: {result.patch_count} patches, "
-            f"{result.group_count} functional groups, "
-            f"{result.omission_count} legacy omissions"
+            f"{result.group_count} functional groups"
         )
         for group in result.groups:
             checks = ", ".join(group["required_checks"])
             print(
                 f"  {group['id']}: {len(group['patches'])} patches; required: {checks}"
             )
-        unresolved = [
-            row["legacy_id"]
-            for row in result.lineage
-            if row["disposition"] in ("unresolved", "performance_opportunity")
-        ]
-        print(f"  unresolved/opportunity: {', '.join(unresolved) or 'none'}")
         print(
             "  Required checks are not pass claims; MUSA/model validation needs "
             "separate evidence."
@@ -3703,7 +3696,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--metadata",
         action="store_true",
-        help="show validated lineage and group requirements",
+        help="show validated functional group requirements",
     )
     p.set_defaults(func=cmd_report)
 

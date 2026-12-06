@@ -111,7 +111,6 @@ _FOUNDATION_PREFIXES = (
 _FOUNDATION_EXACT_PATHS = frozenset(
     {
         "tests/conftest.py",
-        "tests/utils_/test_mem_utils.py",
         "vllm/config/profiler.py",
         "vllm/forward_context.py",
         "vllm/ir/tolerances.py",

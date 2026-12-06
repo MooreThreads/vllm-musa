@@ -43,7 +43,6 @@ def test_sdist_contains_build_inputs_without_git(tmp_path):
         "build_utils/**/*.py",
         "csrc/**/*",
         "requirements/**/*.txt",
-        "vllm_musa/patches/metadata/**/*",
         "vllm_musa/patches/series/**/*.patch",
     )
     expected = {

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Validate advisory lineage and functional-group metadata for the patch series."""
+"""Validate functional-group and README inventory metadata for the patch series."""
 
 from __future__ import annotations
 
@@ -29,17 +29,6 @@ def _load_manifest():
 
 manifest = _load_manifest()
 
-DISPOSITIONS = frozenset(
-    {
-        "superseded",
-        "folded",
-        "upstream",
-        "absent",
-        "canceled",
-        "unresolved",
-        "performance_opportunity",
-    }
-)
 CHECKS = frozenset(
     {
         "series",
@@ -95,17 +84,12 @@ _TIER_PURPOSE: dict[str, str] = {
     "02-models": "Model-family adaptations (DeepSeek-V4/V4.1, Qwen, multimodal)",
     "99-upstream": "Verbatim upstream vLLM cherry-picks predating the current pin",
 }
-_NUMBER = re.compile(r"[0-9]{4}\Z")
 _ENTRY = re.compile(r"([0-9]{4})-.*\.patch\Z")
 _SEMANTIC_ENTRY = re.compile(rf"(?:{_TIER_PATTERN})/[A-Za-z0-9._/-]+\.patch\Z")
-_OLD_ROW = re.compile(r"^\| `([0-9]{4})` \|", re.MULTILINE)
 _CURRENT_ROW = re.compile(r"^\| `([0-9]{4}-[^`]+\.patch)` \|", re.MULTILINE)
 _LAYERED_ROW = re.compile(
     rf"^\| `((?:{_TIER_PATTERN})/[^`]+\.patch)` \|",
     re.MULTILINE,
-)
-_LINEAGE_FIELDS = frozenset(
-    {"legacy_id", "disposition", "owners", "rationale", "validation_required"}
 )
 _GROUP_FIELDS = frozenset({"id", "purpose", "patches", "depends_on", "required_checks"})
 
@@ -113,9 +97,7 @@ _GROUP_FIELDS = frozenset({"id", "purpose", "patches", "depends_on", "required_c
 class Result(NamedTuple):
     errors: list[str]
     patch_count: int
-    omission_count: int
     group_count: int
-    lineage: list[dict]
     groups: list[dict]
 
 
@@ -123,34 +105,39 @@ def _load(path: Path, errors: list[str]) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        errors.append(f"missing metadata: {path}")
+        errors.append(f"missing metadata file: {path}")
         return {}
-    except (OSError, UnicodeError, ValueError) as exc:
-        errors.append(f"invalid JSON or unreadable metadata: {path}: {exc}")
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        errors.append(f"invalid JSON in {path}: {exc}")
         return {}
-    if (
-        not isinstance(data, dict)
-        or type(data.get("schema_version")) is not int
-        or data["schema_version"] != 1
-    ):
-        errors.append(f"{path}: expected schema_version 1")
+    if not isinstance(data, dict):
+        errors.append(f"{path}: top-level JSON value must be an object")
         return {}
+    if data.get("schema_version") != 1:
+        errors.append(f"{path}: schema_version must be 1")
     return data
 
 
-def _records(data: dict, field: str, path: Path, errors: list[str]) -> list[dict]:
-    records = data.get(field)
-    if not isinstance(records, list) or not all(
-        isinstance(item, dict) for item in records
-    ):
-        errors.append(f"{path}: {field} must be a list of objects")
+def _records(data: dict, key: str, path: Path, errors: list[str]) -> list[dict]:
+    if not data:
         return []
-    return records
+    rows = data.get(key)
+    if not isinstance(rows, list):
+        errors.append(f"{path}: {key!r} must be a list")
+        return []
+    out = []
+    for i, row in enumerate(rows):
+        if isinstance(row, dict):
+            out.append(row)
+        else:
+            errors.append(f"{path}: {key}[{i}] must be an object")
+    return out
 
 
 def _text(record: dict, field: str, location: str, errors: list[str]) -> None:
-    if not isinstance(record.get(field), str) or not record[field].strip():
-        errors.append(f"{location}: {field} must be nonempty text")
+    value = record.get(field)
+    if not isinstance(value, str) or not value.strip():
+        errors.append(f"{location}: {field} must be a non-empty string")
 
 
 def _list(record: dict, field: str, location: str, errors: list[str]) -> list:
@@ -230,46 +217,7 @@ def _derive_layered_groups(rel_paths: list[str]) -> list[dict]:
     return groups
 
 
-def _validate_lineage(
-    lineage: list[dict],
-    legacy_rows: list[str],
-    present: set[str],
-    errors: list[str],
-) -> None:
-    old_ids = []
-    for i, row in enumerate(lineage):
-        location = f"legacy-lineage omissions[{i}]"
-        unexpected = sorted(row.keys() - _LINEAGE_FIELDS)
-        if unexpected:
-            errors.append(f"{location}: unknown fields {unexpected}")
-        old = row.get("legacy_id")
-        if not isinstance(old, str) or not _NUMBER.fullmatch(old):
-            errors.append(f"{location}: invalid legacy_id {old!r}")
-        else:
-            old_ids.append(old)
-        disposition = row.get("disposition")
-        if not isinstance(disposition, str) or disposition not in DISPOSITIONS:
-            errors.append(f"{location}: unknown disposition {disposition!r}")
-        for field in ("rationale", "validation_required"):
-            _text(row, field, location, errors)
-        owners = _list(row, "owners", location, errors)
-        if len(owners) != len(set(map(str, owners))):
-            errors.append(f"{location}: duplicate owner")
-        for owner in owners:
-            if not isinstance(owner, str) or owner not in present:
-                errors.append(f"{location}: unknown owner {owner!r}")
-    for old, count in Counter(old_ids).items():
-        if count > 1:
-            errors.append(f"duplicate legacy omission {old}")
-    missing = sorted(set(legacy_rows) - set(old_ids))
-    extra = sorted(set(old_ids) - set(legacy_rows))
-    if missing:
-        errors.append(f"missing legacy omissions from metadata: {', '.join(missing)}")
-    if extra:
-        errors.append(f"unknown legacy omissions not in README: {', '.join(extra)}")
-
-
-def _validate_layered(series: Path, metadata: Path) -> Result:
+def _validate_layered(series: Path, metadata: Path | None = None) -> Result:
     errors: list[str] = []
     manifest_path = series / "series"
     rel_paths: list[str] = []
@@ -314,15 +262,11 @@ def _validate_layered(series: Path, metadata: Path) -> Result:
 
     try:
         readme = (series / "README.md").read_text(encoding="utf-8")
-        legacy_rows = _OLD_ROW.findall(readme)
         current_rows = _LAYERED_ROW.findall(readme)
     except (OSError, UnicodeError) as exc:
         errors.append(f"series README missing/unreadable: {exc}")
-        legacy_rows = []
         current_rows = []
 
-    if len(legacy_rows) != len(set(legacy_rows)):
-        errors.append("series README: duplicate legacy omission row")
     if len(current_rows) != len(set(current_rows)):
         errors.append("series README: duplicate current patch row")
 
@@ -346,13 +290,9 @@ def _validate_layered(series: Path, metadata: Path) -> Result:
             )
         )
 
-    lineage_path = metadata / "legacy-lineage.json"
-    lineage = _records(_load(lineage_path, errors), "omissions", lineage_path, errors)
     present = set(rel_paths)
-    _validate_lineage(lineage, legacy_rows, present, errors)
-
-    groups_path = metadata / "patch-groups.json"
-    if groups_path.is_file():
+    groups_path = metadata / "patch-groups.json" if metadata is not None else None
+    if groups_path is not None and groups_path.is_file():
         groups = _records(_load(groups_path, errors), "groups", groups_path, errors)
         _validate_groups(groups, present, errors, enforce_sorted_order=False)
     else:
@@ -361,7 +301,7 @@ def _validate_layered(series: Path, metadata: Path) -> Result:
     musa_count = sum(
         1 for r in rel_paths if not r.startswith(manifest.UPSTREAM_TIER + "/")
     )
-    return Result(errors, musa_count, len(lineage), len(groups), lineage, groups)
+    return Result(errors, musa_count, len(groups), groups)
 
 
 def _validate_groups(
@@ -458,8 +398,8 @@ def _validate_groups(
         errors.append(f"missing patch group ownership: {', '.join(missing_patches)}")
 
 
-def validate(series: Path, metadata: Path) -> Result:
-    """Check disk-derived membership and the README's omission table."""
+def validate(series: Path, metadata: Path | None = None) -> Result:
+    """Check disk-derived membership, functional groups, and README inventory rows."""
     if (series / "series").is_file():
         return _validate_layered(series, metadata)
 
@@ -471,14 +411,10 @@ def validate(series: Path, metadata: Path) -> Result:
     present = set(numbers)
     try:
         readme = (series / "README.md").read_text(encoding="utf-8")
-        legacy_rows = _OLD_ROW.findall(readme)
         current_rows = _CURRENT_ROW.findall(readme)
     except (OSError, UnicodeError) as exc:
         errors.append(f"series README missing/unreadable: {exc}")
-        legacy_rows = []
         current_rows = []
-    if len(legacy_rows) != len(set(legacy_rows)):
-        errors.append("series README: duplicate legacy omission row")
     if len(current_rows) != len(set(current_rows)):
         errors.append("series README: duplicate current patch row")
     current_patch_names = {path.name for path in paths}
@@ -501,11 +437,11 @@ def validate(series: Path, metadata: Path) -> Result:
             )
         )
 
-    lineage_path = metadata / "legacy-lineage.json"
-    groups_path = metadata / "patch-groups.json"
-    lineage = _records(_load(lineage_path, errors), "omissions", lineage_path, errors)
-    groups = _records(_load(groups_path, errors), "groups", groups_path, errors)
-
-    _validate_lineage(lineage, legacy_rows, present, errors)
-    _validate_groups(groups, present, errors, enforce_sorted_order=True)
-    return Result(errors, len(paths), len(lineage), len(groups), lineage, groups)
+    if metadata is None:
+        errors.append("missing metadata directory")
+        groups: list[dict] = []
+    else:
+        groups_path = metadata / "patch-groups.json"
+        groups = _records(_load(groups_path, errors), "groups", groups_path, errors)
+        _validate_groups(groups, present, errors, enforce_sorted_order=True)
+    return Result(errors, len(numbers), len(groups), groups)

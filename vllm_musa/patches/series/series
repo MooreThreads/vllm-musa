@@ -28,7 +28,6 @@
 00-foundation/csrc/torch_utils.h.patch
 00-foundation/csrc/type_convert.cuh.patch
 00-foundation/tests/conftest.py.patch
-00-foundation/tests/utils_/test_mem_utils.py.patch
 00-foundation/vllm/compilation/backends.py.patch
 00-foundation/vllm/compilation/caching.py.patch
 00-foundation/vllm/compilation/cuda_graph.py.patch
@@ -78,13 +77,8 @@
 00-foundation/vllm/v1/worker/utils.py.patch
 
 # 01-components: operator & subsystem hooks (attention, moe, quantization, mamba, spec_decode)
-01-components/tests/kernels/ir/test_gated_qkv.py.patch
 01-components/tests/kernels/quantization/test_triton_w4a16.py.patch
-01-components/tests/test_config.py.patch
-01-components/tests/v1/attention/test_gdn_metadata_builder.py.patch
 01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch
-01-components/tests/v1/sample/test_rejection_sampler.py.patch
-01-components/tests/v1/worker/test_draft_tokens_handler.py.patch
 01-components/vllm/config/kernel.py.patch
 01-components/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py.patch
 01-components/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py.patch
@@ -147,7 +141,6 @@
 01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch
 
 # 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)
-02-models/tests/tokenizers_/test_registry.py.patch
 02-models/vllm/model_executor/models/deepseek_ocr.py.patch
 02-models/vllm/model_executor/models/deepseek_v2.py.patch
 02-models/vllm/model_executor/models/paddleocr_vl.py.patch
