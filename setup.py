@@ -552,12 +552,26 @@ class _CustomBuildExt(BuildExtension):
         _CustomBuildExt._retry_git_call(candidates[-1], cwd, attempts, delay_s)
 
     @staticmethod
+    def _load_build_apply():
+        import importlib.util as _ilu
+
+        repo_root = Path(globals().get("root") or Path(__file__).resolve().parent)
+        ba_path = repo_root / "vllm_musa" / "patches" / "build_apply.py"
+        spec = _ilu.spec_from_file_location("_musa_build_apply", ba_path)
+        ba = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(ba)
+        return ba
+
+    @staticmethod
     def _ensure_clean_checkout(repo_path: Path, git_tag: str) -> None:
         """Refuse to wipe local edits unless explicitly forced."""
         if os.environ.get("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY", "0") == "1":
             return
         stamp_file = repo_path / ".git" / ".musa-series-applied"
-        if stamp_file.is_file():
+        if (
+            stamp_file.is_file()
+            and _CustomBuildExt._load_build_apply().stamp_describes_worktree(repo_path)
+        ):
             return
         status = subprocess.run(
             ["git", "status", "--porcelain"],
@@ -681,6 +695,8 @@ class _CustomBuildExt(BuildExtension):
             ]
         )
         subprocess.check_call(vllm_install_cmd, env=env)
+        series = Path(root) / "vllm_musa" / "patches" / "series"
+        _CustomBuildExt._load_build_apply().refresh_stamp(source_dir, series)
 
     @staticmethod
     def _apply_musa_patch_series(repo_path):
@@ -693,12 +709,7 @@ class _CustomBuildExt(BuildExtension):
         series = Path(root) / "vllm_musa" / "patches" / "series"
         if not repo.is_dir() or not series.is_dir():
             return
-        import importlib.util as _ilu
-
-        ba_path = Path(root) / "vllm_musa" / "patches" / "build_apply.py"
-        spec = _ilu.spec_from_file_location("_musa_build_apply", ba_path)
-        ba = _ilu.module_from_spec(spec)
-        spec.loader.exec_module(ba)
+        ba = _CustomBuildExt._load_build_apply()
         for name, status in ba.apply_patch_series(repo, series, strict=True):
             print(f"MUSA build patch: {status:16} {name}")
 

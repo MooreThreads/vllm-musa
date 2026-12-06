@@ -454,9 +454,10 @@ class MUSAPlatformBase(Platform):
         # when dflash spec-decode is active, coerce the draft-loop
         # CUDAGraph capture to block-aligned FULL sizes (see below). The dflash
         # source patch (DFlashProposer.dummy_run signature) is applied at BUILD
-        # time to the cloned vLLM (setup.py -> series/0030 dflash.patch), so the
-        # installed dflash.py the spawn workers import is already patched — no
-        # runtime source-patching is needed here.
+        # time to the cloned vLLM
+        # (setup.py -> series/01-components/vllm/v1/spec_decode/dflash.py.patch),
+        # so the installed dflash.py the spawn workers import is already patched
+        # — no runtime source-patching is needed here.
         spec_config = getattr(vllm_config, "speculative_config", None)
         # Detect dflash via the STABLE `use_dflash()` API (the same predicate
         # gpu_model_runner branches on) rather than the `method` string, whose

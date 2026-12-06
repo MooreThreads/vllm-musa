@@ -93,7 +93,10 @@ def _worktree_state(repo: Path) -> tuple[str, str] | None:
     return head.stdout.strip(), h.hexdigest()
 
 
-def _stamp_matches(repo: Path, patches: list[Path], series_dir: Path | None) -> bool:
+def stamp_describes_worktree(
+    repo: Path, *, expected_series_sha256: str | None = None
+) -> bool:
+    """Return True iff the recorded build stamp still matches ``repo``'s tree."""
     git_dir = _git_dir(repo)
     if git_dir is None:
         return False
@@ -108,12 +111,28 @@ def _stamp_matches(repo: Path, patches: list[Path], series_dir: Path | None) -> 
     if state is None:
         return False
     head_sha, tree_digest = state
-    return (
+    if not (
         isinstance(stamp, dict)
         and stamp.get("head") == head_sha
-        and stamp.get("series_sha256") == _series_digest(patches, series_dir)
         and stamp.get("worktree_sha256") == tree_digest
+    ):
+        return False
+    if expected_series_sha256 is not None:
+        return stamp.get("series_sha256") == expected_series_sha256
+    return True
+
+
+def _stamp_matches(repo: Path, patches: list[Path], series_dir: Path | None) -> bool:
+    return stamp_describes_worktree(
+        repo, expected_series_sha256=_series_digest(patches, series_dir)
     )
+
+
+def refresh_stamp(repo: Path, series_dir: Path | None = None) -> None:
+    """Re-record the worktree digest after build-time post-processing steps."""
+    sdir = series_dir or (Path(__file__).resolve().parent / "series")
+    patches = series_files(sdir) if sdir.is_dir() else []
+    _write_stamp(repo, patches, sdir if sdir.is_dir() else None)
 
 
 def _write_stamp(repo: Path, patches: list[Path], series_dir: Path | None) -> None:

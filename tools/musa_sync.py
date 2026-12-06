@@ -36,23 +36,28 @@ Subcommands::
         ``(#N)``, a commit says it was cherry-picked from it, or a commit has
         its patch-id. Such an entry is dropped when it changes what its
         upstream commit changes, and reviewed when it differs; a MUSA fix in
-        ``upstream/`` is reviewed unless every upstream entry before it is
+        ``99-upstream/`` is reviewed unless every upstream entry before it is
         kept. The series is also applied in order
         to the pristine <ref>, which flags a MUSA entry whose change is already
         there. Fails while an entry needs review.
 
     backport <sha> [--from PATH] [--no-regen]
         Cherry-pick an upstream vLLM commit (``-x``) on top of the series held
-        in the clone and regenerate the series, which makes it the last
-        ``upstream/`` entry. After resolving a cherry-pick conflict, finish
-        with ``regen``.
+        in the clone, record its ``Musa-Series: 99-upstream/<slug>.patch``
+        trailer, and regenerate the series. After resolving a cherry-pick
+        conflict, add the ``Musa-Series:`` trailer and finish with ``regen``.
+
+    sync-files
+        Export uncommitted or committed file changes in ``third_party/vllm``
+        directly into 1-file-per-patch ``<tier>/<vllm-relpath>.patch`` entries
+        (preserving ``99-upstream/`` cherry-picks) and update ``series/series``.
 
     regen
-        Regenerate the series from the clone's commits: the MUSA commits into
-        ``series/``; the cherry-picks, with the MUSA fixes made on top of them,
-        into ``series/upstream/``; each numbered from 0001 (``git format-patch
-        --no-signature --no-numbered --zero-commit`` with ``core.abbrev=10``,
-        keeping the ``index`` blob lines for the next bump's 3-way).
+        Regenerate the series from the clone's commits using each commit's
+        ``Musa-Series:`` trailer into ``00-foundation/``, ``01-components/``,
+        ``02-models/``, and ``99-upstream/``, rewriting ``series/series``
+        (``git format-patch --no-signature --no-numbered --zero-commit`` with
+        ``core.abbrev=10``, keeping ``index`` blob lines for 3-way merges).
 
     report [--doc]
         Census of the manifest: a status line per divergence, or (--doc) the
@@ -67,10 +72,10 @@ Subcommands::
         ``.``/``-`` stripped, 52 characters), an ``index`` line whenever the
         entry has a hunk, LF-terminated *structural* lines with a final newline
         (a CR that is content — an added line of a CRLF file — is legitimate),
-        a diff ``git apply --stat`` can parse — the numbering must be unique and
-        contiguous from ``0001`` in each directory, no two entries may share a
-        diff body,
-        ``upstream/`` must start with a ``git cherry-pick -x`` commit, and a
+        a diff ``git apply --stat`` can parse — the manifest tier order must be
+        monotonic (``00-foundation -> 01-components -> 02-models -> 99-upstream``),
+        no two entries may share a diff body,
+        ``99-upstream/`` must start with a ``git cherry-pick -x`` commit, and a
         MUSA entry must not be one. ``--repo``
         additionally resolves the blobs those ``index`` lines declare to
         BLOBS (a preimage may be absent only when an EARLIER entry declares it
@@ -2613,7 +2618,7 @@ def cmd_regen(args) -> int:
 
 
 # ------------------------------------------------------------- upstream commits
-# series/upstream/ holds the upstream vLLM commits the pin predates; they apply
+# series/99-upstream/ holds the upstream vLLM commits the pin predates; they apply
 # after the MUSA entries. ``backport`` adds one, ``upgrade-plan`` decides what a
 # pin bump keeps, drops and reviews, and ``rebase --drop-upstreamed`` acts on it.
 
@@ -2709,30 +2714,22 @@ def _format_layered_series(
     seen_paths: set[str] = set()
     last_tier_idx = -1
 
+    missing_trailers: list[str] = []
+    for sha, trailer in zip(commits, trailers):
+        if not trailer:
+            subj = _git(repo, "log", "-1", "--format=%s", sha).stdout.strip()
+            missing_trailers.append(f"{sha[:12]} ({subj})")
+    if missing_trailers:
+        return (
+            [],
+            "commits missing `Musa-Series: <tier>/<path>.patch` trailer: "
+            + ", ".join(missing_trailers)
+            + " (add the trailer or run `musa_sync sync-files`)",
+        )
+
     resolved: list[tuple[int, str, str]] = []
     for idx, (sha, trailer) in enumerate(zip(commits, trailers)):
-        if not trailer:
-            body_lines = _git(repo, "log", "-1", "--format=%B", sha).stdout.splitlines()
-            is_pick = bool(manifest.picked_commits(body_lines))
-            changed = [
-                f.strip()
-                for f in _git(
-                    repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
-                ).stdout.splitlines()
-                if f.strip()
-            ]
-            if not is_pick and len(changed) == 1:
-                trailer = manifest.musa_series_path_for_file(changed[0])
-            else:
-                subj = _git(repo, "log", "-1", "--format=%s", sha).stdout.strip()
-                slug = _git_slug(subj).lower() or f"patch-{idx + 1}"
-                default_tier = manifest.UPSTREAM_TIER if is_pick else "02-models"
-                candidate = f"{default_tier}/{slug}.patch"
-                suffix = 2
-                while candidate in seen_paths:
-                    candidate = f"{default_tier}/{slug}-{suffix}.patch"
-                    suffix += 1
-                trailer = candidate
+        assert trailer is not None
 
         tier = trailer.split("/", 1)[0] if "/" in trailer else ""
         if tier not in manifest.TIERS or not trailer.endswith(".patch"):

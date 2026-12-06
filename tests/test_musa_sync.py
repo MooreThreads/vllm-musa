@@ -2877,6 +2877,8 @@ def test_developer_guide_documents_the_gate_truthfully():
     assert "../.github/workflows/patch-series.yml" in guide
     assert "`offline-series`" in guide
     assert "runs on every PR" not in guide
+    assert "series/upstream/" not in guide
+    assert "NNNN-" not in guide
 
 
 # --- round 4: a bare diff, a false FAIL, order-blindness, other states, tree ids
@@ -3593,3 +3595,75 @@ def test_layered_series_rejects_tier_order_inversion(ms):
     assert len(number_rows) == 1
     assert number_rows[0][1] == "tier-order"
     assert "01-components appears after 02-models" in number_rows[0][2]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_layered_series_regen_fails_fast_when_commit_lacks_trailer(
+    ms, tmp_path, monkeypatch, capsys
+):
+    workdir = tmp_path / "workdir"
+    base = _init_repo(workdir)
+    (workdir / "value.txt").write_text("alpha\nmissing trailer\n")
+    _git(workdir, "add", "value.txt")
+    _git(workdir, "commit", "--quiet", "-m", "MUSA: forgot trailer")
+    head_sha12 = _git(workdir, "rev-parse", "HEAD").stdout.strip()[:12]
+
+    series_dir = tmp_path / "series"
+    series_dir.mkdir()
+    (series_dir / "series").write_text("", encoding="utf-8")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
+    monkeypatch.setattr(ms, "_default_target", lambda: base)
+
+    assert ms.main(["regen"]) == 1
+    out = capsys.readouterr().out
+    assert "missing `Musa-Series: <tier>/<path>.patch` trailer" in out
+    assert head_sha12 in out
+    assert "MUSA: forgot trailer" in out
+    assert "=== musa_sync regen: FAIL (format-patch) ===" in out
+
+
+def test_cross_agent_config_and_skills_stay_in_sync():
+    agents_md = ROOT / "AGENTS.md"
+    claude_md = ROOT / "CLAUDE.md"
+    assert agents_md.is_file(), "missing root AGENTS.md"
+    assert claude_md.is_file(), "missing root CLAUDE.md"
+    assert "@AGENTS.md" in claude_md.read_text(encoding="utf-8")
+
+    claude_skills = ROOT / ".claude" / "skills"
+    agy_codex_skills = ROOT / ".agents" / "skills"
+    assert claude_skills.is_dir(), "missing .claude/skills"
+    assert agy_codex_skills.is_dir(), "missing .agents/skills"
+
+    canonical_dirs = sorted(p for p in claude_skills.iterdir() if p.is_dir())
+    assert canonical_dirs, "expected at least one skill under .claude/skills"
+    mirror_entries = sorted(agy_codex_skills.iterdir())
+    assert [p.name for p in mirror_entries] == [p.name for p in canonical_dirs]
+
+    for skill_dir, mirror in zip(canonical_dirs, mirror_entries):
+        skill_md = skill_dir / "SKILL.md"
+        assert skill_md.is_file(), f"missing {skill_md}"
+        text = skill_md.read_text(encoding="utf-8")
+        assert text.startswith("---\n"), f"{skill_md}: missing YAML frontmatter"
+        assert f"\nname: {skill_dir.name}\n" in text, f"{skill_md}: mismatched name"
+        assert "\ndescription: " in text, f"{skill_md}: missing description"
+        assert mirror.is_symlink(), f"{mirror} must be a relative symlink"
+        assert not Path(os.readlink(mirror)).is_absolute(), f"{mirror} must be relative"
+        assert mirror.resolve() == skill_dir.resolve()
+
+    if shutil.which("git") and (ROOT / ".git").exists():
+        paths = [
+            "AGENTS.md",
+            "CLAUDE.md",
+            *[str(p.relative_to(ROOT)) for p in claude_skills.rglob("SKILL.md")],
+            *[str(p.relative_to(ROOT)) for p in mirror_entries],
+        ]
+        ignored = subprocess.run(
+            ["git", "-C", str(ROOT), "check-ignore", "--", *paths],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert not ignored.stdout.strip(), (
+            f"agent config/skill paths matched .gitignore: {ignored.stdout}"
+        )

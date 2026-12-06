@@ -3,11 +3,31 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
+
+
+def _load_manifest():
+    existing = sys.modules.get("musa_mdm_manifest")
+    if existing is not None:
+        return existing
+    manifest_path = (
+        Path(__file__).resolve().parents[1] / "vllm_musa" / "patches" / "manifest.py"
+    )
+    spec = importlib.util.spec_from_file_location("musa_mdm_manifest", manifest_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["musa_mdm_manifest"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+manifest = _load_manifest()
 
 DISPOSITIONS = frozenset(
     {
@@ -33,7 +53,8 @@ CHECKS = frozenset(
         "mooncake_runtime",
     }
 )
-TIERS = ("00-foundation", "01-components", "02-models", "99-upstream")
+TIERS = manifest.TIERS
+_TIER_PATTERN = "|".join(re.escape(t) for t in TIERS)
 _TIER_REQUIRED_CHECKS: dict[str, list[str]] = {
     "00-foundation": [
         "series",
@@ -76,13 +97,11 @@ _TIER_PURPOSE: dict[str, str] = {
 }
 _NUMBER = re.compile(r"[0-9]{4}\Z")
 _ENTRY = re.compile(r"([0-9]{4})-.*\.patch\Z")
-_SEMANTIC_ENTRY = re.compile(
-    r"(?:00-foundation|01-components|02-models|99-upstream)/[A-Za-z0-9._/-]+\.patch\Z"
-)
+_SEMANTIC_ENTRY = re.compile(rf"(?:{_TIER_PATTERN})/[A-Za-z0-9._/-]+\.patch\Z")
 _OLD_ROW = re.compile(r"^\| `([0-9]{4})` \|", re.MULTILINE)
 _CURRENT_ROW = re.compile(r"^\| `([0-9]{4}-[^`]+\.patch)` \|", re.MULTILINE)
 _LAYERED_ROW = re.compile(
-    r"^\| `((?:00-foundation|01-components|02-models|99-upstream)/[^`]+\.patch)` \|",
+    rf"^\| `((?:{_TIER_PATTERN})/[^`]+\.patch)` \|",
     re.MULTILINE,
 )
 _LINEAGE_FIELDS = frozenset(
@@ -145,7 +164,7 @@ def _list(record: dict, field: str, location: str, errors: list[str]) -> list:
 def _layered_group_id(rel: str) -> str:
     parts = rel.split("/")
     tier = parts[0]
-    if tier == "99-upstream" or len(parts) < 3:
+    if tier == manifest.UPSTREAM_TIER or len(parts) < 3:
         return tier
     if parts[1] not in ("csrc", "vllm", "tests"):
         return f"{tier}/{parts[1]}"
@@ -339,7 +358,9 @@ def _validate_layered(series: Path, metadata: Path) -> Result:
     else:
         groups = _derive_layered_groups(rel_paths)
 
-    musa_count = sum(1 for r in rel_paths if not r.startswith("99-upstream/"))
+    musa_count = sum(
+        1 for r in rel_paths if not r.startswith(manifest.UPSTREAM_TIER + "/")
+    )
     return Result(errors, musa_count, len(lineage), len(groups), lineage, groups)
 
 

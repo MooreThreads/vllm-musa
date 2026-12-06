@@ -59,9 +59,9 @@ Convention for an object patch file:
 
 ```python
 PATCHES: list = []            # must remain empty (source edits belong in series/)
-PATCH_REQUIRED: bool = False  # optional override (default True)
+PATCH_REQUIRED: bool = True   # default True; return False from apply() if target module is absent
 
-def apply() -> None:          # idempotent; called by apply_object_patches()
+def apply() -> bool | None:   # idempotent; called by apply_object_patches()
     ...
 ```
 

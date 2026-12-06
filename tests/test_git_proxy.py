@@ -250,6 +250,7 @@ def _build_ext_class():
         "shutil": shutil,
         "time": time,
         "Path": Path,
+        "root": ROOT,
         "BuildExtension": object,
         "candidate_commands": candidate_commands,
         "resolve_proxy": resolve_proxy,
@@ -453,3 +454,32 @@ def test_dirty_git_checkout_refuses_clean_unless_forced(tmp_path, monkeypatch):
     monkeypatch.setenv("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY", "1")
     build_ext._clone_and_checkout(dest, str(remote), first)
     assert (dest / "pinned.txt").read_text(encoding="utf-8") == "pinned\n"
+
+
+def test_stamped_checkout_allows_clean_rebuild_but_rejects_post_build_edits(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(PROXY_ENV, "0")
+    remote, first = _source_repo(tmp_path)
+    dest = tmp_path / "third_party" / "pin"
+    build_ext = _build_ext_class()
+    ba = build_ext._load_build_apply()
+    build_ext._clone_and_checkout(dest, str(remote), first)
+
+    # Simulate a completed build that patched the tree and recorded its stamp.
+    (dest / "pinned.txt").write_text("build-patched\n", encoding="utf-8")
+    ba.refresh_stamp(dest, tmp_path / "empty-series")
+    assert (dest / ".git" / ".musa-series-applied").is_file()
+
+    # Second build with an untouched stamped worktree resets cleanly to the pin.
+    build_ext._clone_and_checkout(dest, str(remote), first)
+    assert (dest / "pinned.txt").read_text(encoding="utf-8") == "pinned\n"
+
+    # Re-stamp, then edit a tracked file after the build: second build must refuse
+    # to wipe the developer's edit even though the stamp file exists.
+    (dest / "pinned.txt").write_text("build-patched\n", encoding="utf-8")
+    ba.refresh_stamp(dest, tmp_path / "empty-series")
+    (dest / "pinned.txt").write_text("user post-build edit\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="local modifications"):
+        build_ext._clone_and_checkout(dest, str(remote), first)
+    assert (dest / "pinned.txt").read_text(encoding="utf-8") == "user post-build edit\n"

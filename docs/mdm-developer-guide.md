@@ -33,13 +33,14 @@ is fine for running but not for `regen`.
 |---|---|
 | `third_party/PINS` | **single source of truth** for upstream pins (`VLLM_TAG`, immutable `VLLM_COMMIT`, `FLASHINFER_COMMIT`, `DEEPSELECT_COMMIT`); read by the build and sync tools so they can't desync |
 | `third_party/vllm` | the cloned upstream vLLM (gitignored); build + maintenance workspace |
-| `vllm_musa/patches/series/*.patch` | the build-time patch series (cat 1/2/3/4b), `git format-patch` output |
-| `vllm_musa/patches/series/upstream/*.patch` | upstream vLLM commits the pin predates (`git cherry-pick -x`), applied after `series/*.patch`; see §4a |
+| `vllm_musa/patches/series/series` | ordered patch manifest (`00-foundation -> 01-components -> 02-models -> 99-upstream`) |
+| `vllm_musa/patches/series/{00-foundation,01-components,02-models}/<vllm-relpath>.patch` | MUSA 1-file-per-patch series (cat 1/2/3/4b), `git format-patch` output |
+| `vllm_musa/patches/series/99-upstream/<slug>.patch` | upstream vLLM commits the pin predates (`git cherry-pick -x`), applied after the MUSA tiers; see §4a |
 | `vllm_musa/patches/manifest.py` | declarative census of every divergence (id, category, path, phase) |
 | `vllm_musa/patches/build_apply.py` | applies the series at build time (`git apply`, idempotent) |
 | `vllm_musa/patches/*.patch.py` | cat-6 object/monkey-patches (each has a `def apply()`) |
 | `vllm_musa/patches/module-drift/*.diff` | cat-4a drift tripwires (never applied; `verify` reports drift) |
-| `tools/musa_sync.py` | maintenance driver: `apply` / `verify` / `check-series` / `rebase` / `upgrade-plan` / `backport` / `regen` / `report` |
+| `tools/musa_sync.py` | maintenance driver: `apply` / `verify` / `check-series` / `rebase` / `upgrade-plan` / `backport` / `sync-files` / `regen` / `report` |
 | `Makefile.sync` | thin make wrapper over `musa_sync` |
 | `tools/patch_validate.py` | offline verify gate (any known subcommand passes through) |
 | `tools/musa_verify/` | on-hardware verify harness (model smokes + unit tests) |
@@ -89,9 +90,17 @@ $EDITOR third_party/vllm/vllm/<file>.py     # live on the next run
 
 (csrc / `.cu` edits still need a rebuild: `pip install -e . --no-build-isolation -v`.)
 
-This loop is for **iterating**. To **capture** an edit as a tracked patch, fold it
-into the series via the maintenance flow (§4) — that uses a separate, `git am`'d
-checkout, so note your change, then reproduce it there as a commit.
+This loop is for **iterating**, and for MUSA edits (`00-foundation/`,
+`01-components/`, `02-models/`) you can export uncommitted working-tree changes
+directly into 1-file-per-patch entries without manual rebasing:
+
+```bash
+python tools/musa_sync.py sync-files
+python tools/musa_sync.py verify
+```
+
+For explicit commit-level control or upstream cherry-picks (`99-upstream/`), use
+the commit-based maintenance flow (§4 / §4a).
 
 ## 3. Classify the divergence (six categories)
 
@@ -112,20 +121,26 @@ sets in `tests/test_manifest.py` and `tests/test_patches.py` in sync).
 
 ## 4. Author or update a series patch (the maintenance flow)
 
-`regen` = `git format-patch <pin>..HEAD`, so the clone must carry the series as
-commits first:
+For ordinary MUSA file edits (`00-foundation/`, `01-components/`, `02-models/`),
+the fastest path is editing `third_party/vllm/<file>` and running
+`python tools/musa_sync.py sync-files`, which derives the deterministic
+`<tier>/<vllm-relpath>.patch` path, attaches its `Musa-Series:` trailer,
+preserves `99-upstream/`, and updates `series/series`.
+
+When working directly with commits (`rebase` + `regen`), every commit must carry
+an explicit `Musa-Series: <tier>/<path>.patch` trailer:
 
 ```bash
 # 1. fresh pinned clone with the series replayed as commits (git am -3):
 make -f Makefile.sync clean apply-patches
 #    (under the hood: python tools/musa_sync.py rebase $VLLM_COMMIT)
 
-# 2. make your change in the clone and commit it:
+# 2. make your change in the clone and commit it with its Musa-Series trailer
+#    (or run `python tools/musa_sync.py sync-files` to populate 1:1 trailers):
 $EDITOR third_party/vllm/vllm/<file>.py
-git -C third_party/vllm add -A
-git -C third_party/vllm commit -m "MUSA(<category>): <what/why>"   # new divergence = new commit
-#    to MODIFY an existing divergence, edit its commit instead:
-#    git -C third_party/vllm rebase -i $VLLM_COMMIT # mark the patch 'edit', amend, continue
+git -C third_party/vllm add vllm/<file>.py
+git -C third_party/vllm commit -m "MUSA: adapt vllm/<file>.py" \
+  -m "Musa-Series: 01-components/vllm/<file>.py.patch"
 
 # 3. regenerate the series from the commits:
 make -f Makefile.sync format-patches
@@ -137,34 +152,40 @@ make -f Makefile.sync format-patches
 python tools/musa_sync.py verify
 ```
 
-Then `pip install -e .` to run with the updated series.
+Then `pip install -e . --no-build-isolation` (or `SKIP_THIRD_PARTY=1` when keeping
+in-place `third_party/vllm` edits) to run with the updated series.
 
-A new commit becomes the next `series/` entry. A commit that changes a file an
-`upstream/` entry changes is kept in `upstream/` after it instead, as a MUSA fix
-(§4a). To change what an upstream entry does, add a MUSA commit on top rather than
+A commit that adapts a file touched by a `99-upstream/` entry can either be kept
+after that entry in `99-upstream/` with its own `Musa-Series: 99-upstream/<slug>.patch`
+trailer (§4a), or exported into its MUSA tier before `99-upstream/` replays on top.
+To change what an upstream entry does, add a MUSA commit on top rather than
 editing the cherry-picked commit.
 
 ## 4a. Backport an upstream vLLM commit
 
 Use this when vLLM-MUSA needs an upstream vLLM change that the pinned `VLLM_COMMIT`
 does not have yet. `backport` records it as an **upstream entry** in
-`series/upstream/`, so the pin bump that brings the change in drops the entry
-automatically (§5). Do not commit an upstream change as a MUSA patch, and do not
-write the `.patch` file by hand.
+`series/99-upstream/<slug>.patch` and appends it to `series/series`, so the pin bump
+that brings the change in drops the entry automatically (§5). Do not commit an
+upstream change as a MUSA patch, and do not write the `.patch` file by hand.
 
-How the two directories work:
+How the tiers work:
 
-- `series/NNNN-*.patch` are the MUSA entries and `series/upstream/NNNN-*.patch` the
-  upstream entries. The build and `rebase` apply every MUSA entry first, then
-  `upstream/` in order. Each directory is numbered from `0001` on its own, so adding or
-  removing an upstream entry renumbers only `upstream/`.
+- `00-foundation/`, `01-components/`, and `02-models/` hold 1-file-per-patch MUSA
+  entries at `<tier>/<vllm-relpath>.patch`, and `99-upstream/<slug>.patch` holds
+  multi-file upstream cherry-pick entries. `series/series` lists the exact apply
+  order (`00-foundation -> 01-components -> 02-models -> 99-upstream`), so adding
+  or removing an upstream entry updates only that file and its line in `series/series`
+  with zero cascade renumbering.
 - An upstream entry is the `git cherry-pick -x` of one upstream commit, kept
-  verbatim: the upstream subject (a squash-merged PR ends it in `(#N)`) and git's
-  `(cherry picked from commit <sha>)` line, which `upgrade-plan` reads.
-- An `upstream/` entry without that line is a **MUSA fix** for the upstream entries
-  before it, e.g. adapting a backported test to the pin.
-- `check-series` fails a cherry-pick in `series/` (`misplaced-cherry-pick`) and an
-  `upstream/` whose first entry is not one (`not-a-cherry-pick`).
+  verbatim: the upstream subject (a squash-merged PR ends it in `(#N)`), git's
+  `(cherry picked from commit <sha>)` line (which `upgrade-plan` reads), and the
+  `Musa-Series: 99-upstream/<slug>.patch` trailer added by `backport`.
+- A `99-upstream/` entry without a `(cherry picked from commit …)` line is a
+  **MUSA fix** for the upstream entries before it, e.g. adapting a backported test
+  to the pin.
+- `check-series` fails a cherry-pick in a MUSA tier (`misplaced-cherry-pick`) and a
+  `99-upstream/` tier whose first entry is not one (`not-a-cherry-pick`).
 
 Steps:
 
@@ -179,8 +200,8 @@ python tools/musa_sync.py rebase                 # or: make -f Makefile.sync cle
 # 3. cherry-pick it on top of the series and regenerate the series:
 python tools/musa_sync.py backport <sha>                        # fetches <sha> from upstream
 python tools/musa_sync.py backport <sha> --from /path/to/vllm   # or from a local vLLM clone
-#    -> "backported <sha12> as upstream/NNNN", then "=== musa_sync regen: PASS ==="
-#    The only new file is series/upstream/NNNN-<subject>.patch; no other entry changes.
+#    -> "backported <sha12> as 99-upstream/<slug>.patch", then "=== musa_sync regen: PASS ==="
+#    The only new patch file is series/99-upstream/<slug>.patch (+ series/series); no other entry changes.
 ```
 
 `backport` refuses to start while `third_party/vllm` does not hold exactly the current
@@ -191,12 +212,14 @@ when the cherry-pick is empty because the series already has the change.
 
 If the cherry-pick conflicts, `backport` stops with `CONFLICT: cherry-pick <sha12>`.
 Resolve it with the smallest change that makes the upstream commit apply to the pin,
-then finish it:
+record the `Musa-Series: 99-upstream/<slug>.patch` trailer, and finish it:
 
 ```bash
 $EDITOR third_party/vllm/<conflicted files>
 git -C third_party/vllm add <resolved files>
 git -C third_party/vllm cherry-pick --continue
+git -C third_party/vllm commit --amend -m "$(git -C third_party/vllm log -1 --format=%B)" \
+  -m "Musa-Series: 99-upstream/<slug>.patch"
 python tools/musa_sync.py regen
 # or give up: git -C third_party/vllm cherry-pick --abort
 ```
@@ -210,15 +233,16 @@ an ordinary MUSA commit, without a cherry-pick line:
 
 ```bash
 $EDITOR third_party/vllm/<file>
-git -C third_party/vllm commit -am "MUSA: <what the adaptation does>"
+git -C third_party/vllm add <file>
+git -C third_party/vllm commit -m "MUSA: <what the adaptation does>" \
+  -m "Musa-Series: 99-upstream/<adaptation-slug>.patch"
 python tools/musa_sync.py regen
 ```
 
-When the adaptation changes a file that an upstream entry changes, `regen` keeps it in
-`upstream/` right after the upstream entries and prints
-`note: upstream/NNNN-… changes a file that an upstream commit changes, …`; otherwise it
-becomes the next MUSA entry in `series/`. `upstream/0003` is an example: it renames a
-field in the backported DeepSeek-V4 test to the pin's name.
+When the adaptation changes a file that an upstream entry changes, placing it in
+`99-upstream/<adaptation-slug>.patch` keeps it right after the upstream entries and
+`regen` prints `note: 99-upstream/<adaptation-slug>.patch changes a file that an
+upstream commit changes, …`; otherwise use its MUSA tier `<tier>/<vllm-relpath>.patch`.
 
 Then record and check it:
 
@@ -237,21 +261,23 @@ python tools/musa_sync.py upgrade-plan           # against the current pin: keep
 python -m pytest tests/test_manifest_completeness.py tests/test_manifest.py \
     tests/test_musa_sync.py tests/test_musa_sync_upstream.py
 
-# 6. build and test: the install log lists "MUSA build patch: applied upstream/NNNN-…"
+# 6. build and test: the install log lists "MUSA build patch: applied 99-upstream/<slug>.patch"
 #    last. Run the backported change's own upstream tests on the patched tree and the
 #    regression the change affects.
 pip install -e . --no-build-isolation -v
 
-# 7. commit the new entry and the README:
-git add vllm_musa/patches/series/upstream/NNNN-*.patch vllm_musa/patches/series/README.md
+# 7. commit the new entry, the manifest, and the README:
+git add vllm_musa/patches/series/99-upstream/<slug>.patch \
+    vllm_musa/patches/series/series vllm_musa/patches/series/README.md
 git commit -m "fix(series): backport <upstream subject> (#N)"
 ```
 
 To remove an upstream entry, together with any MUSA fix after it that only served it,
-delete it and regenerate; only `upstream/` is renumbered:
+delete its file and manifest row, then replay and regenerate:
 
 ```bash
-git rm vllm_musa/patches/series/upstream/NNNN-*.patch
+git rm vllm_musa/patches/series/99-upstream/<slug>.patch
+$EDITOR vllm_musa/patches/series/series          # remove the deleted entry line
 python tools/musa_sync.py rebase
 python tools/musa_sync.py regen
 git add vllm_musa/patches/series                 # then update the README count
@@ -377,7 +403,7 @@ their seams. cat-4a drift tripwires are regenerated separately (`musa_sync regen
 
   | invocation | needs | what it proves | cost |
   |---|---|---|---|
-  | `check-series` | nothing | *shape* only: every entry is a regular file, not the whole-patch CRLF form (measured per line: a lone CR on a structural line, and a CR that is *content* — an added line of a CRLF file — are both accepted by `git apply` and `git am`, so they are not reported), a non-empty slug, a canonical `git format-patch` mailbox (all-zero `From 000…` separator, `From:` author, RFC-2822 `Date:`, `Subject: [PATCH] ` whose slug matches what `git format-patch` would name it — RFC-2047 decoding, `.`-run collapsing and the 52-character cap included), an `index` line **when the entry has a hunk**, and a diff `git apply --stat` can parse; numbering is unique and contiguous from `0001` in each directory; no two entries share a diff body; a cherry-pick sits only in `upstream/`, which starts with one | <1 s |
+  | `check-series` | nothing | *shape* only: every entry is a regular file, not the whole-patch CRLF form (measured per line: a lone CR on a structural line, and a CR that is *content* — an added line of a CRLF file — are both accepted by `git apply` and `git am`, so they are not reported), a non-empty slug, a canonical `git format-patch` mailbox (all-zero `From 000…` separator, `From:` author, RFC-2822 `Date:`, `Subject: [PATCH] `), a matching `Musa-Series:` trailer, an `index` line **when the entry has a hunk**, and a diff `git apply --stat` can parse; `series/series` exactly matches the `.patch` files on disk in monotonic tier order (`00-foundation -> 01-components -> 02-models -> 99-upstream`); no two entries share a diff body; a cherry-pick sits only in `99-upstream/`, which starts with one | <1 s |
   | `… --repo <checkout>` | a checkout of the pin | the above, plus every `index` anchor resolves to a **blob** there, or is a preimage an *earlier* entry declares as its postimage. The checkout is validated first, so a typo'd path, `/dev/null`, a file or an empty repository is a `repo-unusable` row even for a series that declares no preimage at all | <1 s |
   | `… --repo <checkout> --replay` | a checkout **at the pin** | the above, plus what only a replay can settle: `git am -3` of the whole series in a **disposable clone** (first entry git refuses, with git's own error line → `replay-failed`; an entry that applies *nothing* → `replay-noop`, the signature of a checkout that already holds the series); every `(path, postimage)` an entry declares must be the blob **at that path in the commit that entry created** (`exemption-unearned` — an invented id, a blob a *later* entry produces, or the pin's own copy of the file, is not what this entry produced); and the series also applies the way the **build** applies it, sequentially with `git apply --recount -p1` (`build-path-conflict` — `git am -3` rescues a stale hunk with a 3-way merge, `build_apply.py` does not) | ~19 s per 171 entries |
   | `… --repo <checkout> --round-trip` | a checkout that **holds** the series (`rebase` first) | the fixed point, non-tautologically: it runs exactly what `cmd_regen` runs (`git format-patch --no-signature --no-numbered --zero-commit` from `VLLM_COMMIT`/`VLLM_TAG` plus the canonical author rewrite) **in the checkout you passed**, and rows any entry whose bytes (`round-trip-dirty`) or name (`regen` names this entry …) it would rewrite, or any count mismatch (`round-trip-count`, one row that says the checkout does not hold *this* series). Whether the checkout holds the series is decided by pairing the entries **position for position** — entry *i* of the series against entry *i* of `regen`'s output, at least half of them agreeing on the subject slug — and a checkout that fails that is `round-trip-unverifiable`: one row, rather than a pass and rather than a per-entry cascade of "`regen` names this entry …" rows. The positional form matters in both directions: a set intersection would pair a foreign history that merely reuses half the slugs (measured: a `round-trip-dirty` row for every entry of a state), and would refuse a series whose subjects repeat (measured: 4 entries sharing one slug read as a single-slug set) | <1 s |
@@ -437,11 +463,12 @@ the manifest census and `apply` prints `--- N applied, … ---`:
 |---|---|
 | `apply` | build-time: `git apply` the series to a cloned vLLM |
 | `verify` | offline pre-bump gate: status of every divergence (+ the series-format gate) |
-| `check-series [--repo PATH] [--replay \| --round-trip]` | gate the series' generation form: every entry must be a canonical `git am` mailbox with canonical numbering; `--repo` also resolves the `index` anchors against that checkout (at the pin), `--replay` also replays the series and probes the build path there, `--round-trip` instead compares the series with what `regen` writes from a checkout that holds it (see §6 for the state each mode needs) |
-| `rebase [<ref>] [--drop-upstreamed --history PATH]` | `git am -3` the series onto `vllm@<ref>` (default: the pin), MUSA entries first and `upstream/` last (sets up commits for `regen`); `--drop-upstreamed` leaves out the entries `upgrade-plan` drops |
+| `check-series [--repo PATH] [--replay \| --round-trip]` | gate the series' generation form: every entry must be a canonical `git am` mailbox with a matching `Musa-Series:` trailer and monotonic tier order; `--repo` also resolves the `index` anchors against that checkout (at the pin), `--replay` also replays the series and probes the build path there, `--round-trip` instead compares the series with what `regen` writes from a checkout that holds it (see §6 for the state each mode needs) |
+| `rebase [<ref>] [--drop-upstreamed --history PATH]` | `git am -3` the series onto `vllm@<ref>` (default: the pin) in `series/series` order (`00-foundation -> 01-components -> 02-models -> 99-upstream`); `--drop-upstreamed` leaves out the entries `upgrade-plan` drops |
 | `upgrade-plan [<ref>] [--history PATH] [--fetch] [--all] [--no-content]` | `keep` / `drop` / `review` for every entry on a bump to `<ref>` (default: the current pin); exits 1 while an entry needs review (§5) |
-| `backport <sha> [--from PATH] [--no-regen]` | cherry-pick an upstream vLLM commit (`-x`) onto the series and regenerate it as the next `upstream/` entry (§4a) |
-| `regen` | regenerate `series/` and `series/upstream/` from the clone's commits (`git format-patch`) |
+| `backport <sha> [--from PATH] [--no-regen]` | cherry-pick an upstream vLLM commit (`-x`) onto the series and regenerate it as a `99-upstream/<slug>.patch` entry (§4a) |
+| `sync-files` | export working-tree or committed edits in `third_party/vllm` into 1:1 `<tier>/<vllm-relpath>.patch` entries (preserving `99-upstream/`) and rewrite `series/series` |
+| `regen` | regenerate the layered `series/` and `series/series` manifest from the clone's commits (`git format-patch`) |
 | `report` | print the manifest census, upstream entries included |
 
 `make -f Makefile.sync <target>` (thin wrapper, prefers `VLLM_COMMIT` from `third_party/PINS`):

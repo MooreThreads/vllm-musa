@@ -1704,13 +1704,52 @@ class TestBuildTimeSeries:
         ba = self._load_build_apply()
         got = ba.series_files(self._SERIES_DIR)
         assert got, "series_files returned nothing"
-        assert got == ba.series_files(self._SERIES_DIR)
-        if (self._SERIES_DIR / "series").is_file():
-            assert all(p.is_file() for p in got)
+        manifest = self._SERIES_DIR / "series"
+        if manifest.is_file():
+            listed = [
+                line.strip()
+                for line in manifest.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            assert [p.relative_to(self._SERIES_DIR).as_posix() for p in got] == listed
+            assert set(got) == set(self._SERIES_DIR.rglob("*.patch"))
         else:
             assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
                 (self._SERIES_DIR / "upstream").glob("*.patch")
             )
+
+    def test_all_shipped_object_patches_are_required_under_strict_mode(
+        self, monkeypatch
+    ):
+        import vllm_musa.patches as mp
+
+        files = mp._get_patch_files()
+        assert files, "expected shipped .patch.py modules"
+        for module_name, patch_file in files:
+            patch_mod = mp._load_patch_module(patch_file)
+            assert patch_mod is not None, f"failed loading {patch_file.name}"
+            spec = mp._load_patch_spec(module_name, patch_file, patch_mod)
+            assert spec.required is True, (
+                f"{patch_file.name} opted out of PATCH_REQUIRED; "
+                "VLLM_MUSA_STRICT_PATCHES=1 would silently ignore failures"
+            )
+
+        target_name, target_file = next(
+            (m, f) for m, f in files if f.name == "vllm___custom_ops.patch.py"
+        )
+        broken_mod = SimpleNamespace(
+            PATCHES=[],
+            apply=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        monkeypatch.setenv("VLLM_MUSA_STRICT_PATCHES", "1")
+        monkeypatch.setattr(
+            mp, "_get_patch_files", lambda: [(target_name, target_file)]
+        )
+        monkeypatch.setattr(mp, "_load_patch_module", lambda _f: broken_mod)
+        monkeypatch.setattr(mp, "_runtime_results", {})
+        monkeypatch.setattr(mp, "_object_patches_applied", False)
+        with pytest.raises(RuntimeError, match="Required MUSA object-patch"):
+            mp.apply_object_patches(force=True)
 
     def test_apply_patch_series_missing_dir_is_noop(self, tmp_path):
         ba = self._load_build_apply()
