@@ -41,13 +41,14 @@ image:
 
 ```bash
 export VLLM_MUSA_IMAGE=<your vLLM-MUSA base image>
-bash docker/build_omni_image.sh
+bash docker/build_omni_image.sh --omni-ref 31c8986250d
 ```
 
-`build_omni_image.sh` installs vLLM-Omni on top of `VLLM_MUSA_IMAGE` (`--tag`
-overrides the output tag, and `--omni-ref <ref>` selects a specific vLLM-Omni
-revision; `docs/omni_compat.md` describes the shim that absorbs upstream
-vLLM-Omni drift and how to check it).
+`31c8986250d` is the validated upstream vLLM-Omni revision, and the default tag
+follows the ref (`vllm-omni-musa:31c8986250d`). `--tag` overrides the output
+tag, and `--omni-ref origin/main` tracks vLLM-Omni's `main` branch instead;
+`docs/omni_compat.md` describes the shim that absorbs upstream vLLM-Omni drift
+and how to check it.
 
 ## Verify a server
 

@@ -128,11 +128,12 @@ base image:
 
 ```bash
 export VLLM_MUSA_IMAGE=<your vLLM-MUSA base image>
-bash docker/build_omni_image.sh
+bash docker/build_omni_image.sh --omni-ref 31c8986250d
 ```
 
-`build_omni_image.sh` installs vLLM-Omni on top of `VLLM_MUSA_IMAGE` (pass
-`--omni-ref <ref>` to build a specific vLLM-Omni revision).
+`31c8986250d` is the validated upstream vLLM-Omni revision, so the command above
+builds `vllm-omni-musa:31c8986250d` (pass `--omni-ref <ref>` to build a
+different vLLM-Omni revision).
 
 ## Verify a server
 

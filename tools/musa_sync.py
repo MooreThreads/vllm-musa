@@ -226,7 +226,7 @@ patch_metadata = _load("musa_patch_metadata", ROOT / "tools" / "patch_metadata.p
 
 
 def _metadata_result():
-    return patch_metadata.validate(PATCHES / "series", PATCHES / "metadata")
+    return patch_metadata.validate(PATCHES / "series")
 
 
 def _metadata_errors(result) -> bool:

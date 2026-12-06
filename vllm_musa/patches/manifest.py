@@ -69,7 +69,7 @@ class DivSpec:
     removal_condition: str | None = None
     intent: str = ""
     after: tuple = ()  # ordering deps by id (e.g. eagle after parallel_state)
-    upstream_commits: tuple = ()  # series/upstream/ entries: the cherry-picked shas
+    upstream_commits: tuple = ()  # 99-upstream/ entries: the cherry-picked shas
 
     def __post_init__(self):
         assert self.category in VALID_CATEGORIES, (
@@ -80,11 +80,11 @@ class DivSpec:
         )
 
 
-# series/upstream/ holds the upstream vLLM commits the pin predates, applied
-# after the MUSA entries; each directory is numbered on its own. An upstream
-# commit is a `git cherry-pick -x` commit, so its message names the upstream
-# commit, and a squash-merged upstream subject ends in its "(#N)". An entry
-# there without that line is a MUSA fix for the upstream commit before it.
+# series/99-upstream/ holds the upstream vLLM commits the pin predates, applied
+# after the MUSA tiers. An upstream commit is a `git cherry-pick -x` commit, so
+# its message names the upstream commit, and a squash-merged upstream subject
+# ends in its "(#N)". An entry there without that line is a MUSA follow-up fix
+# for an upstream commit before it.
 UPSTREAM_SUBDIR = "upstream"
 UPSTREAM_TIER = "99-upstream"
 MUSA_TIERS = ("00-foundation", "01-components", "02-models")

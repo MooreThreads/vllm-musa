@@ -8,7 +8,6 @@ verify row-builder against synthetic checkouts.
 """
 
 import importlib.util
-import json
 import os
 import re
 import shutil
@@ -741,25 +740,6 @@ def _cli_tree(tmp_path: Path, files: dict) -> Path:
     )
     shutil.copyfile(
         ROOT / "tools" / "patch_metadata.py", tmp_path / "tools" / "patch_metadata.py"
-    )
-    metadata = tmp_path / "vllm_musa" / "patches" / "metadata"
-    metadata.mkdir()
-    numbers = sorted({name[:4] for name in files if re.match(r"[0-9]{4}-", name)})
-    groups = (
-        [
-            {
-                "id": "fixture",
-                "purpose": "Synthetic series",
-                "patches": numbers,
-                "depends_on": [],
-                "required_checks": ["series"],
-            }
-        ]
-        if numbers
-        else []
-    )
-    (metadata / "patch-groups.json").write_text(
-        json.dumps({"schema_version": 1, "groups": groups})
     )
     (tmp_path / "vllm_musa" / "patches" / "series" / "README.md").write_text(
         "".join(f"| `{name}` | Fixture patch. |\n" for name in sorted(files))

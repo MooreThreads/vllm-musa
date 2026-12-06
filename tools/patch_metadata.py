@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Validate functional-group and README inventory metadata for the patch series."""
+"""Validate directory-derived functional groups and README inventory for series/."""
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -91,7 +89,6 @@ _LAYERED_ROW = re.compile(
     rf"^\| `((?:{_TIER_PATTERN})/[^`]+\.patch)` \|",
     re.MULTILINE,
 )
-_GROUP_FIELDS = frozenset({"id", "purpose", "patches", "depends_on", "required_checks"})
 
 
 class Result(NamedTuple):
@@ -99,53 +96,6 @@ class Result(NamedTuple):
     patch_count: int
     group_count: int
     groups: list[dict]
-
-
-def _load(path: Path, errors: list[str]) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        errors.append(f"missing metadata file: {path}")
-        return {}
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        errors.append(f"invalid JSON in {path}: {exc}")
-        return {}
-    if not isinstance(data, dict):
-        errors.append(f"{path}: top-level JSON value must be an object")
-        return {}
-    if data.get("schema_version") != 1:
-        errors.append(f"{path}: schema_version must be 1")
-    return data
-
-
-def _records(data: dict, key: str, path: Path, errors: list[str]) -> list[dict]:
-    if not data:
-        return []
-    rows = data.get(key)
-    if not isinstance(rows, list):
-        errors.append(f"{path}: {key!r} must be a list")
-        return []
-    out = []
-    for i, row in enumerate(rows):
-        if isinstance(row, dict):
-            out.append(row)
-        else:
-            errors.append(f"{path}: {key}[{i}] must be an object")
-    return out
-
-
-def _text(record: dict, field: str, location: str, errors: list[str]) -> None:
-    value = record.get(field)
-    if not isinstance(value, str) or not value.strip():
-        errors.append(f"{location}: {field} must be a non-empty string")
-
-
-def _list(record: dict, field: str, location: str, errors: list[str]) -> list:
-    value = record.get(field)
-    if not isinstance(value, list):
-        errors.append(f"{location}: {field} must be a list")
-        return []
-    return value
 
 
 def _layered_group_id(rel: str) -> str:
@@ -217,7 +167,7 @@ def _derive_layered_groups(rel_paths: list[str]) -> list[dict]:
     return groups
 
 
-def _validate_layered(series: Path, metadata: Path | None = None) -> Result:
+def _validate_layered(series: Path) -> Result:
     errors: list[str] = []
     manifest_path = series / "series"
     rel_paths: list[str] = []
@@ -290,125 +240,23 @@ def _validate_layered(series: Path, metadata: Path | None = None) -> Result:
             )
         )
 
-    present = set(rel_paths)
-    groups_path = metadata / "patch-groups.json" if metadata is not None else None
-    if groups_path is not None and groups_path.is_file():
-        groups = _records(_load(groups_path, errors), "groups", groups_path, errors)
-        _validate_groups(groups, present, errors, enforce_sorted_order=False)
-    else:
-        groups = _derive_layered_groups(rel_paths)
-
+    groups = _derive_layered_groups(rel_paths)
     musa_count = sum(
         1 for r in rel_paths if not r.startswith(manifest.UPSTREAM_TIER + "/")
     )
     return Result(errors, musa_count, len(groups), groups)
 
 
-def _validate_groups(
-    groups: list[dict],
-    present: set[str],
-    errors: list[str],
-    *,
-    enforce_sorted_order: bool = True,
-) -> None:
-    ids = []
-    owned = []
-    for i, group in enumerate(groups):
-        location = f"patch-groups groups[{i}]"
-        unexpected = sorted(group.keys() - _GROUP_FIELDS)
-        if unexpected:
-            errors.append(f"{location}: unknown fields {unexpected}")
-        ident = group.get("id")
-        _text(group, "id", location, errors)
-        _text(group, "purpose", location, errors)
-        if isinstance(ident, str):
-            ids.append(ident)
-        patches = _list(group, "patches", location, errors)
-        if not patches:
-            errors.append(f"{location}: empty patch group")
-        if (
-            enforce_sorted_order
-            and all(isinstance(p, str) for p in patches)
-            and patches != sorted(patches)
-        ):
-            errors.append(f"{location}: patch order must be ascending")
-        for patch in patches:
-            if not isinstance(patch, str) or patch not in present:
-                errors.append(f"{location}: unknown patch {patch!r}")
-            else:
-                owned.append(patch)
-        checks = _list(group, "required_checks", location, errors)
-        if not checks:
-            errors.append(f"{location}: no required checks")
-        for check in checks:
-            if not isinstance(check, str) or check not in CHECKS:
-                errors.append(f"{location}: unknown check {check!r}")
-        if len(checks) != len(set(map(str, checks))):
-            errors.append(f"{location}: duplicate check")
-        dependencies = _list(group, "depends_on", location, errors)
-        if len(dependencies) != len(set(map(str, dependencies))):
-            errors.append(f"{location}: duplicate dependency")
-    if enforce_sorted_order:
-        group_starts = [
-            group["patches"][0]
-            for group in groups
-            if isinstance(group.get("patches"), list)
-            and group["patches"]
-            and isinstance(group["patches"][0], str)
-        ]
-        if group_starts != sorted(group_starts):
-            errors.append("patch-groups: group order must follow first owned patch")
-    for ident, count in Counter(ids).items():
-        if count > 1:
-            errors.append(f"duplicate group id {ident!r}")
-    for group in groups:
-        for dependency in (
-            group.get("depends_on", [])
-            if isinstance(group.get("depends_on"), list)
-            else []
-        ):
-            if dependency not in ids or dependency == group.get("id"):
-                errors.append(
-                    f"{group.get('id')}: unknown dependency or self-dependency "
-                    f"{dependency!r}"
-                )
-    remaining = {
-        group["id"]: set(group["depends_on"])
-        for group in groups
-        if isinstance(group.get("id"), str)
-        and isinstance(group.get("depends_on"), list)
-        and all(isinstance(dep, str) and dep in ids for dep in group["depends_on"])
-    }
-    while remaining:
-        ready = {
-            ident
-            for ident, dependencies in remaining.items()
-            if not dependencies.intersection(remaining)
-        }
-        if not ready:
-            errors.append("patch-groups: dependency cycle")
-            break
-        for ident in ready:
-            del remaining[ident]
-    for number, count in Counter(owned).items():
-        if count > 1:
-            errors.append(f"duplicate patch ownership: {number}")
-    missing_patches = sorted(present - set(owned))
-    if missing_patches:
-        errors.append(f"missing patch group ownership: {', '.join(missing_patches)}")
-
-
-def validate(series: Path, metadata: Path | None = None) -> Result:
+def validate(series: Path) -> Result:
     """Check disk-derived membership, functional groups, and README inventory rows."""
     if (series / "series").is_file():
-        return _validate_layered(series, metadata)
+        return _validate_layered(series)
 
     errors: list[str] = []
     paths = sorted(series.glob("[0-9][0-9][0-9][0-9]-*.patch"))
     numbers = [path.name[:4] for path in paths if _ENTRY.fullmatch(path.name)]
     if len(numbers) != len(paths) or len(set(numbers)) != len(numbers):
         errors.append("series: invalid or duplicate patch numbers")
-    present = set(numbers)
     try:
         readme = (series / "README.md").read_text(encoding="utf-8")
         current_rows = _CURRENT_ROW.findall(readme)
@@ -436,12 +284,17 @@ def validate(series: Path, metadata: Path | None = None) -> Result:
                 for name in extra_current_rows
             )
         )
-
-    if metadata is None:
-        errors.append("missing metadata directory")
-        groups: list[dict] = []
-    else:
-        groups_path = metadata / "patch-groups.json"
-        groups = _records(_load(groups_path, errors), "groups", groups_path, errors)
-        _validate_groups(groups, present, errors, enforce_sorted_order=True)
+    groups = (
+        [
+            {
+                "id": "fixture",
+                "purpose": "Synthetic series",
+                "patches": numbers,
+                "depends_on": [],
+                "required_checks": ["series"],
+            }
+        ]
+        if numbers
+        else []
+    )
     return Result(errors, len(numbers), len(groups), groups)

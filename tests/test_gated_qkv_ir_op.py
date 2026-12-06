@@ -159,16 +159,52 @@ def test_gated_qkv_rms_norm_rope_rejects_invalid_packed_width() -> None:
         native(*args)
 
 
-def test_gated_qkv_ir_op_priority_default() -> None:
+def _load_ir_op_priority_config():
     try:
-        from vllm.config.compilation import IrOpPriorityConfig
-    except ImportError as exc:
-        pytest.skip(f"Full vllm.config dependencies unavailable: {exc}")
+        from vllm.config.kernel import IrOpPriorityConfig
 
-    priority_config = IrOpPriorityConfig.with_default(["vllm_c", "native"])
+        return IrOpPriorityConfig
+    except ModuleNotFoundError:
+        # In the lightweight offline-series CI job, vllm/config/__init__.py
+        # eagerly imports optional runtime dependencies (such as cbor2), whereas
+        # vllm/config/utils.py and vllm/config/kernel.py only depend on pydantic.
+        import importlib.util
+        import sys
+        from pathlib import Path
+        from types import ModuleType
+
+        import vllm
+
+        config_dir = Path(vllm.__file__).resolve().parent / "config"
+        pkg = ModuleType("vllm.config")
+        pkg.__path__ = [str(config_dir)]
+        saved_pkg = sys.modules.get("vllm.config")
+        sys.modules["vllm.config"] = pkg
+        try:
+            for sub in ("utils", "kernel"):
+                fq = f"vllm.config.{sub}"
+                spec = importlib.util.spec_from_file_location(
+                    fq, config_dir / f"{sub}.py"
+                )
+                assert spec is not None and spec.loader is not None
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[fq] = mod
+                spec.loader.exec_module(mod)
+            return sys.modules["vllm.config.kernel"].IrOpPriorityConfig
+        finally:
+            if saved_pkg is None:
+                sys.modules.pop("vllm.config", None)
+            else:
+                sys.modules["vllm.config"] = saved_pkg
+
+
+def test_gated_qkv_ir_op_priority_default() -> None:
+    ir_op_priority_cls = _load_ir_op_priority_config()
+
+    priority_config = ir_op_priority_cls.with_default(["vllm_c", "native"])
     assert priority_config.gated_qkv_rms_norm_rope == ["vllm_c", "native"]
 
-    priority_config = IrOpPriorityConfig.with_default(
+    priority_config = ir_op_priority_cls.with_default(
         ["native"], rms_norm=["oink", "native"]
     )
     assert priority_config.gated_qkv_rms_norm_rope == ["native"]
