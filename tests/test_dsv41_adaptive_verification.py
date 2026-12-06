@@ -11,8 +11,8 @@ from tests._series_test_utils import patch_section
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-PATCH = SERIES / "01-components/attention/mla-indexer-and-candidates.patch"
-CAPTURE_PATCH = SERIES / "00-foundation/v2-worker-model-runner-hooks.patch"
+PATCH = SERIES / "01-components/vllm/v1/attention/backends/mla/indexer.py.patch"
+CAPTURE_PATCH = SERIES / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
 
 HEADS, HEAD_DIM, BLOCK_SIZE, TOPK = 32, 128, 64, 512
 BLOCKS_PER_REQ = 32

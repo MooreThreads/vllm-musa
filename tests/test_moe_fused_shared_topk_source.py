@@ -74,7 +74,9 @@ def test_fused_shared_topk_has_no_runtime_gate() -> None:
 
 def test_qwen35_tp_only_fold_uses_explicit_ep_setting() -> None:
     patch = (
-        REPO_ROOT / "vllm_musa/patches/series/02-models/qwen/qwen3-moe-and-next.patch"
+        REPO_ROOT
+        / "vllm_musa/patches/series"
+        / "02-models/vllm/model_executor/models/qwen3_next.py.patch"
     ).read_text()
 
     assert "+            and not parallel_config.enable_expert_parallel" in patch
@@ -83,7 +85,9 @@ def test_qwen35_tp_only_fold_uses_explicit_ep_setting() -> None:
 
 def test_qwen35_fold_stashes_owning_router() -> None:
     patch = (
-        REPO_ROOT / "vllm_musa/patches/series/02-models/qwen/qwen3-moe-and-next.patch"
+        REPO_ROOT
+        / "vllm_musa/patches/series"
+        / "02-models/vllm/model_executor/models/qwen3_next.py.patch"
     ).read_text()
 
     assert "+            routed._musa_shared_router = self.experts.router" in patch

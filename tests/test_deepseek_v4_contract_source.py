@@ -25,7 +25,7 @@ def test_shared_mlp_owner_guards_and_rmsnorm_instance_contract() -> None:
     layernorm = _source("vllm_musa/model_executor/layers/layernorm.py")
     model_patch = _source(
         "vllm_musa/patches/series/"
-        "02-models/deepseek_v4/deepseek-v4-model-and-quant.patch"
+        "02-models/vllm/models/deepseek_v4/nvidia/model.py.patch"
     )
 
     assert "def forward_swiglu_clamp(" in linear
@@ -44,10 +44,10 @@ def test_shared_mlp_owner_guards_and_rmsnorm_instance_contract() -> None:
 
 def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
     patch = _source(
-        "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
+        "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
     )
     indexer = _source(
-        "vllm_musa/patches/series/01-components/attention/sparse-attn-indexer.patch"
+        "vllm_musa/patches/series/01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
     )
 
     assert "DEEPSEEK_V4_NATIVE_SPARSE_INDEXER" in patch
@@ -60,8 +60,8 @@ def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
 @pytest.mark.parametrize(
     ("model", "rel_patch"),
     [
-        ("deepseek_v4", "02-models/deepseek_v4/deepseek-v4-flashmla-and-dspark.patch"),
-        ("deepseek_v41", "02-models/deepseek_v4/deepseek-v41-attention-and-swa.patch"),
+        ("deepseek_v4", "02-models/vllm/models/deepseek_v4/nvidia/flashmla.py.patch"),
+        ("deepseek_v41", "02-models/vllm/models/deepseek_v41/nvidia/flashmla.py.patch"),
     ],
 )
 def test_sparse_prefill_direct_out_gate(model: str, rel_patch: str) -> None:
@@ -82,7 +82,7 @@ def test_sparse_prefill_direct_out_gate(model: str, rel_patch: str) -> None:
 
 def test_mtp_sparse_prefill_fixes_are_bound_at_the_dsv4_owner() -> None:
     patch = _source(
-        "vllm_musa/patches/series/00-foundation/gpu-worker-device-and-allocator.patch"
+        "vllm_musa/patches/series/00-foundation/vllm/v1/worker/gpu_worker.py.patch"
     )
 
     assert "extra_kv_cache_headroom_reserve_bytes" in patch
@@ -90,7 +90,7 @@ def test_mtp_sparse_prefill_fixes_are_bound_at_the_dsv4_owner() -> None:
     assert "current_platform.is_musa()" in patch
 
     queue_fence = _source(
-        "vllm_musa/patches/series/00-foundation/v1-worker-model-runner-hooks.patch"
+        "vllm_musa/patches/series/00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
     )
     assert "async_prefill_queue_fence_fn" in queue_fence
     assert "scheduled_spec_decode_tokens" not in queue_fence

@@ -13,10 +13,15 @@ WRAPPER = ROOT / "vllm_musa/kernels/deepseek_v4_sparse_compressor.py"
 
 SERIES_PATCH = (
     ROOT
-    / "vllm_musa/patches/series/02-models/deepseek_v4"
-    / "deepseek-v4-compressor-and-ops.patch"
+    / "vllm_musa/patches/series"
+    / "02-models/vllm/models/deepseek_v4/common/ops"
+    / "fused_compress_quant_cache.py.patch"
 )
-FUSED_SAVE_PATCH = SERIES_PATCH
+FUSED_SAVE_PATCH = (
+    ROOT
+    / "vllm_musa/patches/series"
+    / "02-models/vllm/models/deepseek_v4/compressor.py.patch"
+)
 
 
 def _bf16_roundtrip(value: float) -> float:

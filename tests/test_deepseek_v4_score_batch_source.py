@@ -2,7 +2,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCH = (
-    ROOT / "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
+    ROOT
+    / "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
 )
 
 

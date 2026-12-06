@@ -11,7 +11,9 @@ ATTENTION = ROOT / "csrc/musa/attention"
 DSV4_TOPK = "csrc/musa/attention/deepseek_v4_sparse_indexer_topk.mu"
 BINDINGS = ROOT / "csrc/musa/torch_bindings.cpp"
 SERIES_PATCH = (
-    ROOT / "vllm_musa/patches/series/01-components/attention/sparse-attn-indexer.patch"
+    ROOT
+    / "vllm_musa/patches/series"
+    / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
 
 

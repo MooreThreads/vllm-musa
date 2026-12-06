@@ -2,8 +2,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-INDEXER_PATCH = SERIES / "01-components/attention/sparse-attn-indexer.patch"
-ATTENTION_PATCH = SERIES / "02-models/deepseek_v4/deepseek-v4-attention.patch"
+INDEXER_PATCH = (
+    SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+)
+ATTENTION_PATCH = SERIES / "02-models/vllm/models/deepseek_v4/attention.py.patch"
 
 
 def test_dsv4_native_indexer_does_not_select_metadata_only_recent_path() -> None:

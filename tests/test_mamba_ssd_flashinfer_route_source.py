@@ -16,8 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 
-ROUTE = "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
-PROFILE = "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
+ROUTE = "01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch"
+MIXER = "01-components/vllm/model_executor/layers/mamba/mamba_mixer2.py.patch"
+PROFILE = MIXER
 
 GATE = (
     "+    if (\n"
@@ -77,7 +78,7 @@ def test_route_member_keeps_the_checkpointed_prefill_on_the_reference_path():
 
 
 def test_selection_member_passes_the_backend_at_every_ssd_call_site():
-    source = _read(ROUTE)
+    source = _read(MIXER)
 
     # The pinned mamba_mixer2.py calls mamba_chunk_scan_combined_varlen at
     # two SSD sites, the autotune warmup and the prefill scan; the kernel

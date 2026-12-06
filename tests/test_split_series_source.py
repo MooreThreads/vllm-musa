@@ -18,7 +18,10 @@ def _read_patch(path: Path) -> str:
 
 
 def test_modelopt_fp8_uses_musa_capability_floor() -> None:
-    patch_path = SERIES / "01-components/quantization/fp8-and-online-quant.patch"
+    patch_path = (
+        SERIES
+        / "01-components/vllm/model_executor/layers/quantization/modelopt.py.patch"
+    )
     section = _patch_section(
         patch_path.read_text(),
         "vllm/model_executor/layers/quantization/modelopt.py",
@@ -30,7 +33,9 @@ def test_modelopt_fp8_uses_musa_capability_floor() -> None:
 
 def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
     series = _patch_section(
-        _read_patch(SERIES / "01-components/quantization/rmsnorm-and-lamport.patch"),
+        _read_patch(
+            SERIES / "01-components/vllm/model_executor/layers/layernorm.py.patch"
+        ),
         "vllm/model_executor/layers/layernorm.py",
     )
 
@@ -39,9 +44,11 @@ def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
 
 
 def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
-    base = _read_patch(SERIES / "01-components/attention/ir-gated-qkv-op.patch")
+    base = _read_patch(SERIES / "01-components/vllm/ir/ops/gated_qkv.py.patch")
     op = _patch_section(base, "vllm/ir/ops/gated_qkv.py")
-    caller = _read_patch(SERIES / "02-models/qwen/qwen3-moe-and-next.patch")
+    caller = _read_patch(
+        SERIES / "02-models/vllm/model_executor/models/qwen3_next.py.patch"
+    )
     section = _patch_section(caller, "vllm/model_executor/models/qwen3_next.py")
 
     assert '@register_op(activations=["packed_qkv"])' in op
@@ -56,7 +63,7 @@ def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
 
 def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
     series = _patch_section(
-        _read_patch(SERIES / "00-foundation/v1-worker-model-runner-hooks.patch"),
+        _read_patch(SERIES / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"),
         "vllm/v1/worker/gpu_model_runner.py",
     )
 
@@ -84,7 +91,10 @@ def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
 
 def test_deepseek_v4_materialized_indexer_series_patch_present() -> None:
     series = _patch_section(
-        _read_patch(SERIES / "01-components/attention/sparse-attn-indexer.patch"),
+        _read_patch(
+            SERIES
+            / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+        ),
         "vllm/model_executor/layers/sparse_attn_indexer.py",
     )
 

@@ -29,7 +29,13 @@ def test_qwen_model_specific_env_gates_are_removed() -> None:
 
 
 def test_qwen_patch_consumers_bind_contract_features() -> None:
-    qwen_patch = _entry("02-models/qwen/qwen3-moe-and-next.patch")
+    qwen_patch = (
+        _entry("02-models/vllm/model_executor/models/qwen3_moe.py.patch")
+        + "\n"
+        + _entry("02-models/vllm/model_executor/models/qwen3_5.py.patch")
+        + "\n"
+        + _entry("02-models/vllm/model_executor/models/qwen3_next.py.patch")
+    )
 
     assert "QWEN35_SHARED_EXPERT_FOLD" in qwen_patch
     assert "QWEN35_INTERLEAVED_MROPE_QK" in qwen_patch

@@ -9,14 +9,16 @@ SERIES = ROOT / "vllm_musa/patches/series"
 
 def test_sharded_gumbel_patch_keeps_the_upstream_default_contract() -> None:
     source = (
-        (SERIES / "00-foundation/v1-worker-model-runner-hooks.patch").read_text()
+        (SERIES / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch").read_text()
         + "\n"
-        + (SERIES / "00-foundation/v2-worker-sampler-hooks.patch").read_text()
+        + (
+            SERIES / "00-foundation/vllm/v1/worker/gpu/sample/gumbel.py.patch"
+        ).read_text()
     )
     assert "vocab_start_index: int = 0" in source
     assert "return_values: bool = False" in source
     tp_gather_patch = (
-        SERIES / "01-components/spec_decode/sampling-and-penalties.patch"
+        SERIES / "01-components/vllm/model_executor/layers/logits_processor.py.patch"
     ).read_text()
     assert 'getattr(self, "_musa_skip_tp_gather", False)' in tp_gather_patch
     assert source.count("musa_compute_logits_if_eligible(") == 2

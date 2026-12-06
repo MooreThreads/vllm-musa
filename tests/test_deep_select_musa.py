@@ -42,7 +42,10 @@ def test_setup_builds_the_extension_vllm_imports() -> None:
 
 def test_series_resolves_deep_select_on_s5000() -> None:
     added = "\n".join(
-        _added_lines("01-components/attention/deepselect-topk-backend.patch")
+        _added_lines(
+            "01-components/vllm/config/kernel.py.patch",
+            "01-components/vllm/model_executor/layers/indexer_topk.py.patch",
+        )
     )
     assert "current_platform.is_out_of_tree() and current_platform.is_musa()" in added
     assert "self._is_musa and current_platform.is_device_capability(31)" in added
@@ -52,8 +55,10 @@ def test_series_resolves_deep_select_on_s5000() -> None:
 
 def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
     added = _added_lines(
-        "01-components/attention/sparse-attn-indexer.patch",
-        "01-components/attention/mla-indexer-and-candidates.patch",
+        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch",
+        "01-components/vllm/v1/attention/backends/mla/indexer.py.patch",
+        "01-components/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py.patch",
+        "01-components/vllm/model_executor/layers/indexer_topk.py.patch",
     )
     text = "\n".join(added)
     assert text.count("logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,") == 3

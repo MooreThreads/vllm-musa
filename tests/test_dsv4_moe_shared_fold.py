@@ -79,7 +79,7 @@ def test_biased_dsv4_gates_keep_bf16_logits_on_musa() -> None:
         / "vllm_musa"
         / "patches"
         / "series"
-        / "02-models/deepseek_v4/deepseek-v4-model-and-quant.patch"
+        / "02-models/vllm/models/deepseek_v4/nvidia/model.py.patch"
     )
     text = patch.read_text(encoding="utf-8")
     assert "+++ b/vllm/models/deepseek_v4/nvidia/model.py" in text

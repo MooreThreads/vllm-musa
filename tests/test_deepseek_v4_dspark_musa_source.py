@@ -29,7 +29,11 @@ def _patch(rel_path: str) -> str:
 
 
 def test_dspark_context_kv_uses_musa_custom_op() -> None:
-    patch = _patch("02-models/deepseek_v4/deepseek-v41-attention-and-swa.patch")
+    patch = (
+        _patch("02-models/vllm/models/deepseek_v41/attention.py.patch")
+        + "\n"
+        + _patch("02-models/vllm/models/deepseek_v41/nvidia/dspark.py.patch")
+    )
     assert "from vllm.platforms import current_platform" in patch
     assert "if cache_dtype == torch.uint8 and current_platform.is_musa():" in patch
     assert "_musa_custom_ops.deepseek_v4_qnorm_rope_kv_insert(" in patch
@@ -37,7 +41,9 @@ def test_dspark_context_kv_uses_musa_custom_op() -> None:
 
 
 def test_dspark_rejection_sampler_preserves_optional_feature_flags() -> None:
-    patch = _patch("01-components/spec_decode/rejection-sampler.patch")
+    patch = _patch(
+        "01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch"
+    )
     assert "synthetic_mode = synthetic_conditional_rates is not None" in patch
     assert 'target_logits.device.type == "musa"' in patch
     assert "draft_logits = target_logits.new_empty((1, 1, 1))" in patch
@@ -46,9 +52,9 @@ def test_dspark_rejection_sampler_preserves_optional_feature_flags() -> None:
 
 def test_dsv4_loaders_fall_back_to_resolved_quant_expert_dtype() -> None:
     patch = (
-        _patch("02-models/deepseek_v4/deepseek-v4-model-and-quant.patch")
+        _patch("02-models/vllm/models/deepseek_v4/nvidia/model.py.patch")
         + "\n"
-        + _patch("02-models/deepseek_v4/deepseek-v4-flashmla-and-dspark.patch")
+        + _patch("02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch")
     )
     assert 'getattr(vllm_config.quant_config, "expert_dtype", None)' in patch
     assert 'getattr(self.quant_config, "expert_dtype", None)' in patch
@@ -58,9 +64,9 @@ def test_dsv4_loaders_fall_back_to_resolved_quant_expert_dtype() -> None:
 
 def test_dsv4_loaders_prefer_resolved_fp8_over_config_default() -> None:
     patch = (
-        _patch("02-models/deepseek_v4/deepseek-v4-model-and-quant.patch")
+        _patch("02-models/vllm/models/deepseek_v4/nvidia/model.py.patch")
         + "\n"
-        + _patch("02-models/deepseek_v4/deepseek-v4-flashmla-and-dspark.patch")
+        + _patch("02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch")
     )
     assert 'resolved_quant_dtype in ("fp4", "fp8")' in patch
     assert 'resolved_quant_dtype == "fp8"' in patch

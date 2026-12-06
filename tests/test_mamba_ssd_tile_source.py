@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-MEMBER = "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
+MEMBER = "01-components/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py.patch"
 
 
 def _member() -> str:

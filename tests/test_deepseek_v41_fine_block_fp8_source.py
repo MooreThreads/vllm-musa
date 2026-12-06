@@ -93,7 +93,7 @@ def test_block128_conversion_preserves_validated_output_alignment() -> None:
 
 
 def test_series_lists_block_gemv_between_deepgemm_and_triton() -> None:
-    text = _patch("01-components/quantization/linear-kernel-dispatch.patch")
+    text = _patch("01-components/vllm/model_executor/kernels/linear/__init__.py.patch")
     added = _added(text)
     assert "MUSAFp8BlockGemvScaledMMKernel," in added
     order = [
@@ -107,7 +107,9 @@ def test_series_lists_block_gemv_between_deepgemm_and_triton() -> None:
 
 
 def test_prefill_indexer_rows_are_scored_without_host_syncs() -> None:
-    text = _patch("01-components/attention/sparse-attn-indexer.patch")
+    text = _patch(
+        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+    )
     added = _added(text)
     row_fn = added[added.index("def _musa_fill_topk_rows_from_indexer_logits(") :]
     row_fn = row_fn[: row_fn.index("\ndef ", 1)]
@@ -239,7 +241,9 @@ def test_block32_moe_policy_is_triton_only_and_leaves_other_shapes() -> None:
 
 
 def test_prefill_indexer_scores_fp8_keys_before_the_fp32_fallback() -> None:
-    text = _patch("01-components/attention/sparse-attn-indexer.patch")
+    text = _patch(
+        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+    )
     added = _added(text)
     assert "def _musa_gather_indexer_fp8_cache_quantized(" in added
     assert "fp8_mqa_logits(" in added
@@ -253,7 +257,9 @@ def test_prefill_indexer_scores_fp8_keys_before_the_fp32_fallback() -> None:
 
 
 def test_decode_indexer_scores_fp8_tiles_with_one_dot() -> None:
-    text = _patch("01-components/attention/sparse-attn-indexer.patch")
+    text = _patch(
+        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+    )
     added = _added(text)
     assert "scores = tl.dot(k, q)" in added
     assert "if NUM_HEADS >= 16:" in added
@@ -262,7 +268,9 @@ def test_decode_indexer_scores_fp8_tiles_with_one_dot() -> None:
 
 
 def test_indexer_topk_up_to_512_uses_the_staged_radix_select() -> None:
-    text = _patch("01-components/attention/sparse-attn-indexer.patch")
+    text = _patch(
+        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+    )
     added = _added(text)
     select = added[added.index("def _musa_select_indexer_topk(") :]
     select = select[: select.index("\ndef ", 1)]

@@ -9,8 +9,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation"
-    / "v1-worker-model-runner-hooks.patch"
+    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
 )
 CONTRACT = ROOT / "vllm_musa" / "optimization_contract" / "qwen.py"
 RUNNER = (

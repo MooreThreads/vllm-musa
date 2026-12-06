@@ -9,15 +9,26 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation"
-    / "v1-worker-model-runner-hooks.patch"
+    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
 )
 POLICY = ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 SAMPLER = ROOT / "vllm_musa" / "v1" / "sample" / "topk_topp_sampler.py"
 
 
 def test_qwen_unit_temperature_metadata_gate_is_fail_closed() -> None:
-    source = PATCH.read_text()
+    source = (
+        (
+            ROOT
+            / "vllm_musa/patches/series"
+            / "00-foundation/vllm/v1/sample/metadata.py.patch"
+        ).read_text()
+        + "\n"
+        + (
+            ROOT
+            / "vllm_musa/patches/series"
+            / "00-foundation/vllm/v1/worker/gpu_input_batch.py.patch"
+        ).read_text()
+    )
     policy = POLICY.read_text()
     sampler = SAMPLER.read_text()
 

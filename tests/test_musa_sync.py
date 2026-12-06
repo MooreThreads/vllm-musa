@@ -193,12 +193,28 @@ def test_foundation_tier_has_zero_model_family_references():
         r"(?i)(deepseek|qwen|glm|minimax|llama|gemma|mimo|hunyuan|baichuan|"
         r"\byi\b|internlm|mistral|mixtral|phi3|nemotron|falcon|paddleocr|dsv4|dsv3)"
     )
+    # Pre-existing upstream SM90 op schema relocated in csrc/moe/torch_bindings.cpp.
+    upstream_relocated_allowlist = {
+        (
+            "00-foundation/csrc/moe/torch_bindings.cpp.patch",
+            "+  // DeepSeek V3 optimized router GEMM for SM90+",
+        ),
+        (
+            "00-foundation/csrc/moe/torch_bindings.cpp.patch",
+            (
+                '+  m.def("dsv3_router_gemm(Tensor! output, '
+                'Tensor mat_a, Tensor mat_b) -> ()");'
+            ),
+        ),
+    }
     leaks: list[str] = []
     for patch_file in sorted(foundation_dir.rglob("*.patch")):
         rel = patch_file.relative_to(series_dir).as_posix()
         for lineno, line in enumerate(
             patch_file.read_text(encoding="utf-8").splitlines(), 1
         ):
+            if (rel, line) in upstream_relocated_allowlist:
+                continue
             if line.startswith("Subject:") or (
                 line.startswith("+") and not line.startswith("+++")
             ):
@@ -208,6 +224,182 @@ def test_foundation_tier_has_zero_model_family_references():
     assert leaks == [], "model-specific names leaked into 00-foundation:\n" + "\n".join(
         leaks
     )
+
+
+def test_musa_tiers_enforce_one_to_one_file_bijection(ms):
+    """Every patch in 00-foundation/, 01-components/, and 02-models/ must map 1:1
+    to its single target upstream file (<tier>/<vllm-relpath>.patch), with zero
+    duplicate file ownership across MUSA tiers."""
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    if not (series_dir / "series").is_file():
+        pytest.skip("series is not using layered manifest layout")
+    rel_paths = [
+        line.strip()
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    seen_targets: dict[str, str] = {}
+    problems: list[str] = []
+    for rel in rel_paths:
+        tier = rel.split("/", 1)[0]
+        if tier == "99-upstream":
+            continue
+        targets = ms.manifest.patch_targets(series_dir / rel)
+        if len(targets) != 1:
+            problems.append(f"{rel}: expected 1 target file, got {targets}")
+            continue
+        target = targets[0]
+        expected_rel = ms.manifest.musa_series_path_for_file(target)
+        if rel != expected_rel:
+            problems.append(f"{rel}: expected canonical path {expected_rel}")
+        if target in seen_targets:
+            problems.append(
+                f"{target}: modified by multiple MUSA patches "
+                f"({seen_targets[target]}, {rel})"
+            )
+        else:
+            seen_targets[target] = rel
+    assert problems == [], "1:1 file-patch bijection violations:\n" + "\n".join(
+        problems
+    )
+
+
+def test_foundation_hook_imports_resolve_to_vllm_musa_callables():
+    """Every `from vllm_musa.<mod> import <sym>` added in 00-foundation/ Python
+    patches must resolve to an actual module file and exported symbol in vllm_musa/."""
+    import ast
+
+    series_dir = ROOT / "vllm_musa" / "patches" / "series" / "00-foundation"
+    if not series_dir.is_dir():
+        pytest.skip("00-foundation directory not present")
+    import_re = re.compile(
+        r"^\+\s*from\s+(vllm_musa(?:\.[A-Za-z0-9_]+)+)\s+import\s*\(?([^)]*)\)?"
+    )
+    checked = 0
+    missing: list[str] = []
+    for patch_file in sorted(series_dir.rglob("*.py.patch")):
+        added_code = "\n".join(
+            line[1:]
+            for line in patch_file.read_text(encoding="utf-8").splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        # Join multiline `from vllm_musa... import (\n a,\n)`
+        for m in re.finditer(
+            r"from\s+(vllm_musa(?:\.[A-Za-z0-9_]+)+)\s+import\s+(?:\(([^)]+)\)|([^\n#]+))",
+            added_code,
+        ):
+            mod_name = m.group(1)
+            raw_syms = m.group(2) or m.group(3)
+            mod_rel = Path(*mod_name.split("."))
+            mod_file = ROOT / f"{mod_rel}.py"
+            if not mod_file.is_file():
+                mod_file = ROOT / mod_rel / "__init__.py"
+            if not mod_file.is_file():
+                missing.append(f"{patch_file.name}: missing module file for {mod_name}")
+                continue
+            tree = ast.parse(mod_file.read_text(encoding="utf-8"))
+            defined = {
+                node.name
+                for node in tree.body
+                if isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                )
+            } | {
+                t.id
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                for t in node.targets
+                if isinstance(t, ast.Name)
+            }
+            for part in raw_syms.split(","):
+                sym = part.strip().split(" as ")[0].strip()
+                if not sym:
+                    continue
+                checked += 1
+                if sym not in defined and "__all__" not in defined:
+                    missing.append(
+                        f"{patch_file.name}: {sym!r} not found in {mod_file}"
+                    )
+    assert checked >= 8
+    assert missing == [], "\n".join(missing)
+    _ = import_re
+
+
+def test_applied_tree_syntax_undefined_names_and_reverse_idempotency(ms, tmp_path):
+    """When a pinned vLLM checkout (PIN_REPO or third_party/vllm) is available,
+    apply the full series and verify:
+      1. 100% py_compile across every modified .py file;
+      2. ruff --select E9,F821,F823 across every modified .py file (if ruff exists);
+      3. 100% git apply --reverse --check across every patch in series/series."""
+    import os
+    import py_compile
+
+    pin_line = [
+        line.split("=", 1)[1].strip()
+        for line in (ROOT / "third_party" / "PINS")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.startswith("VLLM_COMMIT=")
+    ]
+    if not pin_line:
+        pytest.skip("VLLM_COMMIT not found in third_party/PINS")
+    pin_sha = pin_line[0]
+    src_repo = (
+        Path(os.environ["PIN_REPO"])
+        if os.environ.get("PIN_REPO")
+        else (ROOT / "third_party" / "vllm")
+    )
+    if not (src_repo / ".git").exists():
+        pytest.skip("neither PIN_REPO nor third_party/vllm is available")
+    if (
+        subprocess.run(
+            ["git", "-C", str(src_repo), "cat-file", "-e", f"{pin_sha}^{{commit}}"],
+            capture_output=True,
+        ).returncode
+        != 0
+    ):
+        pytest.skip(f"pin {pin_sha} not present in {src_repo}")
+
+    clone = tmp_path / "applied-vllm"
+    subprocess.check_call(["git", "clone", "-q", "--shared", str(src_repo), str(clone)])
+    subprocess.check_call(
+        ["git", "-C", str(clone), "checkout", "-q", "-f", "--detach", pin_sha]
+    )
+    subprocess.check_call(["git", "-C", str(clone), "clean", "-q", "-fdx"])
+
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    results = ms.build_apply.apply_patch_series(clone, series_dir)
+    assert all(status == "applied" for _, status in results)
+
+    # Verify reverse-check idempotency without the stamp.
+    stamp = clone / ".git" / ms.build_apply.STAMP_FILENAME
+    if stamp.exists():
+        stamp.unlink()
+    results_rev = ms.build_apply.apply_patch_series(clone, series_dir)
+    assert all(status == "already-applied" for _, status in results_rev)
+
+    touched_py = sorted(
+        {
+            str(clone / target)
+            for p in ms.build_apply.series_files(series_dir)
+            for target in ms.manifest.patch_targets(p)
+            if target.endswith(".py") and (clone / target).is_file()
+        }
+    )
+    assert touched_py
+    for py_path in touched_py:
+        py_compile.compile(py_path, doraise=True)
+
+    ruff_bin = shutil.which("ruff")
+    if ruff_bin is not None:
+        r = subprocess.run(
+            [ruff_bin, "check", "--no-cache", "--select", "E9,F821,F823", *touched_py],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, (
+            f"ruff E9/F821/F823 failed on applied vLLM tree:\n{r.stdout}\n{r.stderr}"
+        )
 
 
 def test_normalize_patch_author_preserves_non_utf8_bytes(ms, tmp_path):
@@ -900,16 +1092,24 @@ def test_repo_half_only_asks_for_blobs_the_series_cannot_produce(
     rows = ms._series_format_rows(repo)
 
     assert [r[1] for r in rows if r[1] != "clean"] == []
+    declared_pre = {
+        pre
+        for patch in ms._series_dir_paths()[0]
+        for pre, _ in ms._declared_blobs(patch.read_bytes())
+    }
     produced = {
         post
         for patch in ms._series_dir_paths()[0]
         for _, post in ms._declared_blobs(patch.read_bytes())
     }
     assert queried, "the blob half must still consult the repo"
-    # Produced ids are *asked about* — their object type decides whether an
-    # exemption holds — but never reported: a clone that cannot resolve them
-    # leaves the series clean.
-    assert set(queried) & produced
+    # Produced ids are *asked about* when an earlier patch's postimage is a
+    # later patch's preimage; in a 100% disjoint 1:1 file-mapped series,
+    # preimages and postimages never overlap.
+    if declared_pre & produced:
+        assert set(queried) & produced
+    else:
+        assert not (set(queried) & produced)
     assert not [r for r in rows if r[1] != "clean"]
     assert not [b for b in queried if ms._ZERO_BLOB.match(b.encode())]
 

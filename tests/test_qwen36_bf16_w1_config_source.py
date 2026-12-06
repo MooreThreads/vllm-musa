@@ -10,9 +10,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "01-components"
-    / "moe"
-    / "fused-moe-layer.patch"
+    / "01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch"
 )
 
 

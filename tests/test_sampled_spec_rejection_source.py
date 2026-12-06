@@ -8,8 +8,12 @@ from tests._series_test_utils import patch_section, series_patch_files
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-REJECTION_PATCH = SERIES / "01-components/spec_decode/rejection-sampler.patch"
-MODEL_RUNNER_PATCH = SERIES / "00-foundation/v2-worker-model-runner-hooks.patch"
+REJECTION_PATCH = SERIES / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
+MODEL_RUNNER_PATCH = SERIES / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
+MRV2_REJECTION_PATCH = (
+    SERIES
+    / "01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch"
+)
 FINAL_REJECTION = (
     ROOT
     / "third_party"
@@ -24,7 +28,7 @@ FINAL_REJECTION = (
 
 
 def _series_patch(_number: int) -> str:
-    return REJECTION_PATCH.read_text()
+    return MRV2_REJECTION_PATCH.read_text()
 
 
 def test_sampled_spec_decode_has_no_environment_guard() -> None:

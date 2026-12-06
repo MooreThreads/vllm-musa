@@ -9,16 +9,14 @@ V1_PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation"
-    / "v1-worker-model-runner-hooks.patch"
+    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
 )
 V2_PATCH = (
     ROOT
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation"
-    / "v2-worker-model-runner-hooks.patch"
+    / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
 )
 AUTO_FAST_PATH_SOURCES = (
     ROOT / "vllm_musa/v1/sample/topk_topp_sampler.py",

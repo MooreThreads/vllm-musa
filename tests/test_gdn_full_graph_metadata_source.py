@@ -9,9 +9,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "01-components"
-    / "mamba"
-    / "gdn-and-mamba-attention-backends.patch"
+    / "01-components/vllm/v1/attention/backends/gdn_attn.py.patch"
 )
 
 

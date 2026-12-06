@@ -38,7 +38,9 @@ def test_attention_dispatch_keeps_learned_indexer_only() -> None:
 
 
 def test_graph_decode_uses_learned_indexer_not_recent_window() -> None:
-    patch = (SERIES / "01-components/attention/sparse-attn-indexer.patch").read_text()
+    patch = (
+        SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+    ).read_text()
     source = INDEXER.read_text()
 
     assert "uses_musa_recent_indices" not in patch
@@ -50,7 +52,9 @@ def test_graph_decode_uses_learned_indexer_not_recent_window() -> None:
 
 
 def test_graph_decode_length_gate_never_host_syncs() -> None:
-    additions = _additions(SERIES / "01-components/attention/sparse-attn-indexer.patch")
+    additions = _additions(
+        SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
+    )
 
     assert "def _musa_decode_seq_len_fits_native_contract(" in additions
     source = INDEXER.read_text()

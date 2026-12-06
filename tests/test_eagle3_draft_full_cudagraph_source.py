@@ -10,10 +10,12 @@ from tests._series_test_utils import patch_section
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERIES_DIR = REPO_ROOT / "vllm_musa" / "patches" / "series"
-PATCH_0026 = SERIES_DIR / "00-foundation/cudagraph-dispatcher-and-streams.patch"
-PATCH_0028 = SERIES_DIR / "01-components/spec_decode/rejection-sampler.patch"
-PATCH_0030 = SERIES_DIR / "01-components/spec_decode/spec-decode-proposers.patch"
-PATCH_0035 = SERIES_DIR / "00-foundation/v2-worker-model-runner-hooks.patch"
+PATCH_0026 = SERIES_DIR / "00-foundation/vllm/v1/cudagraph_dispatcher.py.patch"
+PATCH_0028 = SERIES_DIR / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
+PATCH_0030 = SERIES_DIR / "01-components/vllm/v1/spec_decode/llm_base_proposer.py.patch"
+PATCH_0035 = (
+    SERIES_DIR / "00-foundation/vllm/v1/worker/gpu/model_states/default.py.patch"
+)
 
 
 def test_eagle3_draft_full_cudagraph_patch_contracts() -> None:

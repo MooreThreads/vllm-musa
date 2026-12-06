@@ -91,10 +91,12 @@ except ModuleNotFoundError:  # Host-side CI without PyTorch installed
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERIES_DIR = REPO_ROOT / "vllm_musa" / "patches" / "series"
-PATCH_0026 = SERIES_DIR / "00-foundation/cudagraph-dispatcher-and-streams.patch"
-PATCH_0030 = SERIES_DIR / "01-components/spec_decode/spec-decode-proposers.patch"
-PATCH_V1_RUNNER = SERIES_DIR / "00-foundation/v1-worker-model-runner-hooks.patch"
-PATCH_V2_RUNNER = SERIES_DIR / "00-foundation/v2-worker-model-runner-hooks.patch"
+PATCH_0026 = SERIES_DIR / "00-foundation/vllm/v1/cudagraph_dispatcher.py.patch"
+PATCH_0030 = SERIES_DIR / "01-components/vllm/v1/spec_decode/llm_base_proposer.py.patch"
+PATCH_V1_RUNNER = SERIES_DIR / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
+PATCH_V2_RUNNER = (
+    SERIES_DIR / "00-foundation/vllm/v1/worker/gpu/model_states/default.py.patch"
+)
 
 
 def _extract_added_python_block(patch_path: Path, anchor: str, stop_line: str) -> str:
@@ -571,7 +573,7 @@ def test_mrv2_padded_is_prefilling_for_full_cudagraph_spec_decode() -> None:
 
 def test_patch_0028_does_not_force_synthetic_mode_in_rejection_sampler() -> None:
     """Ensure patch 0028 keeps synthetic_conditional_rates=None by default."""
-    patch_0028 = SERIES_DIR / "01-components/spec_decode/rejection-sampler.patch"
+    patch_0028 = SERIES_DIR / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
     txt = patch_section(
         patch_0028.read_text(encoding="utf-8"),
         "vllm/v1/sample/rejection_sampler.py",

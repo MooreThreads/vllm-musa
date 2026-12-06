@@ -10,7 +10,8 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "01-components/kv_connector/mooncake-and-multi-connector.patch"
+    / "01-components/vllm/distributed/kv_transfer/kv_connector/v1"
+    / "multi_connector.py.patch"
 )
 
 
