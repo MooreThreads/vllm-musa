@@ -33,6 +33,7 @@ def test_full_cudagraph_regular_decode_reuses_common_tensors() -> None:
             max_num_batched_tokens=256,
         ),
         speculative_config=None,
+        use_v2_model_runner=False,
         parallel_config=SimpleNamespace(
             decode_context_parallel_size=1,
             dcp_kv_cache_interleave_size=1,
@@ -68,7 +69,7 @@ def test_full_cudagraph_regular_decode_reuses_common_tensors() -> None:
         query_start_loc=query_start_loc,
         query_start_loc_cpu=query_start_loc.clone(),
         seq_lens=seq_lens_t,
-        _seq_lens_cpu=seq_lens_t.clone(),
+        seq_lens_cpu_upper_bound=seq_lens_t.clone(),
         num_reqs=len(seq_lens),
         num_actual_tokens=sum(query_lens),
         max_query_len=1,
@@ -82,6 +83,7 @@ def test_full_cudagraph_regular_decode_reuses_common_tensors() -> None:
 
     assert meta.non_spec_query_start_loc is not None
     assert meta.non_spec_query_start_loc.data_ptr() == common.query_start_loc.data_ptr()
+    assert meta.non_spec_query_start_loc_cpu is not None
     assert meta.non_spec_state_indices_tensor is not None
     assert (
         meta.non_spec_state_indices_tensor.data_ptr()

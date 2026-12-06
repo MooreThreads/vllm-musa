@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt csrc/torch_bindings.cpp
 
 Musa-Series: 00-foundation/csrc/torch_bindings.cpp.patch
 ---
- csrc/torch_bindings.cpp | 79 +++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 79 insertions(+)
+ csrc/torch_bindings.cpp | 82 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 82 insertions(+)
 
 diff --git a/csrc/torch_bindings.cpp b/csrc/torch_bindings.cpp
-index 3d4f9ab273..922f009923 100644
+index 3d4f9ab273..54bb9c2e02 100644
 --- a/csrc/torch_bindings.cpp
 +++ b/csrc/torch_bindings.cpp
 @@ -181,10 +181,12 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
@@ -164,7 +164,7 @@ index 3d4f9ab273..922f009923 100644
  STABLE_TORCH_LIBRARY_IMPL(_C, CompositeExplicitAutograd, ops) {
  #ifndef USE_ROCM
    ops.impl("cutlass_scaled_mm_supports_fp8",
-@@ -1167,5 +1191,60 @@ STABLE_TORCH_LIBRARY_IMPL(_C_cache_ops, CUDA, ops) {
+@@ -1167,5 +1191,63 @@ STABLE_TORCH_LIBRARY_IMPL(_C_cache_ops, CUDA, ops) {
    ops.impl("cp_gather_indexer_k_quant_cache",
             TORCH_BOX(&cp_gather_indexer_k_quant_cache));
  }
@@ -222,6 +222,9 @@ index 3d4f9ab273..922f009923 100644
 +  ops.impl("per_token_group_quant_int8", TORCH_BOX(&per_token_group_quant_int8));
 +  // sampler penalty (sampler.cu); its upstream CUDA impl block is USE_MUSA-excluded.
 +  ops.impl("apply_repetition_penalties_", TORCH_BOX(&apply_repetition_penalties_));
++  ops.impl("merge_attn_states", TORCH_BOX(&merge_attn_states));
++  ops.impl("selective_scan_fwd", TORCH_BOX(&selective_scan_fwd));
++  ops.impl("persistent_topk", TORCH_BOX(&persistent_topk));
 +}
 +#endif
  REGISTER_EXTENSION(_C_stable_libtorch)

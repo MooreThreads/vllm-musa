@@ -2,30 +2,23 @@
 
 # 00-foundation: build/ABI, platform, distributed, compile/graph, generic runner hooks
 00-foundation/csrc/activation_kernels.cu.patch
-00-foundation/csrc/attention/merge_attn_states.cu.patch
 00-foundation/csrc/core/cuda_compat.h.patch
 00-foundation/csrc/custom_all_reduce.cu.patch
 00-foundation/csrc/custom_all_reduce.cuh.patch
 00-foundation/csrc/mamba/selective_scan_fwd.cu.patch
-00-foundation/csrc/moe/moe_align_sum_kernels.cu.patch
-00-foundation/csrc/moe/moe_ops.h.patch
 00-foundation/csrc/moe/topk_softmax_kernels.cu.patch
 00-foundation/csrc/moe/topk_softplus_sqrt_kernels.cu.patch
 00-foundation/csrc/moe/torch_bindings.cpp.patch
 00-foundation/csrc/musa_cache_ops_reg.cu.patch
 00-foundation/csrc/musa_cuda_view.cu.patch
-00-foundation/csrc/musa_dispatch_utils.h.patch
 00-foundation/csrc/musa_torch_bindings.cpp.patch
 00-foundation/csrc/ops.h.patch
 00-foundation/csrc/quantization/activation_kernels.cu.patch
-00-foundation/csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu.patch
 00-foundation/csrc/quantization/fused_kernels/quant_conversions.cuh.patch
-00-foundation/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh.patch
 00-foundation/csrc/quantization/w8a8/int8/scaled_quant.cu.patch
 00-foundation/csrc/sampler.cu.patch
 00-foundation/csrc/topk.cu.patch
 00-foundation/csrc/torch_bindings.cpp.patch
-00-foundation/csrc/torch_utils.h.patch
 00-foundation/csrc/type_convert.cuh.patch
 00-foundation/tests/conftest.py.patch
 00-foundation/vllm/compilation/backends.py.patch

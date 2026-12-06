@@ -258,8 +258,7 @@ VLLM_MUSA_CSRC_SOURCES = [
 ]
 
 VLLM_MOE_CSRC_SOURCES = [
-    # The series patches these kernels, moe_ops.h and the bindings to the ATen
-    # API, so they build as a regular extension and not a libtorch-stable one.
+    # Upstream MoE kernels and libtorch-stable bindings built into vllm._moe_C.
     str(_VLLM_REPO.source_dir / "csrc/moe/moe_align_sum_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softmax_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softplus_sqrt_kernels.cu"),
@@ -419,9 +418,9 @@ EXT_MODULES = [
     CUDAExtension(
         name="vllm._moe_C",
         sources=VLLM_MOE_CSRC_SOURCES,
-        include_dirs=INCLUDE_DIRS,
-        extra_compile_args=COMPILE_ARGS,
-        libraries=LINK_LIBRARIES,
+        include_dirs=STABLE_INCLUDE_DIRS,
+        extra_compile_args=STABLE_COMPILE_ARGS,
+        libraries=STABLE_LINK_LIBRARIES,
         extra_link_args=EXTRA_LINK_ARGS,
         py_limited_api=False,
     ),

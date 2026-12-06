@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **176 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **169 patches** (+ **3 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -13,8 +13,8 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (74 single-file patches): `csrc/` regular-ABI and `mcc`
-  adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
+- `00-foundation/` (67 single-file patches): `csrc/` LibTorch Stable ABI and
+  `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral V1/V2 worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
@@ -39,30 +39,23 @@ commits directly), then verify with
 | Patch | Tier | Responsibility |
 | --- | --- | --- |
 | `00-foundation/csrc/activation_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/activation_kernels.cu` |
-| `00-foundation/csrc/attention/merge_attn_states.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/attention/merge_attn_states.cu` |
 | `00-foundation/csrc/core/cuda_compat.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/core/cuda_compat.h` |
 | `00-foundation/csrc/custom_all_reduce.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/custom_all_reduce.cu` |
 | `00-foundation/csrc/custom_all_reduce.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/custom_all_reduce.cuh` |
 | `00-foundation/csrc/mamba/selective_scan_fwd.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/mamba/selective_scan_fwd.cu` |
-| `00-foundation/csrc/moe/moe_align_sum_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/moe/moe_align_sum_kernels.cu` |
-| `00-foundation/csrc/moe/moe_ops.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/moe/moe_ops.h` |
 | `00-foundation/csrc/moe/topk_softmax_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/moe/topk_softmax_kernels.cu` |
 | `00-foundation/csrc/moe/topk_softplus_sqrt_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/moe/topk_softplus_sqrt_kernels.cu` |
 | `00-foundation/csrc/moe/torch_bindings.cpp.patch` | `00-foundation` | MUSA source adaptation for `csrc/moe/torch_bindings.cpp` |
 | `00-foundation/csrc/musa_cache_ops_reg.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/musa_cache_ops_reg.cu` |
 | `00-foundation/csrc/musa_cuda_view.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/musa_cuda_view.cu` |
-| `00-foundation/csrc/musa_dispatch_utils.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/musa_dispatch_utils.h` |
 | `00-foundation/csrc/musa_torch_bindings.cpp.patch` | `00-foundation` | MUSA source adaptation for `csrc/musa_torch_bindings.cpp` |
 | `00-foundation/csrc/ops.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/ops.h` |
 | `00-foundation/csrc/quantization/activation_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/activation_kernels.cu` |
-| `00-foundation/csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu` |
 | `00-foundation/csrc/quantization/fused_kernels/quant_conversions.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/fused_kernels/quant_conversions.cuh` |
-| `00-foundation/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh` |
 | `00-foundation/csrc/quantization/w8a8/int8/scaled_quant.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/w8a8/int8/scaled_quant.cu` |
 | `00-foundation/csrc/sampler.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/sampler.cu` |
 | `00-foundation/csrc/topk.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/topk.cu` |
 | `00-foundation/csrc/torch_bindings.cpp.patch` | `00-foundation` | MUSA source adaptation for `csrc/torch_bindings.cpp` |
-| `00-foundation/csrc/torch_utils.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/torch_utils.h` |
 | `00-foundation/csrc/type_convert.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/type_convert.cuh` |
 | `00-foundation/tests/conftest.py.patch` | `00-foundation` | MUSA source adaptation for `tests/conftest.py` |
 | `00-foundation/vllm/compilation/backends.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/compilation/backends.py` |

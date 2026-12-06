@@ -80,12 +80,14 @@ class DivSpec:
         )
 
 
+# Legacy flat-series upstream subdirectory name retained for historical fixture
+# compatibility in musa_sync tests.
+UPSTREAM_SUBDIR = "upstream"
 # series/99-upstream/ holds the upstream vLLM commits the pin predates, applied
 # after the MUSA tiers. An upstream commit is a `git cherry-pick -x` commit, so
 # its message names the upstream commit, and a squash-merged upstream subject
 # ends in its "(#N)". An entry there without that line is a MUSA follow-up fix
 # for an upstream commit before it.
-UPSTREAM_SUBDIR = "upstream"
 UPSTREAM_TIER = "99-upstream"
 MUSA_TIERS = ("00-foundation", "01-components", "02-models")
 TIERS = (*MUSA_TIERS, UPSTREAM_TIER)

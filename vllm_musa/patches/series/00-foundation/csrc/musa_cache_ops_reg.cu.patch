@@ -5,16 +5,16 @@ Subject: [PATCH] MUSA: adapt csrc/musa_cache_ops_reg.cu
 
 Musa-Series: 00-foundation/csrc/musa_cache_ops_reg.cu.patch
 ---
- csrc/musa_cache_ops_reg.cu | 330 +++++++++++++++++++++++++++++++++++++
- 1 file changed, 330 insertions(+)
+ csrc/musa_cache_ops_reg.cu | 317 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 317 insertions(+)
  create mode 100644 csrc/musa_cache_ops_reg.cu
 
 diff --git a/csrc/musa_cache_ops_reg.cu b/csrc/musa_cache_ops_reg.cu
 new file mode 100644
-index 0000000000..4b831c5dbb
+index 0000000000..55cff6457e
 --- /dev/null
 +++ b/csrc/musa_cache_ops_reg.cu
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,317 @@
 +// MUSA: regular-ABI registration of the _C_cache_ops library.
 +//
 +// The cache/MLA kernels in cache_kernels{,_fused}.cu take
@@ -332,16 +332,3 @@ index 0000000000..4b831c5dbb
 +         &mcb::cp_gather_indexer_k_quant_cache);
 +}
 +
-+// merge_attn_states needs a MUSA registration: its stable CUDA impl is
-+// !USE_MUSA-guarded and the regular _C one is not registered. Its kernel lives
-+// in attention/merge_attn_states.cu (same extension), so register it here.
-+void merge_attn_states(at::Tensor& output, std::optional<at::Tensor> output_lse,
-+                       const at::Tensor& prefix_output,
-+                       const at::Tensor& prefix_lse,
-+                       const at::Tensor& suffix_output,
-+                       const at::Tensor& suffix_lse,
-+                       std::optional<int64_t> prefill_tokens_with_context,
-+                       const std::optional<at::Tensor>& output_scale);
-+TORCH_LIBRARY_IMPL(_C, PrivateUse1, m) {
-+  m.impl("merge_attn_states", &merge_attn_states);
-+}

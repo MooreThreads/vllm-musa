@@ -71,6 +71,7 @@ _TIER_REQUIRED_CHECKS: dict[str, list[str]] = {
         "round_trip",
     ],
 }
+assert set().union(*_TIER_REQUIRED_CHECKS.values()) <= CHECKS
 _TIER_PURPOSE: dict[str, str] = {
     "00-foundation": (
         "MUSA build/ABI, platform, distributed, compile/graph, and generic runner hooks"
