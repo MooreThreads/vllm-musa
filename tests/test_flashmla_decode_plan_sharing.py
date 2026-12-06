@@ -46,7 +46,7 @@ def test_without_a_forward_context_or_plan_nothing_is_shared(
 
 
 def test_v41_decode_keys_the_plan_by_layer_type_and_cache_layout() -> None:
-    patch = SERIES / "02-models/vllm/models/deepseek_v41/attention.py.patch"
+    patch = SERIES / "02-models/vllm/models/deepseek_v41/nvidia/flashmla.py.patch"
     text = patch.read_text(encoding="utf-8")
     assert "+    shared_decode_plan," in text
     hook = text[text.index("+        tile_metadata = shared_decode_plan(") :]
@@ -83,7 +83,7 @@ def test_global_topk_is_mapped_once_per_key_and_forward(use_forward_context) -> 
 
 
 def test_v41_decode_keys_the_global_topk_by_index_source_and_cache() -> None:
-    patch = SERIES / "02-models/vllm/models/deepseek_v41/attention.py.patch"
+    patch = SERIES / "02-models/vllm/models/deepseek_v41/nvidia/flashmla.py.patch"
     text = patch.read_text(encoding="utf-8")
     assert "+    shared_global_topk," in text
     start = "+            global_indices, topk_lens = shared_global_topk("

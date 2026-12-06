@@ -18,8 +18,7 @@ PATCH_0082_PATH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation"
-    / "v1-worker-model-runner-hooks.patch"
+    / "00-foundation/vllm/v1/worker/gpu_input_batch.py.patch"
 )
 POLICY_PATH = REPO_ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 

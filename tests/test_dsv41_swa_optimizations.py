@@ -346,7 +346,7 @@ def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() ->
         + (
             SERIES
             / "01-components/vllm/v1/attention/backends/mla"
-            / "flashmla_sparse_swa.py.patch"
+            / "sparse_swa.py.patch"
         ).read_text(encoding="utf-8")
     )
     assert "allow_sparse_direct_out=self._allow_sparse_direct_out" in prefill_text

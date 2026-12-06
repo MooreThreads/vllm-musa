@@ -30,8 +30,7 @@ PATCH_0157_PATH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation"
-    / "cudagraph-dispatcher-and-streams.patch"
+    / "00-foundation/vllm/v1/worker/encoder_cudagraph.py.patch"
 )
 
 

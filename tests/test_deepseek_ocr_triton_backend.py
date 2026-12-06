@@ -14,9 +14,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "02-models"
-    / "multimodal"
-    / "deepseek-ocr.patch"
+    / "02-models/vllm/model_executor/models/deepseek_ocr.py.patch"
 )
 
 

@@ -8,9 +8,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "01-components"
-    / "attention"
-    / "sparse-attn-indexer.patch"
+    / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
 POLICY = ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 INIT = ROOT / "vllm_musa" / "optimization_contract" / "__init__.py"
