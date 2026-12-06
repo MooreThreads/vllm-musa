@@ -11,15 +11,13 @@ treating a profile as a production recommendation.
 The profiles use the documented 4K-input/1K-output workload shape and bounded
 concurrency. Recheck first-token latency, per-token latency, and decode
 interference when your traffic shape or concurrency target differs.
-Recipes written for the v0.32 line follow its scheduler interface; options
-removed from that line are intentionally not carried over.
 
 ## Before you start
 
-- Run inside a release image of the same line as the page, e.g.
-  `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:v0.32.0` for the
-  v0.32 recipes, or an equivalent installation, unless the recipe names its
-  own image.
+- Run inside a current vLLM-MUSA release image (for example
+  `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:latest`) or an
+  equivalent installation built from this repository, unless the recipe names
+  its own image.
 - Apart from the image a recipe names, the registry tags are published
   independently of this branch and may carry a different dependency revision;
   verify package versions, or build the local image described in the
@@ -108,8 +106,8 @@ MTP4.
 | DiffusionGemma-26B-A4B-it | BF16 | 1x S5000, TP1 | Off | [Open recipe](diffusiongemma/diffusiongemma-26b-a4b-it.md) |
 
 The recipe uses the checkpoint's own canvas (256 tokens, 48 steps) and the
-`/v1/systemone` endpoint that vLLM v0.32 ships, so one server answers both
-`/v1/chat/completions` and structured reads.
+`/v1/systemone` endpoint, so one server answers both `/v1/chat/completions` and
+structured reads.
 
 ## Qwen-Image
 
@@ -125,16 +123,16 @@ Text-to-image recipes served through vLLM-Omni. See the
 
 These differ from every other recipe here: the server takes `--omni`, requests go
 to `/v1/images/generations`, and the image is built rather than pulled as a
-`vllm-openai` tag. All four run in the same image, built once from a pinned
-vLLM-MUSA v0.32 base:
+`vllm-openai` tag. All four run in the same image, built once from a vLLM-MUSA
+base image:
 
 ```bash
-export VLLM_MUSA_IMAGE=<your pinned vLLM-MUSA v0.32 image>
-bash docker/build_omni_image.sh --omni-ref 31c8986250d
+export VLLM_MUSA_IMAGE=<your vLLM-MUSA base image>
+bash docker/build_omni_image.sh
 ```
 
-That is the vLLM-Omni revision the recipes were validated on; the tag follows the
-ref, so the command above builds `vllm-omni-musa:31c8986250d`.
+`build_omni_image.sh` installs vLLM-Omni on top of `VLLM_MUSA_IMAGE` (pass
+`--omni-ref <ref>` to build a specific vLLM-Omni revision).
 
 ## Verify a server
 

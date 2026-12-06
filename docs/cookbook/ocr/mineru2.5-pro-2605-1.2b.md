@@ -27,7 +27,6 @@ extraction pipeline.
 
 ## Prerequisites
 
-- vLLM-MUSA v0.32.0-dev with its patched vLLM installed.
 - The MinerU2.5-Pro-2605-1.2B checkpoint available at `MODEL_PATH`.
 - `mineru-vl-utils` installed wherever the MinerU client runs.
 
@@ -36,8 +35,6 @@ extraction pipeline.
 | Item | Value |
 |---|---|
 | Checkpoint | [`opendatalab/MinerU2.5-Pro-2605-1.2B`](https://modelscope.cn/models/opendatalab/MinerU2.5-Pro-2605-1.2B) (ModelScope) @ a479e052d985bddc3d3fd7a9c9a4dac1edb94797 |
-| vLLM-MUSA | vLLM 0.32.0 @ 5df63a7, vllm-musa 0.1.32 |
-| MUSA driver | 5.2.0 |
 | Hardware | 1x S5000 |
 | Served request | OmniBench |
 

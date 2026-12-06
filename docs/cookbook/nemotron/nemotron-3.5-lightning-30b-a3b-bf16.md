@@ -17,11 +17,8 @@ deployment profiles:
 
 ## Prerequisites
 
-- vLLM-MUSA v0.28.0-dev with Nemotron-3.5 support. The two log lines under
-  Configuration notes confirm that the image carries it.
-- torchada >= 0.1.115 (this branch pins 0.1.117). It ships the S5000 fused-MoE
-  configuration for this checkpoint's expert shape
-  (`E=128,N=1856,device_name=MTT_S5000.json`).
+- vLLM-MUSA installed with its bundled dependencies (including `torchada`'s
+  S5000 fused-MoE configuration `E=128,N=1856,device_name=MTT_S5000.json`).
 - The checkpoint mounted at
   `/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16`, or an equivalent path
   substituted in the command.
@@ -77,8 +74,9 @@ vllm serve /models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 \
 - The server log should contain
   `Using configuration from .../E=128,N=1856,device_name=MTT_S5000.json` and
   `MUSA parallel FP32 router-gate GEMM is serving`. `Using default MoE config`
-  means the installed torchada is older than 0.1.115; a missing
-  router-gate line means the image predates Nemotron-3.5 support.
+  means the installed `torchada` lacks the bundled S5000 MoE profile; a missing
+  router-gate line means the image does not include the Nemotron-3.5 router
+  path.
 - Two startup warnings are expected with this profile:
   `max_num_scheduled_tokens is set to 512 based on the speculative decoding settings`
   and `Using default Mamba SSU config`. Keep `max-num-batched-tokens` at 512.
@@ -125,8 +123,6 @@ Use this profile when the workload needs more than one concurrent request.
 | Item | Value |
 |---|---|
 | Checkpoint | [`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) (HF) @ a9904d24bcc1d289a1950fa9d2b978c47cf903b9 |
-| vLLM-MUSA | vLLM 0.28.0 @ 2cf0a69, vllm-musa 0.1.28 |
-| MUSA driver | 5.2.0 |
 | Hardware | 2x S5000 |
 | Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 
