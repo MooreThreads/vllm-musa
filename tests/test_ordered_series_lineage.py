@@ -20,7 +20,8 @@ def test_series_numbers_are_contiguous_and_lineage_is_complete() -> None:
         ]
         musa_count = sum(1 for r in rel_paths if not r.startswith("99-upstream/"))
         mapped = re.findall(
-            r"^\| `((?:00-foundation|01-components|02-models|99-upstream)/[^`]+\.patch)` \|",
+            r"^\| `((?:00-foundation|01-components|02-models|99-upstream)"
+            r"/[^`]+\.patch)` \|",
             readme,
             re.M,
         )

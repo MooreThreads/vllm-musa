@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._series_test_utils import patch_section
+
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-PATCH = SERIES / "0190-MUSA-let-adaptive-verification-trim-the-flattened-DS.patch"
-CAPTURE_PATCH = (
-    SERIES / "0191-MUSA-profile-adaptive-verification-costs-in-the-real.patch"
-)
+PATCH = SERIES / "01-components/attention/mla-indexer-and-candidates.patch"
+CAPTURE_PATCH = SERIES / "00-foundation/v2-worker-model-runner-hooks.patch"
 
 HEADS, HEAD_DIM, BLOCK_SIZE, TOPK = 32, 128, 64, 512
 BLOCKS_PER_REQ = 32
@@ -28,10 +28,10 @@ def _has_musa_device() -> bool:
 
 
 def test_series_declares_the_flattened_indexer_trimmable_on_musa() -> None:
-    text = PATCH.read_text()
+    text = patch_section(PATCH.read_text(), "vllm/v1/attention/backends/mla/indexer.py")
     hook = text[text.index("def _supports_flattened_device_query_lens") :]
     hook = hook[: hook.index("current_platform.is_cuda()")]
-    assert "+    if current_platform.is_musa():" in hook
+    assert "+    if _is_musa_platform():" in hook
     assert "+        return True" in hook
 
 
@@ -132,6 +132,9 @@ def _builder(adaptive: bool):
         MAX_TOKENS, dtype=torch.int32, device="musa"
     )
     builder.decode_lens_buffer = torch.zeros_like(builder.decode_seq_lens_buffer)
+    builder.per_req_decode_lens_buffer = torch.zeros_like(
+        builder.decode_seq_lens_buffer
+    )
     builder.arange_buffer = torch.arange(MAX_TOKENS, dtype=torch.int32, device="musa")
     builder.expanded_block_table_buffer = torch.zeros(
         MAX_TOKENS, BLOCKS_PER_REQ, dtype=torch.int32, device="musa"
@@ -147,10 +150,12 @@ def _decode_metadata(builder, device_lens, cpu_lens, seq_lens, block_table):
     starts = [0, *torch.tensor(device_lens).cumsum(0).tolist()]
     query_start_loc = torch.tensor(starts, dtype=torch.int32, device="musa")
     decode_lens_cpu = torch.tensor(cpu_lens, dtype=torch.int32)
+    decode_lens = torch.diff(query_start_loc)
+    builder.per_req_decode_lens_buffer[: len(device_lens)].copy_(decode_lens)
     rows, table, _, _, _ = builder._prepare_decode_tensors(
         seq_lens=seq_lens,
         block_table=block_table,
-        decode_lens=torch.diff(query_start_loc),
+        decode_lens=decode_lens,
         decode_lens_cpu=decode_lens_cpu,
         query_start_loc=query_start_loc[:-1],
         num_decodes=len(device_lens),
@@ -159,7 +164,13 @@ def _decode_metadata(builder, device_lens, cpu_lens, seq_lens, block_table):
         next_n=6,
         max_decode_len=int(decode_lens_cpu.max()),
     )
-    return SimpleNamespace(seq_lens=rows, block_table=table, schedule_metadata=None)
+    return SimpleNamespace(
+        seq_lens=rows,
+        block_table=table,
+        schedule_metadata=None,
+        requires_padding=False,
+        per_req_decode_lens=builder.per_req_decode_lens_buffer[: len(device_lens)],
+    )
 
 
 def _indexer_inputs(num_tokens: int):

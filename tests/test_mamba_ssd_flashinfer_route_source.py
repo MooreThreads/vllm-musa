@@ -16,8 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 
-ROUTE = "0197-MUSA-route-Mamba2-SSD-to-FlashInfer.patch"
-PROFILE = "0198-MUSA-initialize-the-Mamba2-profiling-output.patch"
+ROUTE = "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
+PROFILE = "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
 
 GATE = (
     "+    if (\n"

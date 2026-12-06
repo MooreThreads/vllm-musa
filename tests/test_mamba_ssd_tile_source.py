@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-MEMBER = "0130-MUSA-mamba2-ssd-nemotron-prefill-tile.patch"
+MEMBER = "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
 
 
 def _member() -> str:

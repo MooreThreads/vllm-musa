@@ -64,9 +64,7 @@ def test_series_bijection_with_manifest(m):
     """Every series/*.patch ⇔ exactly one cat-1/2/3/4b manifest entry."""
     series = PATCHES / "series"
     on_disk = {
-        p.relative_to(series).as_posix()
-        for p in series.rglob("*.patch")
-        if p.is_file()
+        p.relative_to(series).as_posix() for p in series.rglob("*.patch") if p.is_file()
     }
     in_manifest = {
         e.path.split("/series/", 1)[1]

@@ -36,7 +36,7 @@ def test_flashmla_q_pad_is_written_in_the_fused_kernel():
     source = (ROOT / "csrc/musa/attention/deepseek_v4_cache_store.mu").read_text()
     patch = (
         ROOT
-        / "vllm_musa/patches/series/0014-MUSA-vllm.models.deepseek_v4.attention.patch"
+        / "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
     ).read_text()
     wrapper = (ROOT / "vllm_musa/_custom_ops.py").read_text()
 
@@ -48,12 +48,8 @@ def test_flashmla_q_pad_is_written_in_the_fused_kernel():
         in (ROOT / "csrc/musa/torch_bindings.cpp").read_text()
     )
     assert "q_head_padded: int = 0" in wrapper
-    pad_removal = next(
-        (ROOT / "vllm_musa/patches/series").glob("0167-*.patch")
-    ).read_text()
-    assert "+        return F.pad(q," in patch
-    assert "-        return F.pad(q," in pad_removal
-    assert "+        padded_heads," in pad_removal
+    assert "+        return F.pad(q," not in patch
+    assert "+        padded_heads," in patch
 
 
 def test_final_attention_keeps_padding_outside_musa_cache_pack() -> None:

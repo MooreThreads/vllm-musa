@@ -4,10 +4,9 @@
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PATCH = next(
-    (REPO_ROOT / "vllm_musa/patches/series").glob(
-        "0014-MUSA-vllm.models.deepseek_v4.attention.patch"
-    )
+PATCH = (
+    REPO_ROOT
+    / "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
 )
 
 
@@ -18,7 +17,8 @@ def test_patch_uses_fixed_small_m_policy_without_ab_env_controls():
     assert "VLLM_MUSA_DEEPSEEK_V4_SCORE_FP32_DEEPGEMM_MAX_TOKENS" not in source
     assert "VLLM_USE_DEEP_GEMM" not in source
     assert "REUSE_SCORE_FP32_CAST" not in source
-    assert "_MUSA_DEEPSEEK_V4_SCORE_FP32_DEEPGEMM_MAX_TOKENS = 16" in source
+    assert "_MUSA_DEEPSEEK_V4_SCORE_FP32_DEEPGEMM_MAX_TOKENS" not in source
+    assert "a.shape[0] <= envs.VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD" in source
     assert '== "torch"' not in source
     assert '== "deepgemm"' not in source
     assert "deep_gemm.bf16_gemm_nt(a, weight, output)" in source

@@ -8,10 +8,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = next(
-    (ROOT / "vllm_musa/patches/series").glob(
-        "*-MUSA-split-multi-request-indexer-prefill-chunks-per-*.patch"
-    )
+PATCH = (
+    ROOT / "vllm_musa/patches/series/01-components/attention/sparse-attn-indexer.patch"
 )
 
 

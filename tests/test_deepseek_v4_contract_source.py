@@ -25,7 +25,7 @@ def test_shared_mlp_owner_guards_and_rmsnorm_instance_contract() -> None:
     layernorm = _source("vllm_musa/model_executor/layers/layernorm.py")
     model_patch = _source(
         "vllm_musa/patches/series/"
-        "0094-MUSA-bind-DeepSeek-V4-optimization-contract.patch"
+        "02-models/deepseek_v4/deepseek-v4-model-and-quant.patch"
     )
 
     assert "def forward_swiglu_clamp(" in linear
@@ -44,24 +44,28 @@ def test_shared_mlp_owner_guards_and_rmsnorm_instance_contract() -> None:
 
 def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
     patch = _source(
-        "vllm_musa/patches/series/"
-        "0094-MUSA-bind-DeepSeek-V4-optimization-contract.patch"
+        "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
+    )
+    indexer = _source(
+        "vllm_musa/patches/series/01-components/attention/sparse-attn-indexer.patch"
     )
 
     assert "DEEPSEEK_V4_NATIVE_SPARSE_INDEXER" in patch
     assert "DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER" in patch
     assert "use_musa_materialized_prefill" in patch
-    indexer = _source(
-        "vllm_musa/patches/series/0013-MUSA-vllm.model_executor.layers.sparse_attn_indexer.patch"
-    )
     assert "q_quant.shape[1] == 32" in indexer
     assert "use_musa_native_indexer" in patch
 
 
-@pytest.mark.parametrize("model", ["deepseek_v4", "deepseek_v41"])
-def test_sparse_prefill_direct_out_gate(model: str) -> None:
-    series = ROOT / "vllm_musa" / "patches" / "series"
-    (patch,) = series.glob("*-MUSA-DSV4.1-SWA-MATE-direct.patch")
+@pytest.mark.parametrize(
+    ("model", "rel_patch"),
+    [
+        ("deepseek_v4", "02-models/deepseek_v4/deepseek-v4-flashmla-and-dspark.patch"),
+        ("deepseek_v41", "02-models/deepseek_v4/deepseek-v41-attention-and-swa.patch"),
+    ],
+)
+def test_sparse_prefill_direct_out_gate(model: str, rel_patch: str) -> None:
+    patch = ROOT / "vllm_musa" / "patches" / "series" / rel_patch
     path = f"vllm/models/{model}/nvidia/flashmla.py"
     diff = patch.read_text(encoding="utf-8").split(f"+++ b/{path}\n", 1)[1]
     diff = diff.split("\ndiff --git ", 1)[0]
@@ -78,26 +82,26 @@ def test_sparse_prefill_direct_out_gate(model: str) -> None:
 
 def test_mtp_sparse_prefill_fixes_are_bound_at_the_dsv4_owner() -> None:
     patch = _source(
-        "vllm_musa/patches/series/"
-        "0096-MUSA-preserve-DeepSeek-V4-MTP-sparse-prefill-headroo.patch"
+        "vllm_musa/patches/series/00-foundation/gpu-worker-device-and-allocator.patch"
     )
 
-    assert "_musa_deepseek_v4_mtp_sparse_prefill_reserve_bytes" in patch
+    assert "extra_kv_cache_headroom_reserve_bytes" in patch
     assert "available_kv_cache_memory_bytes - sparse_prefill_reserve" in patch
     assert "current_platform.is_musa()" in patch
 
     queue_fence = _source(
-        "vllm_musa/patches/series/"
-        "0097-MUSA-fence-DeepSeek-V4-MTP-mixed-prefill-queues.patch"
+        "vllm_musa/patches/series/00-foundation/v1-worker-model-runner-hooks.patch"
     )
-    assert "deepseek_v4_mtp_prefill_step_requires_sync" in queue_fence
+    assert "async_prefill_queue_fence_fn" in queue_fence
     assert "scheduled_spec_decode_tokens" not in queue_fence
     assert "torch.musa.synchronize()" in queue_fence
+    assert "_musa_async_prefill_queue_fence" in queue_fence
     policy = _source("vllm_musa/optimization_contract/policy.py")
+    assert "deepseek_v4_mtp_prefill_step_requires_sync" in policy
+    assert "extra_kv_cache_headroom_reserve_bytes" in policy
     assert "scheduled_spec_decode_tokens" not in policy
     assert "scheduled_new_reqs" in policy
     assert '0 in getattr(cached_reqs, "num_output_tokens", ())' in policy
-    assert "_musa_dsv4_mtp_prefill_queue_fence" in queue_fence
 
 
 def test_fused_add_rmsnorm_argument_is_graph_static_and_env_override_wins() -> None:

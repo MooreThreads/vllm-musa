@@ -11,7 +11,7 @@ KERNEL = ROOT / "csrc/musa/attention/deepseek_v4_c4_indexer_compressor.mu"
 WRAPPER = ROOT / "vllm_musa/kernels/deepseek_v4_c4_indexer_compressor.py"
 SERIES_PATCH = (
     ROOT / "vllm_musa/patches/series/"
-    "0131-MUSA-dispatch-DeepSeek-V4-sparse-compressor-to-nativ.patch"
+    "02-models/deepseek_v4/deepseek-v4-compressor-and-ops.patch"
 )
 
 

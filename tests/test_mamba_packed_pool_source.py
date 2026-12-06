@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._series_test_utils import series_patch_files
+
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 UPSTREAM = ROOT / "third_party" / "vllm" / "vllm"
@@ -31,7 +33,7 @@ def test_series_never_introduces_a_dedicated_mamba_pool():
         "separate_pool_eligible",
         "DEDICATED_MAMBA_POOL",
     )
-    for entry in sorted(SERIES.glob("*.patch")):
+    for entry in series_patch_files(SERIES):
         text = entry.read_text()
         for token in forbidden:
             assert token not in text, f"{entry.name} reintroduces {token}"

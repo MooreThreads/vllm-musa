@@ -3,14 +3,13 @@
 
 from pathlib import Path
 
-PATCH = (
-    Path(__file__).parents[1]
-    / "vllm_musa/patches/series/0087-perf-fuse-Qwen-next-input-IDs.patch"
-)
+SERIES_DIR = Path(__file__).parents[1] / "vllm_musa/patches/series"
 
 
 def test_qwen_fused_next_input_ids_patch_wires_both_boundaries() -> None:
-    source = PATCH.read_text()
+    source = (
+        SERIES_DIR / "00-foundation/v2-worker-model-runner-hooks.patch"
+    ).read_text()
     assert 'getattr(self, "_musa_select_uniform_decode_model_inputs", None)' in source
     assert 'getattr(self, "_musa_select_next_input_ids_buffer", None)' in source
     assert "next_input_ids=next_input_ids" in source

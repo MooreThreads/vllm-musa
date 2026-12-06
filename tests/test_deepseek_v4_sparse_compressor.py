@@ -11,16 +11,12 @@ KERNEL = ROOT / "csrc/musa/attention/deepseek_v4_sparse_compressor.mu"
 WRAPPER = ROOT / "vllm_musa/kernels/deepseek_v4_sparse_compressor.py"
 
 
-def _series_patch(number: str) -> Path:
-    # Entries are addressed by number: `musa_sync regen` owns the slug part of
-    # the file name, so a rename must not break a source assertion.
-    matches = sorted((ROOT / "vllm_musa/patches/series").glob(f"{number}-*.patch"))
-    assert len(matches) == 1, f"series entry {number} resolves to {matches}"
-    return matches[0]
-
-
-SERIES_PATCH = _series_patch("0131")
-FUSED_SAVE_PATCH = _series_patch("0132")
+SERIES_PATCH = (
+    ROOT
+    / "vllm_musa/patches/series/02-models/deepseek_v4"
+    / "deepseek-v4-compressor-and-ops.patch"
+)
+FUSED_SAVE_PATCH = SERIES_PATCH
 
 
 def _bf16_roundtrip(value: float) -> float:
@@ -100,10 +96,10 @@ def test_fused_save_patch_skips_triton_save_on_native_hit() -> None:
     wrapper = WRAPPER.read_text()
 
     native_call = patch.index("try_musa_deepseek_v4_sparse_compressor(")
-    skip_save = patch.index("if handled:")
-    skip_return = patch.index("+                return")
+    skip_save = patch.index("if handled:", native_call)
+    skip_return = patch.index("+                return", skip_save)
     assert native_call < skip_save < skip_return
-    assert "save_partial_states(" not in patch
+    assert "+            save_partial_states(" not in patch
     assert "kv_states=kv" in patch
     assert "score_states=score" in patch
     assert "ape=self.ape" in patch

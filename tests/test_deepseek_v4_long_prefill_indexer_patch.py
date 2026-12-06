@@ -8,7 +8,9 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0137-MUSA-bound-DSV4-long-prefill-indexer-logits.patch"
+    / "01-components"
+    / "attention"
+    / "sparse-attn-indexer.patch"
 )
 POLICY = ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 INIT = ROOT / "vllm_musa" / "optimization_contract" / "__init__.py"
@@ -37,7 +39,6 @@ def _diff_lines(text: str, prefix: str) -> str:
 def test_long_prefill_uses_bounded_materialized_logits() -> None:
     text = _text()
     added = _diff_lines(text, "+")
-    removed = _diff_lines(text, "-")
 
     assert "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB" in added
     assert "rows_for_budget" in added
@@ -54,7 +55,7 @@ def test_long_prefill_uses_bounded_materialized_logits() -> None:
     assert "torch.distributed.all_gather(" in added
     assert "gathered_parts" in added
     assert "Using bounded MUSA DeepSeek-V4 materialized indexer prefill" in added
-    assert "or (is_deepseek_v4 and int(chunk.total_seq_lens) > 4096)" in removed
+    assert "or (is_deepseek_v4 and int(chunk.total_seq_lens) > 4096)" not in added
 
 
 def test_long_prefill_routes_before_the_4k_native_kernel_gate() -> None:

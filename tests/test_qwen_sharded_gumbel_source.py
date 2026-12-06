@@ -1,19 +1,22 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = (
-    ROOT / "vllm_musa/patches/series/"
-    "0092-perf-add-gated-sharded-Qwen-Gumbel-logits-path.patch"
-)
 SAMPLER = ROOT / "vllm_musa/v1/sample/topk_topp_sampler.py"
 
 
+SERIES = ROOT / "vllm_musa/patches/series"
+
+
 def test_sharded_gumbel_patch_keeps_the_upstream_default_contract() -> None:
-    source = PATCH.read_text()
+    source = (
+        (SERIES / "00-foundation/v1-worker-model-runner-hooks.patch").read_text()
+        + "\n"
+        + (SERIES / "00-foundation/v2-worker-sampler-hooks.patch").read_text()
+    )
     assert "vocab_start_index: int = 0" in source
     assert "return_values: bool = False" in source
-    tp_gather_patch = next(
-        (ROOT / "vllm_musa/patches/series").glob("0069-*.patch")
+    tp_gather_patch = (
+        SERIES / "01-components/spec_decode/sampling-and-penalties.patch"
     ).read_text()
     assert 'getattr(self, "_musa_skip_tp_gather", False)' in tp_gather_patch
     assert source.count("musa_compute_logits_if_eligible(") == 2

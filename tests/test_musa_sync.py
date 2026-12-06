@@ -77,9 +77,7 @@ SERIES_LENGTH = 227
 def test_report_metadata_and_gate_rejects_stale_metadata(ms, capsys, monkeypatch):
     if ms._is_layered_series():
         expected_len = sum(
-            1
-            for p in ms._series_dir_paths()[0]
-            if not ms._is_upstream_entry(p)
+            1 for p in ms._series_dir_paths()[0] if not ms._is_upstream_entry(p)
         )
     else:
         assert len(list(ms.SERIES_DIR.glob("*.patch"))) == SERIES_LENGTH
@@ -133,8 +131,17 @@ def test_default_target_prefers_exact_commit(ms, monkeypatch):
 
 def test_series_readme_count_matches_directory():
     series_dir = ROOT / "vllm_musa" / "patches" / "series"
-    patch_count = len(list(series_dir.glob("*.patch")))
-    upstream_count = len(list((series_dir / "upstream").glob("*.patch")))
+    if (series_dir / "series").is_file():
+        entries = [
+            line.strip()
+            for line in (series_dir / "series").read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        patch_count = sum(1 for e in entries if not e.startswith("99-upstream/"))
+        upstream_count = sum(1 for e in entries if e.startswith("99-upstream/"))
+    else:
+        patch_count = len(list(series_dir.glob("*.patch")))
+        upstream_count = len(list((series_dir / "upstream").glob("*.patch")))
     readme = (series_dir / "README.md").read_text()
     assert f"Currently **{patch_count} patches**" in readme
     assert f"**{upstream_count} upstream entries**" in readme
@@ -142,22 +149,65 @@ def test_series_readme_count_matches_directory():
 
 def test_series_uses_documented_prefixes_and_canonical_metadata():
     series_dir = ROOT / "vllm_musa" / "patches" / "series"
-    patches = sorted(series_dir.glob("*.patch"))
-    prefixes = [p.name.split("-", 1)[0] for p in patches]
-    assert all(len(prefix) == 4 and prefix.isdigit() for prefix in prefixes)
-    assert [int(prefix) for prefix in prefixes] == sorted(
-        int(prefix) for prefix in prefixes
-    )
-    duplicate_prefixes = {
-        prefix for prefix, count in Counter(prefixes).items() if count > 1
-    }
-    assert duplicate_prefixes == set()
-    headers = [p.read_bytes().splitlines()[:2] for p in patches]
     zero_commit_header = (
         b"From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001"
     )
+    if (series_dir / "series").is_file():
+        assert list(series_dir.glob("*.patch")) == []
+        rel_paths = [
+            line.strip()
+            for line in (series_dir / "series").read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        assert rel_paths
+        assert len(rel_paths) == len(set(rel_paths))
+        tiers = ("00-foundation", "01-components", "02-models", "99-upstream")
+        tier_indices = [tiers.index(rel.split("/", 1)[0]) for rel in rel_paths]
+        assert tier_indices == sorted(tier_indices)
+        patches = [series_dir / rel for rel in rel_paths]
+        for rel, p in zip(rel_paths, patches):
+            assert p.is_file(), rel
+            assert f"Musa-Series: {rel}".encode() in p.read_bytes()
+    else:
+        patches = sorted(series_dir.glob("*.patch"))
+        prefixes = [p.name.split("-", 1)[0] for p in patches]
+        assert all(len(prefix) == 4 and prefix.isdigit() for prefix in prefixes)
+        assert [int(prefix) for prefix in prefixes] == sorted(
+            int(prefix) for prefix in prefixes
+        )
+        duplicate_prefixes = {
+            prefix for prefix, count in Counter(prefixes).items() if count > 1
+        }
+        assert duplicate_prefixes == set()
+    headers = [p.read_bytes().splitlines()[:2] for p in patches]
     assert all(lines[0] == zero_commit_header for lines in headers)
     assert {lines[1] for lines in headers} == {b"From: musa <musa@local>"}
+
+
+def test_foundation_tier_has_zero_model_family_references():
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    foundation_dir = series_dir / "00-foundation"
+    if not foundation_dir.is_dir():
+        pytest.skip("series is not using 00-foundation tier layout")
+    forbidden = re.compile(
+        r"(?i)(deepseek|qwen|glm|minimax|llama|gemma|mimo|hunyuan|baichuan|"
+        r"\byi\b|internlm|mistral|mixtral|phi3|nemotron|falcon|paddleocr|dsv4|dsv3)"
+    )
+    leaks: list[str] = []
+    for patch_file in sorted(foundation_dir.rglob("*.patch")):
+        rel = patch_file.relative_to(series_dir).as_posix()
+        for lineno, line in enumerate(
+            patch_file.read_text(encoding="utf-8").splitlines(), 1
+        ):
+            if line.startswith("Subject:") or (
+                line.startswith("+") and not line.startswith("+++")
+            ):
+                m = forbidden.search(line)
+                if m:
+                    leaks.append(f"{rel}:{lineno}: {m.group(0)!r} in {line[:100]}")
+    assert leaks == [], "model-specific names leaked into 00-foundation:\n" + "\n".join(
+        leaks
+    )
 
 
 def test_normalize_patch_author_preserves_non_utf8_bytes(ms, tmp_path):
@@ -375,15 +425,23 @@ def _series_fixture(tmp_path: Path, *names: str) -> Path:
     """A series dir holding copies of one real entry under the given names."""
     series = tmp_path / "series"
     series.mkdir()
-    donor = sorted((ROOT / "vllm_musa" / "patches" / "series").glob("*.patch"))[0]
+    donor = _donor_patch()
     for name in names:
-        shutil.copyfile(donor, series / name)
+        dest = series / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(donor, dest)
     return series
 
 
 def _donor_patch() -> Path:
     """A real series entry, used as the template for synthetic fixtures."""
-    return sorted((ROOT / "vllm_musa" / "patches" / "series").glob("*.patch"))[0]
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    if (series_dir / "series").is_file():
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines():
+            rel = line.strip()
+            if rel and not rel.startswith("#"):
+                return series_dir / rel
+    return sorted(series_dir.glob("*.patch"))[0]
 
 
 def _write_series(series: Path, name: str, text: bytes) -> Path:
@@ -844,7 +902,7 @@ def test_repo_half_only_asks_for_blobs_the_series_cannot_produce(
     assert [r[1] for r in rows if r[1] != "clean"] == []
     produced = {
         post
-        for patch in ms.SERIES_DIR.glob("*.patch")
+        for patch in ms._series_dir_paths()[0]
         for _, post in ms._declared_blobs(patch.read_bytes())
     }
     assert queried, "the blob half must still consult the repo"
@@ -1124,9 +1182,7 @@ def test_shipped_series_passes_the_format_gate(ms, capsys):
     # adding a patch to the series (which regeneration does) does not redden this
     # test.
     series_dir = ROOT / "vllm_musa" / "patches" / "series"
-    expected = len(list(series_dir.glob("*.patch"))) + len(
-        list((series_dir / "upstream").glob("*.patch"))
-    )
+    expected = len(ms.build_apply.series_files(series_dir))
     assert f"--- {expected} clean / {expected} total / 0 need attention ---" in out
     assert out.splitlines()[-1] == "=== musa_sync check-series: PASS ==="
 
@@ -3270,3 +3326,60 @@ def test_regen_and_rebase_report_a_verdict_on_the_paths_that_fail(
     monkeypatch.setattr(ms.manifest, "series_apply_order", lambda: [bogus])
     assert ms.main(["rebase"]) == 1
     assert "=== musa_sync rebase: FAIL (conflict) ===" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_layered_series_regen_and_round_trip(ms, tmp_path, monkeypatch, capsys):
+    workdir = tmp_path / "workdir"
+    base = _init_repo(workdir)
+    (workdir / "value.txt").write_text("alpha\nfoundation\n")
+    _git(workdir, "add", "value.txt")
+    _git(
+        workdir,
+        "commit",
+        "--quiet",
+        "-m",
+        "MUSA: foundation hook\n\nMusa-Series: 00-foundation/foundation-hook.patch",
+    )
+    (workdir / "value.txt").write_text("alpha\nfoundation\ncomponent\n")
+    _git(workdir, "add", "value.txt")
+    _git(
+        workdir,
+        "commit",
+        "--quiet",
+        "-m",
+        "MUSA: component op\n\nMusa-Series: 01-components/attention/component-op.patch",
+    )
+    series_dir = tmp_path / "series"
+    series_dir.mkdir()
+    (series_dir / "series").write_text("", encoding="utf-8")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
+    monkeypatch.setattr(ms, "_default_target", lambda: base)
+    monkeypatch.setattr(ms, "_metadata_errors", lambda metadata: [])
+
+    assert ms.main(["regen"]) == 0
+    capsys.readouterr()
+    assert [
+        line.strip()
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ] == [
+        "00-foundation/foundation-hook.patch",
+        "01-components/attention/component-op.patch",
+    ]
+    assert ms.main(["check-series", "--repo", str(workdir), "--round-trip"]) == 0
+    out = capsys.readouterr().out
+    assert "2 clean / 2 total / 0 need attention" in out
+    assert "00-foundation: 1, 01-components: 1" in out
+
+
+def test_layered_series_rejects_tier_order_inversion(ms):
+    rows = [
+        ("02-models/qwen/model-hook.patch", "clean", ""),
+        ("01-components/attention/component-op.patch", "clean", ""),
+    ]
+    number_rows = ms._numbering_rows(rows, layered=True)
+    assert len(number_rows) == 1
+    assert number_rows[0][1] == "tier-order"
+    assert "01-components appears after 02-models" in number_rows[0][2]

@@ -4,10 +4,9 @@
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PATCH = next(
-    (REPO_ROOT / "vllm_musa/patches/series").glob(
-        "*-MUSA-route-DeepSeek-V4-prefill-score-GEMM-to-DeepG*.patch"
-    )
+PATCH = (
+    REPO_ROOT
+    / "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
 )
 
 

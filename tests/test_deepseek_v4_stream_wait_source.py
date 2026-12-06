@@ -4,14 +4,16 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / (
-    "vllm_musa/patches/series/"
-    "0124-MUSA-use-stream-waits-for-DSV4-overlap-hand-off.patch"
+STREAM_UTILS_PATCH = ROOT / (
+    "vllm_musa/patches/series/00-foundation/torch-and-stream-utils.patch"
+)
+ATTN_PATCH = ROOT / (
+    "vllm_musa/patches/series/02-models/deepseek_v4/deepseek-v4-attention.patch"
 )
 
 
 def test_dsv4_musa_overlap_uses_stream_waits() -> None:
-    patch = PATCH.read_text()
+    patch = STREAM_UTILS_PATCH.read_text() + "\n" + ATTN_PATCH.read_text()
 
     assert "use_stream_waits: bool = False" in patch
     assert "aux_stream.wait_stream(current_stream)" in patch
@@ -28,7 +30,7 @@ def test_dsv4_musa_overlap_uses_stream_waits() -> None:
 
 
 def test_dsv4_overlap_does_not_serialize_decode_on_events() -> None:
-    patch = PATCH.read_text()
+    patch = STREAM_UTILS_PATCH.read_text() + "\n" + ATTN_PATCH.read_text()
     attention = (
         ROOT / "third_party/vllm/vllm/models/deepseek_v4/attention.py"
     ).read_text()

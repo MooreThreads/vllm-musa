@@ -189,7 +189,8 @@ def test_qwen_async_output_patch_is_tag_gated() -> None:
         / "vllm_musa"
         / "patches"
         / "series"
-        / "0089-perf-reuse-proven-Qwen-sample-counts-on-host.patch"
+        / "00-foundation"
+        / "v2-worker-sampler-hooks.patch"
     ).read_text()
     assert sample_counts.UNIFORM_NUM_SAMPLED_TOKENS_HOST_ATTR in patch
     assert "if host_num_sampled_tokens is None" in patch

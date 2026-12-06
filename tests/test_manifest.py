@@ -193,15 +193,21 @@ def test_apply_patch_series_stamp_makes_overlapping_patches_idempotent(
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
     (repo / "f.txt").write_text("base\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True, env=env)
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "base"], check=True, env=env
+    )
     base = subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
     ).strip()
 
     (repo / "f.txt").write_text("step1\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "commit", "-aqm", "p1"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-aqm", "p1"], check=True, env=env
+    )
     (repo / "f.txt").write_text("step2\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "commit", "-aqm", "p2"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-aqm", "p2"], check=True, env=env
+    )
 
     sdir = tmp_path / "series"
     sdir.mkdir()
@@ -210,7 +216,9 @@ def test_apply_patch_series_stamp_makes_overlapping_patches_idempotent(
         check=True,
         env=env,
     )
-    subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", base], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "reset", "-q", "--hard", base], check=True, env=env
+    )
 
     r1 = build_apply.apply_patch_series(repo, sdir, strict=True)
     assert [s for _, s in r1] == ["applied", "applied"]

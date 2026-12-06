@@ -10,10 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ATTENTION = ROOT / "csrc/musa/attention"
 DSV4_TOPK = "csrc/musa/attention/deepseek_v4_sparse_indexer_topk.mu"
 BINDINGS = ROOT / "csrc/musa/torch_bindings.cpp"
-SERIES_PATCH = next(
-    (ROOT / "vllm_musa/patches/series").glob(
-        "*-MUSA-select-indexer-top-k-with-the-staged-radix-kern.patch"
-    )
+SERIES_PATCH = (
+    ROOT / "vllm_musa/patches/series/01-components/attention/sparse-attn-indexer.patch"
 )
 
 
@@ -37,19 +35,22 @@ def test_radix_topk_lives_in_its_own_dsv4_kernel_file() -> None:
 
 
 def test_series_routes_small_topk_to_the_staged_radix_op() -> None:
-    added = [
-        line[1:].strip()
-        for line in SERIES_PATCH.read_text().splitlines()
+    text = SERIES_PATCH.read_text()
+    added_block = "\n".join(
+        line[1:]
+        for line in text.splitlines()
         if line.startswith("+") and not line.startswith("+++")
-    ]
-    dispatch = added[added.index("if topk <= 512:") :]
-    fallback = (
-        "_musa_custom_ops.sparse_indexer_topk_decode("
-        "logits, row_lens, topk_indices, topk)"
     )
-    dispatch = dispatch[: dispatch.index(fallback) + 1]
-    assert "_musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode(" in dispatch
-    assert dispatch.index("return") < dispatch.index(fallback)
+    select = added_block[added_block.index("def _musa_select_indexer_topk(") :]
+    select = select[: select.index("\ndef ", 1)]
+    assert "if topk <= 512:" in select
+    assert "_musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode(" in select
+    radix_ret = select.index(
+        "return",
+        select.index("_musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode("),
+    )
+    fallback_pos = select.index("_musa_custom_ops.sparse_indexer_topk_decode(")
+    assert radix_ret < fallback_pos
 
 
 def test_radix_topk_short_rows_preserve_token_order() -> None:

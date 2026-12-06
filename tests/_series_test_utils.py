@@ -46,7 +46,7 @@ def sections_for_target(
     contains: str | tuple[str, ...] | None = None,
     series_dir: Path = SERIES_DIR,
 ) -> list[tuple[Path, str]]:
-    """Return ``[(patch_path, file_diff_section)]`` for every patch touching ``target_path``."""
+    """Return ``[(patch_path, section)]`` for patches touching ``target_path``."""
     needles = (
         ()
         if contains is None

@@ -30,7 +30,8 @@ PATCH_0157_PATH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0157-MUSA-select-MUSA-owned-graph-capture-streams.patch"
+    / "00-foundation"
+    / "cudagraph-dispatcher-and-streams.patch"
 )
 
 

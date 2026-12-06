@@ -16,13 +16,16 @@ DEEPSELECT = ROOT / "third_party/deepselect"
 NAN_ROW_INDEX = 0x3F3F3F3F
 
 
-def _added_lines(pattern: str) -> list[str]:
-    patch = next(SERIES.glob(pattern))
-    return [
-        line[1:]
-        for line in patch.read_text().splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
+def _added_lines(*rel_paths: str) -> list[str]:
+    out: list[str] = []
+    for rel in rel_paths:
+        patch = SERIES / rel
+        out.extend(
+            line[1:]
+            for line in patch.read_text().splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+    return out
 
 
 def test_setup_builds_the_extension_vllm_imports() -> None:
@@ -38,7 +41,9 @@ def test_setup_builds_the_extension_vllm_imports() -> None:
 
 
 def test_series_resolves_deep_select_on_s5000() -> None:
-    added = "\n".join(_added_lines("*-MUSA-resolve-the-DeepSelect-top-k-backend.patch"))
+    added = "\n".join(
+        _added_lines("01-components/attention/deepselect-topk-backend.patch")
+    )
     assert "current_platform.is_out_of_tree() and current_platform.is_musa()" in added
     assert "self._is_musa and current_platform.is_device_capability(31)" in added
     assert "if not (self._is_cuda or self._is_musa):" in added
@@ -46,7 +51,10 @@ def test_series_resolves_deep_select_on_s5000() -> None:
 
 
 def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
-    added = _added_lines("*-MUSA-select-BF16-indexer-logits-with-DeepSelect.patch")
+    added = _added_lines(
+        "01-components/attention/sparse-attn-indexer.patch",
+        "01-components/attention/mla-indexer-and-candidates.patch",
+    )
     text = "\n".join(added)
     assert text.count("logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,") == 3
     assert "get_indexer_topk(topk_backend)(" in text

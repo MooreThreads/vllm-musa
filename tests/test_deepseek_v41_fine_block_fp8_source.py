@@ -35,9 +35,8 @@ TILELANG = ROOT / "vllm_musa" / "deepseek_v4_jit" / "tilelang_kernels.py"
 MHC_PRENORM = ROOT / "vllm_musa" / "kernels" / "mhc_prenorm.py"
 
 
-def _patch(prefix: str) -> str:
-    (path,) = SERIES.glob(f"{prefix}-*.patch")
-    return path.read_text(encoding="utf-8")
+def _patch(rel_path: str) -> str:
+    return (SERIES / rel_path).read_text(encoding="utf-8")
 
 
 def _added(text: str) -> str:
@@ -94,32 +93,29 @@ def test_block128_conversion_preserves_validated_output_alignment() -> None:
 
 
 def test_series_lists_block_gemv_between_deepgemm_and_triton() -> None:
-    added = _added(_patch("0180"))
+    text = _patch("01-components/quantization/linear-kernel-dispatch.patch")
+    added = _added(text)
     assert "MUSAFp8BlockGemvScaledMMKernel," in added
-    text = _patch("0180")
     order = [
         text.index(
-            "MUSADeepGemmFp8BlockScaledMMKernel,\n"
+            "+                MUSADeepGemmFp8BlockScaledMMKernel,\n"
             "+                MUSAFp8BlockGemvScaledMMKernel,"
         ),
-        text.index("TritonFp8BlockScaledMMKernel,\n             ]"),
+        text.index("+                TritonFp8BlockScaledMMKernel,\n+            ]"),
     ]
     assert order == sorted(order)
 
 
 def test_prefill_indexer_rows_are_scored_without_host_syncs() -> None:
-    text = _patch("0179")
+    text = _patch("01-components/attention/sparse-attn-indexer.patch")
     added = _added(text)
-    removed = "\n".join(
-        line[1:]
-        for line in text.splitlines()
-        if line.startswith("-") and not line.startswith("---")
-    )
-    assert ".item()" not in added
-    assert "int(cu_seqlen_ks[row].item())" in removed
-    assert "torch.matmul(q_deq[row_start:row_end], keys_t)" in added
-    assert 'masked_fill_((positions < lo) | (positions >= hi), float("-inf"))' in added
-    assert "top - lo" in added
+    row_fn = added[added.index("def _musa_fill_topk_rows_from_indexer_logits(") :]
+    row_fn = row_fn[: row_fn.index("\ndef ", 1)]
+    assert ".item()" not in row_fn
+    assert "int(cu_seqlen_ks[row].item())" not in added
+    assert "torch.matmul(q_deq[row_start:row_end], keys_t)" in row_fn
+    assert 'masked_fill_((positions < lo) | (positions >= hi), float("-inf"))' in row_fn
+    assert "top - lo" in row_fn
 
 
 def test_o_proj_fine_blocks_run_before_the_dequant_fallback() -> None:
@@ -243,7 +239,7 @@ def test_block32_moe_policy_is_triton_only_and_leaves_other_shapes() -> None:
 
 
 def test_prefill_indexer_scores_fp8_keys_before_the_fp32_fallback() -> None:
-    text = _patch("0181")
+    text = _patch("01-components/attention/sparse-attn-indexer.patch")
     added = _added(text)
     assert "def _musa_gather_indexer_fp8_cache_quantized(" in added
     assert "fp8_mqa_logits(" in added
@@ -257,37 +253,32 @@ def test_prefill_indexer_scores_fp8_keys_before_the_fp32_fallback() -> None:
 
 
 def test_decode_indexer_scores_fp8_tiles_with_one_dot() -> None:
-    text = _patch("0182")
+    text = _patch("01-components/attention/sparse-attn-indexer.patch")
     added = _added(text)
-    removed = "\n".join(
-        line[1:]
-        for line in text.splitlines()
-        if line.startswith("-") and not line.startswith("---")
-    )
     assert "scores = tl.dot(k, q)" in added
     assert "if NUM_HEADS >= 16:" in added
     assert "k = k.to(tl.float8e4nv, bitcast=True)" in added
-    assert "k = k.to(tl.float8e4nv, bitcast=True).to(tl.float32)" in removed
+    assert "k = k.to(tl.float8e4nv, bitcast=True).to(tl.float32)" not in added
 
 
 def test_indexer_topk_up_to_512_uses_the_staged_radix_select() -> None:
-    text = _patch("0183")
+    text = _patch("01-components/attention/sparse-attn-indexer.patch")
     added = _added(text)
-    removed = "\n".join(
-        line[1:]
-        for line in text.splitlines()
-        if line.startswith("-") and not line.startswith("---")
-    )
     select = added[added.index("def _musa_select_indexer_topk(") :]
+    select = select[: select.index("\ndef ", 1)]
     assert "if topk <= 512:" in select
     assert "_musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode(" in select
     windows = added[added.index("def _musa_indexer_windows_start_at_zero(") :]
+    windows = windows[: windows.index("\ndef ", 1)]
     assert "not _musa_sparse_indexer_is_current_stream_capturing()" in windows
     assert "not bool(row_starts.any())" in windows
-    assert added.count("_musa_select_indexer_topk_windows(") == 4
-    assert added.count("_musa_select_indexer_topk(") == 4
-    assert "_musa_custom_ops.sparse_indexer_topk_decode(logits, row_lens" in select
-    assert "_musa_custom_ops.sparse_indexer_topk_decode(" in removed
+    assert added.count("_musa_select_indexer_topk_windows(") >= 4
+    assert added.count("_musa_select_indexer_topk(") >= 4
+    assert (
+        "_musa_custom_ops.sparse_indexer_topk_decode(\n        logits, row_lens"
+        in select
+        or "_musa_custom_ops.sparse_indexer_topk_decode(logits, row_lens" in select
+    )
 
 
 def test_decode_mhc_prenorm_uses_fp32_fma_partials_for_measured_shapes() -> None:

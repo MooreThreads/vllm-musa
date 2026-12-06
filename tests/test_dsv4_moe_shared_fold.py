@@ -74,13 +74,18 @@ def test_router_override_keeps_hash_routing_upstream() -> None:
 
 
 def test_biased_dsv4_gates_keep_bf16_logits_on_musa() -> None:
-    (patch,) = (ROOT / "vllm_musa" / "patches" / "series").glob(
-        "*-MUSA-let-the-DeepSeek-V4-router-read-the-BF16-gate-o.patch"
+    patch = (
+        ROOT
+        / "vllm_musa"
+        / "patches"
+        / "series"
+        / "02-models/deepseek_v4/deepseek-v4-model-and-quant.patch"
     )
     text = patch.read_text(encoding="utf-8")
     assert "+++ b/vllm/models/deepseek_v4/nvidia/model.py" in text
-    hook = text[text.index("+        if (\n") :]
-    hook = hook[: hook.index("+            self.gate.out_dtype = None\n")]
+    hook_end = text.index("+            self.gate.out_dtype = None\n")
+    hook_start = text.rindex("+        if (\n", 0, hook_end)
+    hook = text[hook_start:hook_end]
     for cond in (
         "current_platform.is_musa()",
         "not self.use_native_mega_moe",

@@ -9,7 +9,9 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0091-perf-reuse-common-GDN-full-decode-metadata.patch"
+    / "01-components"
+    / "mamba"
+    / "gdn-and-mamba-attention-backends.patch"
 )
 
 
