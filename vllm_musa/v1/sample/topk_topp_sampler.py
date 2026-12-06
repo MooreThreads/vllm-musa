@@ -46,6 +46,26 @@ _QWEN_LEGACY_UNFILTERED_GUMBEL_MIN_OFFSET = 64
 _MUSA_QWEN_SHARDED_MIN_BATCH = 32
 
 
+def configure_v1_runner_sampler(runner: Any, vllm_config: Any) -> bool:
+    """Bind the MUSA optimization contract onto a V1 GPUModelRunner sampler."""
+    contract = resolve_optimization_contract(
+        vllm_config,
+        is_pooling_model=bool(getattr(runner, "is_pooling_model", False)),
+    )
+    use_legacy_fast_sampling = current_platform.is_musa() and contract.prefers(
+        OptimizationFeature.QWEN_LEGACY_SAMPLING
+    )
+    runner.sampler._musa_legacy_fast_sampling = use_legacy_fast_sampling
+    runner.sampler._musa_optimization_contract = contract
+    runner.sampler.topk_topp_sampler._musa_optimization_contract = contract
+    return use_legacy_fast_sampling
+
+
+def reset_v1_sharded_logits(sampler: Any) -> None:
+    """Clear per-step V1 sharded-logits state on the sampler."""
+    sampler._musa_qwen_sharded_logits = False
+
+
 def _is_qwen_sampler_vocab(logits: torch.Tensor) -> bool:
     """Limit scalar sampler specializations to validated Qwen vocabularies."""
     return logits.ndim == 2 and logits.shape[1] in _MUSA_QWEN_SAMPLER_VOCAB_SIZES

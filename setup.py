@@ -578,10 +578,11 @@ class _CustomBuildExt(BuildExtension):
         head_drifted = bool(head_sha and head_sha != git_tag)
         if is_dirty or head_drifted:
             raise RuntimeError(
-                f"{repo_path} has local modifications or commits (HEAD={head_sha[:12] or 'none'}, "
-                f"expected={git_tag[:12]}). Refusing to overwrite; build with "
-                "SKIP_THIRD_PARTY=1 to keep your tree or set "
-                "VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY=1 to discard changes."
+                f"{repo_path} has local modifications or commits "
+                f"(HEAD={head_sha[:12] or 'none'}, expected={git_tag[:12]}). "
+                "Refusing to overwrite; build with SKIP_THIRD_PARTY=1 to keep "
+                "your tree or set VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY=1 to "
+                "discard changes."
             )
 
     @staticmethod

@@ -445,3 +445,137 @@ def should_use_native_quantized_piecewise_op(owner: Any) -> bool:
     except Exception:
         vllm_config = None
     return should_route_quantized_piecewise_ops_native(vllm_config)
+
+
+def sparse_indexer_context_threshold(vllm_config: Any) -> int:
+    """Return V2 sparse-indexer candidate context cutoff, or zero if unspecialized."""
+    return deepseek_v41_indexer_context_threshold(vllm_config)
+
+
+def async_prefill_queue_fence_fn(vllm_config: Any):
+    """Return the step-sync predicate when async prefill queue fencing is required."""
+    if deepseek_v4_mtp_async_prefill_queue_fence_enabled(vllm_config):
+        return deepseek_v4_mtp_prefill_step_requires_sync
+    return False
+
+
+def extra_kv_cache_headroom_reserve_bytes(vllm_config: Any) -> int:
+    """Return model-specific KV-cache scratch headroom bytes to reserve on MUSA."""
+    config = getattr(getattr(vllm_config, "model_config", None), "hf_config", None)
+    architectures = set(getattr(config, "architectures", None) or ())
+    if not any("DeepseekV4" in architecture for architecture in architectures):
+        return 0
+    spec_config = getattr(vllm_config, "speculative_config", None)
+    if spec_config is None or getattr(spec_config, "num_speculative_tokens", 0) <= 0:
+        return 0
+    if getattr(vllm_config.parallel_config, "tensor_parallel_size", 1) != 8:
+        return 0
+
+    model_config = vllm_config.model_config
+    scheduler_config = vllm_config.scheduler_config
+    cache_config = vllm_config.cache_config
+    num_layers = model_config.get_num_layers(vllm_config.parallel_config)
+    sparse_layers = sum(
+        1
+        for layer_idx in range(num_layers)
+        if layer_idx >= getattr(config, "first_k_dense_replace", num_layers)
+        and (layer_idx + 1) % max(1, getattr(config, "k_dense_replace", 1)) != 0
+    )
+    if sparse_layers == 0:
+        return 0
+
+    max_tokens = scheduler_config.max_num_batched_tokens
+    compress_ratio = 4
+    top_k = getattr(config, "index_topk", 2048)
+    window_size = getattr(config, "sliding_window", 0) or 0
+    combined_topk = ((top_k + window_size + 127) // 128) * 128
+    max_model_len = model_config.max_model_len
+    n = (max_model_len + compress_ratio - 1) // compress_ratio
+    m = n + window_size + max_tokens
+    head_dim = getattr(config, "kv_lora_rank", 512)
+
+    per_layer_bytes = max_tokens * combined_topk * 4 + max_tokens * m * head_dim * 2
+    return int(per_layer_bytes * sparse_layers * cache_config.gpu_memory_utilization)
+
+
+def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
+    """Return whether MUSA V2 dummy-decode kernel warmup must be skipped."""
+    if getattr(vllm_config.device_config, "device_type", None) != "musa":
+        return False
+    hf_config = getattr(vllm_config.model_config, "hf_config", None)
+    return getattr(hf_config, "model_type", None) in ("qwen3_5", "qwen3_5_moe")
+
+
+def run_musa_pre_input_prep_warmup(
+    worker: Any, cudagraph_capture_sizes: list[int]
+) -> None:
+    """Warm MUSA model-specific decoder kernels before input-prep JIT warmup."""
+    import sys
+
+    kw = sys.modules.get("vllm.model_executor.warmup.kernel_warmup")
+    mhc_warmup = getattr(kw, "deepseek_v4_mhc_warmup", None)
+    if mhc_warmup is not None:
+        mhc_warmup(
+            worker.get_model(),
+            max_tokens=worker.scheduler_config.max_num_batched_tokens,
+            cudagraph_capture_sizes=cudagraph_capture_sizes,
+        )
+
+
+def run_musa_jit_kernel_warmup(worker: Any) -> None:
+    """Warm MUSA model-specific JIT kernels during input-prep warmup."""
+    import sys
+
+    kw = sys.modules.get("vllm.model_executor.warmup.kernel_warmup")
+    qsa_warmup = getattr(kw, "qwen4_exp_qsa_triton_warmup", None)
+    if qsa_warmup is not None:
+        qsa_warmup(worker)
+    sparse_mla_warmup = getattr(kw, "sparse_mla_triton_warmup", None)
+    if sparse_mla_warmup is not None:
+        sparse_mla_warmup(worker)
+
+
+def uniform_sampling_metadata_hints(
+    vocab_size: int,
+    *,
+    no_top_k: bool,
+    all_random: bool,
+    num_reqs: int,
+    top_k_cpu: Any,
+    temperature_cpu: Any,
+) -> tuple[int | None, float | None]:
+    """Return validated CPU uniform top-k and temperature hints for V1 sampling."""
+    import numpy as np
+
+    if num_reqs <= 0 or vocab_size not in (151936, 152064, 248320):
+        return None, None
+
+    uniform_top_k = None
+    if not no_top_k:
+        top_k_slice = top_k_cpu[:num_reqs]
+        candidate_top_k = int(top_k_slice[0])
+        if candidate_top_k == 50 and bool(np.all(top_k_slice == candidate_top_k)):
+            uniform_top_k = candidate_top_k
+
+    uniform_temperature = None
+    if all_random:
+        temp_slice = temperature_cpu[:num_reqs]
+        if bool(np.all(temp_slice == np.float32(1.0))):
+            uniform_temperature = 1.0
+
+    return uniform_top_k, uniform_temperature
+
+
+def requires_eager_mccl_device_init(vllm_config: Any, backend: str) -> bool:
+    """Return whether multi-node PP MCCL init requires an explicit device_id."""
+    if vllm_config is None or backend != "mccl":
+        return False
+    parallel = getattr(vllm_config, "parallel_config", None)
+    if (
+        parallel is None
+        or getattr(parallel, "nnodes", 1) <= 1
+        or getattr(parallel, "pipeline_parallel_size", 1) <= 1
+    ):
+        return False
+    contract = resolve_optimization_contract(vllm_config)
+    return contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)

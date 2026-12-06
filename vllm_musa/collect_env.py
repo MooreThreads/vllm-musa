@@ -372,9 +372,7 @@ def get_patch_report():
     except Exception:
         return None
     n = len(report)
-    active = sum(
-        1 for e in report if e.get("status") in {"side-effect", "applied"}
-    )
+    active = sum(1 for e in report if e.get("status") in {"side-effect", "applied"})
     failures = sum(1 for e in report if e.get("is_failure"))
     lines = [f"{n} object patches: {active} active / {failures} failures"]
     for e in report:

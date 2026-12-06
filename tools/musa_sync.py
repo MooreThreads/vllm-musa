@@ -515,7 +515,9 @@ def _is_layered_series(series_dir: Path | None = None) -> bool:
 
 
 def _series_entry_name(patch: Path, series_dir: Path | None = None) -> str:
-    return build_apply.entry_name(patch, SERIES_DIR if series_dir is None else series_dir)
+    return build_apply.entry_name(
+        patch, SERIES_DIR if series_dir is None else series_dir
+    )
 
 
 def _series_dir_paths() -> tuple[list[Path], tuple[str, str] | None]:
@@ -751,7 +753,11 @@ def _duplicate_bodies(texts: dict[str, bytes]) -> dict[str, str]:
 
 
 def _canonical_form_problem(
-    text: bytes, name: str, duplicates: dict[str, str]
+    text: bytes,
+    name: str,
+    duplicates: dict[str, str],
+    *,
+    layered: bool | None = None,
 ) -> tuple[str, str] | None:
     """The first canonical ``regen`` fixed-point problem in one entry, or None.
 
@@ -790,7 +796,12 @@ def _canonical_form_problem(
             "no `[PATCH] ` subject prefix: `regen` writes one",
         )
     slug = _git_slug(_decode_header_word(subject[len(_TITLE_PREFIX) :]))
-    if _is_layered_series():
+    use_layered = (
+        any(name.startswith(t + "/") for t in manifest.TIERS)
+        if layered is None
+        else layered
+    )
+    if use_layered:
         try:
             _subj, body = manifest._mailbox_message(text.decode("utf-8", "replace"))
             trailer = manifest.series_trailer(body)
@@ -1327,7 +1338,9 @@ def _series_format_rows(
     names = {patch: _series_entry_name(patch) for patch in paths}
     first_upstream = next((patch for patch in paths if _is_upstream_entry(patch)), None)
     for patch in paths:
-        problem = _entry_name_problem(_series_entry_name(patch)) or _read_entry(patch, texts)
+        problem = _entry_name_problem(_series_entry_name(patch)) or _read_entry(
+            patch, texts
+        )
         if problem is not None:
             status[names[patch]] = problem
     order = [names[patch] for patch in paths]
@@ -1342,7 +1355,9 @@ def _series_format_rows(
             problem = (
                 _mailbox_form_problem(text)
                 or _series_entry_problem(text, unresolved.get(name, []))
-                or _canonical_form_problem(text, name, duplicates)
+                or _canonical_form_problem(
+                    text, name, duplicates, layered=_is_layered_series()
+                )
                 or _group_problem(patch, text, patch == first_upstream)
             )
             if problem is None:
@@ -1488,9 +1503,17 @@ def _round_trip_rows_in(
                 "--round-trip",
             )
         ]
+    sdir = SERIES_DIR
+    if paths and not paths[0].is_relative_to(SERIES_DIR):
+        sdir = next(
+            (p for p in paths[0].parents if (p / "series").is_file()),
+            paths[0].parent,
+        )
     staged = tmp / "staged"
     staged.mkdir()
-    generated, error = _format_series(repo, base, staged)
+    generated, error = _format_series(
+        repo, base, staged, layered=_is_layered_series(sdir)
+    )
     if error:
         return [("series replay", "round-trip-dirty", error)]
     if not generated:
@@ -1551,7 +1574,7 @@ def _round_trip_rows_in(
         ]
     rows: list[tuple[str, str, str]] = []
     for entry, regen in zip(paths, generated):
-        name = _series_entry_name(entry)
+        name = _series_entry_name(entry, sdir)
         regen_name = _series_entry_name(regen, staged)
         want, got = entry.read_bytes(), regen.read_bytes()
         if name == regen_name and want == got:
@@ -1925,9 +1948,17 @@ def _layered_numbering_rows(rows) -> list[tuple[str, str, str]]:
     return out
 
 
-def _numbering_rows(rows) -> list[tuple[str, str, str]]:
-    """``_series_numbering_rows`` per directory (or tier-order check in layered mode)."""
-    if _is_layered_series():
+def _rows_are_layered(rows, layered: bool | None) -> bool:
+    if layered is not None:
+        return layered
+    return bool(rows) and any(
+        any(name.startswith(t + "/") for t in manifest.TIERS) for name, _, _ in rows
+    )
+
+
+def _numbering_rows(rows, *, layered: bool | None = None) -> list[tuple[str, str, str]]:
+    """``_series_numbering_rows`` per directory (or tier-order check)."""
+    if _rows_are_layered(rows, layered):
         return _layered_numbering_rows(rows)
     prefix = manifest.UPSTREAM_SUBDIR + "/"
     out = _series_numbering_rows([r for r in rows if not r[0].startswith(prefix)])
@@ -1943,13 +1974,13 @@ def _numbering_rows(rows) -> list[tuple[str, str, str]]:
     return out
 
 
-def _numbering_line(rows, number_rows) -> str | None:
+def _numbering_line(rows, number_rows, *, layered: bool | None = None) -> str | None:
     """The series-level numbering verdict, or None when there is nothing to report."""
     if number_rows:
         return f"--- numbering: {len(number_rows)} problem(s) ---"
     if not rows or any(status in _SERIES_FATAL for _, status, _ in rows):
         return None
-    if _is_layered_series():
+    if _rows_are_layered(rows, layered):
         counts = []
         for tier in manifest.TIERS:
             n = sum(1 for name, _, _ in rows if name.startswith(tier + "/"))
@@ -1987,8 +2018,7 @@ def _series_file_names() -> set[str]:
                 if p.is_file()
             }
             names |= {
-                _series_entry_name(p)
-                for p in build_apply.series_files(SERIES_DIR)
+                _series_entry_name(p) for p in build_apply.series_files(SERIES_DIR)
             }
         else:
             names = {p.name for p in SERIES_DIR.iterdir() if p.is_file()}
@@ -2019,10 +2049,11 @@ def _entry_file_rows(
     seen: dict[str, tuple[str, str, str]] = {}
     order_names: list[str] = []
     for row in rows:
-        if (SERIES_DIR / row[0]).is_file() or row[0] in _series_file_names():
-            if row[0] not in seen:
-                order_names.append(row[0])
-                seen[row[0]] = row
+        if ((SERIES_DIR / row[0]).is_file() or row[0] in _series_file_names()) and row[
+            0
+        ] not in seen:
+            order_names.append(row[0])
+            seen[row[0]] = row
     if _is_layered_series():
         return [seen[name] for name in order_names]
     return [seen[name] for name in sorted(seen)]
@@ -2070,7 +2101,7 @@ def _print_series_section(
         print(f"  {status:<14} {name}")
         if detail:
             print(f"                 {detail}")
-    line = _numbering_line(counted, number_rows)
+    line = _numbering_line(counted, number_rows, layered=_is_layered_series())
     if line:
         print(line)
 
@@ -2105,7 +2136,7 @@ def cmd_check_series(args) -> int:
     # skip the series-level rows the deep modes can add (see _entry_file_rows);
     # the verdict below still fails on every row.
     entries = _entry_file_rows(rows)
-    number_rows = _numbering_rows(entries)
+    number_rows = _numbering_rows(entries, layered=_is_layered_series())
     bad = [r for r in rows if r[1] != "clean"]
     if any(status in _SERIES_FATAL for _, status, _ in rows):
         print(f"=== musa_sync check-series: {SERIES_DIR} cannot be gated ===")
@@ -2154,7 +2185,7 @@ def cmd_verify(args) -> int:
     finally:
         if temp:
             shutil.rmtree(clone.parent, ignore_errors=True)
-    number_rows = _numbering_rows(fmt_rows)
+    number_rows = _numbering_rows(fmt_rows, layered=_is_layered_series())
     fmt_bad = [r for r in fmt_rows if r[1] != "clean"]
     bad = [r for r in rows if r[2] in _BAD]
     n_clean = sum(1 for r in rows if r[2] == "clean")
@@ -2366,7 +2397,9 @@ def cmd_regen(args) -> int:
             fixes = [
                 p.relative_to(staged).as_posix()
                 for p in generated
-                if p.relative_to(staged).as_posix().startswith(manifest.UPSTREAM_TIER + "/")
+                if p.relative_to(staged)
+                .as_posix()
+                .startswith(manifest.UPSTREAM_TIER + "/")
                 and not (SERIES_DIR / p.relative_to(staged)).is_file()
                 and not manifest.parse_upstream_pick(p.read_bytes()).commits
             ]
@@ -2379,7 +2412,8 @@ def cmd_regen(args) -> int:
             shutil.copyfile(staged / "series", SERIES_DIR / "series")
             keep_set = set(rel_paths)
             stale = [
-                p for p in existing_patches
+                p
+                for p in existing_patches
                 if p.relative_to(SERIES_DIR).as_posix() not in keep_set
             ]
             for patch in stale:
@@ -2389,7 +2423,10 @@ def cmd_regen(args) -> int:
                     sub.rmdir()
         else:
             groups = (
-                (staged / manifest.UPSTREAM_SUBDIR, SERIES_DIR / manifest.UPSTREAM_SUBDIR),
+                (
+                    staged / manifest.UPSTREAM_SUBDIR,
+                    SERIES_DIR / manifest.UPSTREAM_SUBDIR,
+                ),
                 (staged, SERIES_DIR),
             )
             for src, _ in groups:
@@ -2402,7 +2439,9 @@ def cmd_regen(args) -> int:
                     )
                     return 1
 
-            known = {p.name for p in (SERIES_DIR / manifest.UPSTREAM_SUBDIR).glob("*.patch")}
+            known = {
+                p.name for p in (SERIES_DIR / manifest.UPSTREAM_SUBDIR).glob("*.patch")
+            }
             fixes = [
                 f"{manifest.UPSTREAM_SUBDIR}/{p.name}"
                 for p in sorted((staged / manifest.UPSTREAM_SUBDIR).glob("*.patch"))
@@ -2428,13 +2467,18 @@ def cmd_regen(args) -> int:
             up_dir = SERIES_DIR / manifest.UPSTREAM_SUBDIR
             if up_dir.is_dir() and not any(up_dir.iterdir()):
                 up_dir.rmdir()
+        manifest.ENTRIES[:] = (
+            manifest._series_entries() + manifest._module_entries() + manifest._CAT6
+        )
 
     upstream_label = (
         manifest.UPSTREAM_TIER
         if (SERIES_DIR / "series").is_file()
         else manifest.UPSTREAM_SUBDIR
     )
-    upstream_note = f" ({upstream_count} in {upstream_label}/)" if upstream_count else ""
+    upstream_note = (
+        f" ({upstream_count} in {upstream_label}/)" if upstream_count else ""
+    )
     print(
         f"regenerated {len(generated)} contiguous patches{upstream_note} in "
         f"{SERIES_DIR} from vllm@{target}..HEAD; pruned {len(stale)} stale files"
@@ -2482,7 +2526,9 @@ def _group_problem(patch: Path, text: bytes, first: bool) -> tuple[str, str] | N
     """A MUSA entry is no cherry-pick, and ``upstream/`` starts with one; a later
     entry there without one is a MUSA fix for the upstream commit before it."""
     picked = manifest.parse_upstream_pick(text).commits
-    up_label = manifest.UPSTREAM_TIER if _is_layered_series() else manifest.UPSTREAM_SUBDIR
+    up_label = (
+        manifest.UPSTREAM_TIER if _is_layered_series() else manifest.UPSTREAM_SUBDIR
+    )
     if _is_upstream_entry(patch):
         if first and not picked:
             return (
@@ -2505,10 +2551,20 @@ def _group_problem(patch: Path, text: bytes, first: bool) -> tuple[str, str] | N
 def _render_series_manifest(rel_paths: list[str]) -> str:
     """Render the Quilt-style ``series/series`` manifest with tier section headers."""
     headers = {
-        "00-foundation": "# 00-foundation: build/ABI, platform, distributed, compile/graph, generic runner hooks",
-        "01-components": "# 01-components: operator & subsystem hooks (attention, moe, quantization, mamba, spec_decode)",
-        "02-models": "# 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)",
-        "99-upstream": "# 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)",
+        "00-foundation": (
+            "# 00-foundation: build/ABI, platform, distributed, compile/graph, "
+            "generic runner hooks"
+        ),
+        "01-components": (
+            "# 01-components: operator & subsystem hooks (attention, moe, "
+            "quantization, mamba, spec_decode)"
+        ),
+        "02-models": (
+            "# 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)"
+        ),
+        "99-upstream": (
+            "# 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)"
+        ),
     }
     lines = ["# vLLM-MUSA build-time patch series (Quilt manifest)"]
     current_tier = None
@@ -2582,7 +2638,7 @@ def _format_layered_series(
             return [], f"`regen` (git format-patch) failed: {_git_first_error(r)}"
         dest = staged / trailer
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Preserve raw bytes from git format-patch via raw_dir to avoid text re-encoding drift
+        # Preserve raw bytes from git format-patch via raw_dir without re-encoding.
         step_dir = raw_dir / str(idx)
         step_dir.mkdir(parents=True, exist_ok=True)
         r_file = _git(
@@ -2612,7 +2668,7 @@ def _format_layered_series(
 
 
 def _format_series(
-    repo: Path, base: str, staged: Path
+    repo: Path, base: str, staged: Path, *, layered: bool | None = None
 ) -> tuple[list[Path], str | None]:
     """Write what ``regen`` writes for ``base..HEAD`` of ``repo`` into ``staged``."""
     log = _git(repo, "log", "--reverse", "--format=%H%x1f%B%x1e", f"{base}..HEAD")
@@ -2624,7 +2680,8 @@ def _format_series(
             if sep:
                 commit_list.append(sha.strip())
                 trailers.append(manifest.series_trailer(body.splitlines()))
-        if commit_list and (any(trailers) or _is_layered_series()):
+        use_layered = _is_layered_series() if layered is None else layered
+        if commit_list and (any(trailers) or use_layered):
             return _format_layered_series(repo, base, staged, commit_list, trailers)
 
     split = _split_stack(repo, base)

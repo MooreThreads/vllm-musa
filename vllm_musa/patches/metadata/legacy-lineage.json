@@ -5,7 +5,8 @@
       "legacy_id": "0065",
       "disposition": "superseded",
       "owners": [
-        "0165"
+        "01-components/attention/triton-attention-ops.patch",
+        "02-models/deepseek_v4/deepseek-v32-triton-kernels.patch"
       ],
       "rationale": "Compiler fix provides the final Triton grouping directly.",
       "validation_required": "No separate intermediate patch; test Triton compilation."
@@ -35,7 +36,7 @@
       "legacy_id": "0090",
       "disposition": "folded",
       "owners": [
-        "0014"
+        "02-models/deepseek_v4/deepseek-v4-attention.patch"
       ],
       "rationale": "DeepSeek-V4 attention owns small-M FP32 score GEMM dispatch.",
       "validation_required": "Check the model score path on MUSA."
@@ -44,7 +45,7 @@
       "legacy_id": "0093",
       "disposition": "folded",
       "owners": [
-        "0131"
+        "02-models/deepseek_v4/deepseek-v4-compressor-and-ops.patch"
       ],
       "rationale": "Sparse-compressor adaptation owns C4 indexer compression.",
       "validation_required": "Check DeepSeek-V4 C4 on MUSA."
@@ -60,7 +61,7 @@
       "legacy_id": "0114",
       "disposition": "superseded",
       "owners": [
-        "0156"
+        "00-foundation/csrc-native-cuda-view.patch"
       ],
       "rationale": "Regular-ABI MUSA view implementation and registration replace the old CUDA view source.",
       "validation_required": "Native build/import and pinned-memory CPU-offload view smoke."
@@ -69,7 +70,7 @@
       "legacy_id": "0115",
       "disposition": "folded",
       "owners": [
-        "0061"
+        "00-foundation/csrc-cuda-compat-and-type-convert.patch"
       ],
       "rationale": "Regular-ABI MoE build adaptation owns relocated helper includes.",
       "validation_required": "Native extension build."
@@ -85,7 +86,7 @@
       "legacy_id": "0118",
       "disposition": "folded",
       "owners": [
-        "0103"
+        "00-foundation/triton-and-tilelang-utils.patch"
       ],
       "rationale": "Triton and Gluon import compatibility lives in the current guard.",
       "validation_required": "Import with the installed Triton distribution."
@@ -101,7 +102,7 @@
       "legacy_id": "0126",
       "disposition": "folded",
       "owners": [
-        "0108"
+        "01-components/spec_decode/rejection-sampler.patch"
       ],
       "rationale": "Chained rejection predicate is part of scalarized rejection.",
       "validation_required": "Speculative rejection test on MUSA."
@@ -110,7 +111,7 @@
       "legacy_id": "0129",
       "disposition": "folded",
       "owners": [
-        "0108"
+        "01-components/spec_decode/rejection-sampler.patch"
       ],
       "rationale": "Stochastic rejection predicate is part of scalarized rejection.",
       "validation_required": "Speculative rejection test on MUSA."
@@ -140,7 +141,7 @@
       "legacy_id": "0140",
       "disposition": "folded",
       "owners": [
-        "0130"
+        "01-components/mamba/mamba2-ssd-kernels-and-mixer.patch"
       ],
       "rationale": "SSD shape-key pruning and tile selection share the fixed autotune contract.",
       "validation_required": "SSD shape and model test."
@@ -149,7 +150,7 @@
       "legacy_id": "0148",
       "disposition": "folded",
       "owners": [
-        "0030"
+        "01-components/spec_decode/spec-decode-proposers.patch"
       ],
       "rationale": "MTP metadata ownership is in the current proposer.",
       "validation_required": "Async MTP lifecycle test."
@@ -165,7 +166,8 @@
       "legacy_id": "0161",
       "disposition": "folded",
       "owners": [
-        "0167"
+        "01-components/attention/sparse-attn-indexer.patch",
+        "02-models/deepseek_v4/deepseek-v4-attention.patch"
       ],
       "rationale": "Attention-layer adaptation owns the learned decode graph guard.",
       "validation_required": "Captured DeepSeek-V4 learned-indexer decode."
@@ -174,8 +176,8 @@
       "legacy_id": "0162",
       "disposition": "folded",
       "owners": [
-        "0013",
-        "0079"
+        "01-components/attention/sparse-attn-indexer.patch",
+        "01-components/attention/mla-indexer-and-candidates.patch"
       ],
       "rationale": "Sparse indexer and MLA indexer own learned paged-MQA decode.",
       "validation_required": "Captured DeepSeek-V4 paged-MQA decode."
@@ -191,7 +193,7 @@
       "legacy_id": "0177",
       "disposition": "superseded",
       "owners": [
-        "0183"
+        "01-components/attention/sparse-attn-indexer.patch"
       ],
       "rationale": "Staged indexer dispatch directly replaces the intermediate top-k selector.",
       "validation_required": "No separate intermediate patch; test staged indexer on MUSA."

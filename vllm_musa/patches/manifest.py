@@ -200,7 +200,9 @@ def _discover_series_paths(series_dir: Path) -> list[Path]:
     manifest_file = series_dir / "series"
     if manifest_file.is_file():
         out: list[Path] = []
-        for raw in manifest_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        for raw in manifest_file.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
             line = raw.strip()
             if line and not line.startswith("#"):
                 out.append(series_dir / line)

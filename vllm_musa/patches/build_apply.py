@@ -23,6 +23,7 @@ path before ``vllm_musa`` is installed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import subprocess
@@ -92,9 +93,7 @@ def _worktree_state(repo: Path) -> tuple[str, str] | None:
     return head.stdout.strip(), h.hexdigest()
 
 
-def _stamp_matches(
-    repo: Path, patches: list[Path], series_dir: Path | None
-) -> bool:
+def _stamp_matches(repo: Path, patches: list[Path], series_dir: Path | None) -> bool:
     git_dir = _git_dir(repo)
     if git_dir is None:
         return False
@@ -117,9 +116,7 @@ def _stamp_matches(
     )
 
 
-def _write_stamp(
-    repo: Path, patches: list[Path], series_dir: Path | None
-) -> None:
+def _write_stamp(repo: Path, patches: list[Path], series_dir: Path | None) -> None:
     git_dir = _git_dir(repo)
     if git_dir is None or not git_dir.is_dir():
         return
@@ -133,13 +130,11 @@ def _write_stamp(
         "series_sha256": _series_digest(patches, series_dir),
         "worktree_sha256": tree_digest,
     }
-    try:
+    with contextlib.suppress(OSError):
         (git_dir / STAMP_FILENAME).write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-    except OSError:
-        pass
 
 
 def apply_patch(

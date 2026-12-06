@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: route Mamba2 SSD to FlashInfer and adapt Triton SSD
+ chunk scan
+
+Musa-Series: 01-components/mamba/mamba2-ssd-kernels-and-mixer.patch
+---
+ .../layers/mamba/mamba_mixer2.py              |  7 ++
+ .../layers/mamba/ops/ssd_chunk_scan.py        | 87 +++++++++++++++++--
+ .../layers/mamba/ops/ssd_combined.py          | 36 ++++++++
+ 3 files changed, 123 insertions(+), 7 deletions(-)
+
+diff --git a/vllm/model_executor/layers/mamba/mamba_mixer2.py b/vllm/model_executor/layers/mamba/mamba_mixer2.py
+index 88170321fe..86042e389d 100644
+--- a/vllm/model_executor/layers/mamba/mamba_mixer2.py
++++ b/vllm/model_executor/layers/mamba/mamba_mixer2.py
+@@ -696,6 +696,7 @@ class MambaMixer2(MambaBase, PluggableLayer):
+                     dt_softplus=True,
+                     dt_limit=(0.0, float("inf")),
+                     state_dtype=ssm_state_dtype,
++                    backend=self.mamba_config.backend.value,
+                 )
+             except Exception:
+                 logger.warning(
+@@ -775,6 +776,11 @@ class MambaMixer2(MambaBase, PluggableLayer):
+         if attn_metadata is None:
+             # V1 profile run -- warm up SSD kernels so that autotuning
+             # completes before SSM cache allocation.
++            if current_platform.is_musa():
++                # The caller consumes the supplied output buffer, not this
++                # method's return value, so initialize it before the profiling
++                # forward leaves it at whatever the allocator handed back.
++                output.zero_()
+             self._warmup_ssd_kernels(projected_states)
+             hidden_states_B_C = (
+                 hidden_states_B_C.transpose(0, 1).clone().transpose(0, 1)
+@@ -870,6 +876,7 @@ class MambaMixer2(MambaBase, PluggableLayer):
+                 dt_limit=(0.0, float("inf")),
+                 out=preallocated_ssm_out_p.view(num_prefill_tokens, -1, self.head_dim),
+                 state_dtype=ssm_state.dtype,
++                backend=self.mamba_config.backend.value,
+             )
+ 
+             # update ssm states
+diff --git a/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py b/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
+index 237dd33b52..680f578b15 100644
+--- a/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
++++ b/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
+@@ -35,8 +35,49 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
+     ]
+ 
+ 
+-@triton.autotune(
+-    configs=_drop_racy_wgmma_configs(
++from vllm.triton_utils.musa import is_musa_triton_32
++
++
++def _musa_ssd_early_config_prune(configs, named_args, **kwargs):
++    """Select the wider tile only for the verified Nemotron SSD shape."""
++    if not is_musa_triton_32():
++        return configs
++    args = {**named_args, **kwargs}
++    is_nemotron_shape = (
++        args.get("chunk_size") == 128
++        and args.get("hdim") == 64
++        and args.get("dstate") == 128
++        and args.get("nheads_ngroups_ratio") == 8
++    )
++    tile = 32 if is_nemotron_shape else 16
++    return [
++        config
++        for config in configs
++        if config.kwargs["BLOCK_SIZE_M"] == tile
++        and config.kwargs["BLOCK_SIZE_N"] == tile
++    ]
++
++
++def _ssd_autotune_configs():
++    # MUSA Triton 3.2.x cannot compile the
++    # broad upstream autotune search. That stack pins two tiles and
++    # _musa_ssd_early_config_prune picks one by shape, while CUDA/ROCm and
++    # newer Triton keep the upstream search.
++
++    if is_musa_triton_32():
++        return [
++            triton.Config(
++                {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 16, "BLOCK_SIZE_K": 32},
++                num_stages=1,
++                num_warps=2,
++            ),
++            triton.Config(
++                {"BLOCK_SIZE_M": 32, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 32},
++                num_stages=1,
++                num_warps=8,
++            ),
++        ]
++    return _drop_racy_wgmma_configs(
+         [
+             # =================================================================
+             # Higher warp count configs for better latency hiding
+@@ -164,8 +205,21 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
+                 num_warps=2,
+             ),
+         ]
+-    ),
+-    key=["chunk_size", "hdim", "dstate", "IS_CAUSAL"],
++    )
++
++
++def _ssd_autotune_kwargs():
++    if is_musa_triton_32():
++        return {
++            "key": ["chunk_size", "hdim", "dstate", "nheads_ngroups_ratio", "IS_CAUSAL"],
++            "prune_configs_by": {"early_config_prune": _musa_ssd_early_config_prune},
++        }
++    return {"key": ["chunk_size", "hdim", "dstate", "IS_CAUSAL"]}
++
++
++@triton.autotune(
++    configs=_ssd_autotune_configs(),
++    **_ssd_autotune_kwargs(),
+ )
+ @triton.jit
+ def _chunk_scan_fwd_kernel(
+@@ -222,6 +276,7 @@ def _chunk_scan_fwd_kernel(
+     stride_D_head: tl.constexpr,
+     # Meta-parameters
+     IS_CAUSAL: tl.constexpr,
++    IS_MUSA: tl.constexpr,
+     HAS_D: tl.constexpr,
+     D_HAS_HDIM: tl.constexpr,
+     HAS_Z: tl.constexpr,
+@@ -321,7 +376,11 @@ def _chunk_scan_fwd_kernel(
+             )
+             prev_states = prev_states.to(C_ptr.dtype.element_ty)
+ 
+-        acc = tl.dot(C, prev_states) * scale_m[:, None]
++        if IS_MUSA:
++            acc = tl.dot(C.to(tl.float32), prev_states.to(tl.float32))
++        else:
++            acc = tl.dot(C, prev_states)
++        acc *= scale_m[:, None]
+ 
+     else:
+         prev_states_ptrs = (
+@@ -348,7 +407,10 @@ def _chunk_scan_fwd_kernel(
+                     other=0.0,
+                 )
+                 prev_states = prev_states.to(C_ptr.dtype.element_ty)
+-            acc += tl.dot(C, prev_states)
++            if IS_MUSA:
++                acc += tl.dot(C.to(tl.float32), prev_states.to(tl.float32))
++            else:
++                acc += tl.dot(C, prev_states)
+             C_ptrs += BLOCK_SIZE_K
+             prev_states_ptrs += BLOCK_SIZE_K
+         acc *= scale_m[:, None]
+@@ -488,6 +550,16 @@ def _chunk_scan_fwd(
+         else (0, 0, 0, 0)
+     )
+ 
++    # MUSA Triton 3.2.x requires optional pointer arguments to retain a
++    # concrete pointer type even when the constexpr branch is disabled.
++    initstates_ptr = initial_states
++    if is_musa_triton_32() and initial_states is None:
++        initstates_ptr = states
++        initial_states_strides = states.stride()
++
++    # Keep the BF16 dot lowering scoped to the affected MUSA Triton stack.
++    is_musa = is_musa_triton_32()
++
+     _chunk_scan_fwd_kernel[grid](
+         cb_ptr=cb,
+         x_ptr=x,
+@@ -499,7 +571,7 @@ def _chunk_scan_fwd(
+         C_ptr=C,
+         states_ptr=states,
+         D_ptr=D,
+-        initstates_ptr=initial_states,
++        initstates_ptr=initstates_ptr,
+         cu_chunk_seqlens_ptr=cu_chunk_seqlens,
+         chunk_size=chunk_size,
+         hdim=headdim,
+@@ -538,6 +610,7 @@ def _chunk_scan_fwd(
+         stride_init_states_dstate=initial_states_strides[3],
+         stride_D_head=D.stride(0) if D is not None else 0,
+         IS_CAUSAL=True,
++        IS_MUSA=is_musa,
+         HAS_D=D is not None,
+         D_HAS_HDIM=D.dim() == 2 if D is not None else True,
+         HAS_Z=z is not None,
+diff --git a/vllm/model_executor/layers/mamba/ops/ssd_combined.py b/vllm/model_executor/layers/mamba/ops/ssd_combined.py
+index 581cd8bb6d..34eb89bfb9 100644
+--- a/vllm/model_executor/layers/mamba/ops/ssd_combined.py
++++ b/vllm/model_executor/layers/mamba/ops/ssd_combined.py
+@@ -174,6 +174,7 @@ def mamba_chunk_scan_combined_varlen(
+     dt_limit=(0.0, float("inf")),
+     return_intermediate_states=False,
+     state_dtype=None,
++    backend=None,
+ ):
+     """Argument:
+         x: (seqlen, nheads, headdim)
+@@ -200,6 +201,41 @@ def mamba_chunk_scan_combined_varlen(
+     assert cu_seqlens is not None, "cu_seqlens must be provided assuming varlen input"
+     assert seq_idx is not None
+ 
++    if (
++        x.device.type == "musa"
++        and backend == "flashinfer"
++        and not return_intermediate_states
++    ):
++        # MATE's packed SSD pipeline behind flashinfer.mamba. Arguments are
++        # forwarded by name: MATE and upstream FlashInfer order
++        # `initial_states` / `dt_softplus` / `dt_limit` differently. A
++        # checkpointed prefill keeps the reference path; its per-chunk states
++        # feed `store_prefill_checkpoint` in vLLM's own layout.
++        from flashinfer.mamba.ssd_combined import (
++            ssd_combined_fwd_varlen as flashinfer_ssd_combined_fwd_varlen,
++        )
++
++        return flashinfer_ssd_combined_fwd_varlen(
++            x=x,
++            dt=dt,
++            A=A,
++            B=B,
++            C=C,
++            chunk_size=chunk_size,
++            cu_seqlens=cu_seqlens,
++            cu_chunk_seqlens=cu_chunk_seqlens,
++            last_chunk_indices=last_chunk_indices,
++            seq_idx=seq_idx,
++            out=out,
++            D=D,
++            z=z,
++            dt_bias=dt_bias,
++            initial_states=initial_states,
++            dt_softplus=dt_softplus,
++            dt_limit=dt_limit,
++            state_dtype=state_dtype,
++        )
++
+     varlen_states = _mamba_chunk_scan_combined_fwd(
+         x,
+         dt,

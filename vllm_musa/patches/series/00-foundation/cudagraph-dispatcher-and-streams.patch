@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: select MUSA-owned graph capture streams and batch
+ descriptors
+
+Musa-Series: 00-foundation/cudagraph-dispatcher-and-streams.patch
+---
+ vllm/compilation/cuda_graph.py        |  9 ++++-
+ vllm/forward_context.py               |  1 +
+ vllm/v1/cudagraph_dispatcher.py       | 56 +++++++++++++++++++++++++--
+ vllm/v1/worker/encoder_cudagraph.py   | 39 +++++++++++++++++--
+ vllm/v1/worker/gpu/cudagraph_utils.py | 29 +++++++++++++-
+ 5 files changed, 124 insertions(+), 10 deletions(-)
+
+diff --git a/vllm/compilation/cuda_graph.py b/vllm/compilation/cuda_graph.py
+index 2dea34e0ff..887836623b 100644
+--- a/vllm/compilation/cuda_graph.py
++++ b/vllm/compilation/cuda_graph.py
+@@ -314,7 +314,14 @@ class CUDAGraphWrapper:
+                 with torch.cuda.graph(
+                     cudagraph,
+                     pool=graph_pool,
+-                    stream=current_stream(),
++                    # torch_musa selects a dedicated non-default capture
++                    # stream when stream is None. Capturing on the current
++                    # default stream raises in MUSA graph capture.
++                    stream=(
++                        None
++                        if current_platform.device_type == "musa"
++                        else current_stream()
++                    ),
+                 ):
+                     # `output` is managed by pytorch's cudagraph pool
+                     output = self.runnable(*args, **kwargs)
+diff --git a/vllm/forward_context.py b/vllm/forward_context.py
+index 9ddc8e9255..23339ae5eb 100644
+--- a/vllm/forward_context.py
++++ b/vllm/forward_context.py
+@@ -55,6 +55,7 @@ class BatchDescriptor:
+     (like fused_moe_lora) whose grid size depends on num_active_loras
+     to be properly captured.
+     """
++    use_sparse_indexer_candidates: bool = True
+ 
+ 
+ def _compute_sp_num_tokens(
+diff --git a/vllm/v1/cudagraph_dispatcher.py b/vllm/v1/cudagraph_dispatcher.py
+index d6abba301a..d260f7c05c 100644
+--- a/vllm/v1/cudagraph_dispatcher.py
++++ b/vllm/v1/cudagraph_dispatcher.py
+@@ -30,8 +30,9 @@ class CudagraphDispatcher:
+     runnable without cudagraph (if the mode does not match or mode is NONE).
+     """
+ 
+-    def __init__(self, vllm_config: VllmConfig):
++    def __init__(self, vllm_config: VllmConfig, for_draft_model: bool = False):
+         self.vllm_config = vllm_config
++        self.for_draft_model = for_draft_model
+         self.compilation_config = vllm_config.compilation_config
+         self.uniform_decode_query_len = 1 + self.vllm_config.num_speculative_tokens
+ 
+@@ -133,9 +134,11 @@ class CudagraphDispatcher:
+         uniform_decode: bool,
+         has_lora: bool,
+         num_active_loras: int = 0,
++        uniform_decode_query_len: int | None = None,
+     ) -> BatchDescriptor:
+         max_num_seqs = self.vllm_config.scheduler_config.max_num_seqs
+-        uniform_decode_query_len = self.uniform_decode_query_len
++        if uniform_decode_query_len is None:
++            uniform_decode_query_len = self.uniform_decode_query_len
+         num_tokens_padded = self._bs_to_padded_graph_size[num_tokens]
+ 
+         if uniform_decode and self.cudagraph_mode.has_mode(CUDAGraphMode.FULL):
+@@ -166,6 +169,8 @@ class CudagraphDispatcher:
+     ):
+         # This should be called only after attention backend is initialized. So we can
+         # get the correct cudagraph mode after backend support is resolved.
++        for key_set in self.cudagraph_keys.values():
++            key_set.clear()
+         self.cudagraph_mode = cudagraph_mode
+ 
+         # Early exit if cudagraphs are disabled
+@@ -228,6 +233,42 @@ class CudagraphDispatcher:
+                     ),
+                 )
+ 
++        if self.for_draft_model and cudagraph_mode.has_full_cudagraphs():
++            max_num_seqs = self.vllm_config.scheduler_config.max_num_seqs
++            assert self.compilation_config.cudagraph_capture_sizes is not None, (
++                "Cudagraph capture sizes must be set when full mode is enabled."
++            )
++            spec_cfg = self.vllm_config.speculative_config
++            if (
++                spec_cfg is not None
++                and not spec_cfg.parallel_drafting
++                and self.vllm_config.num_speculative_tokens >= 2
++            ):
++                target_qdl = 1 + self.vllm_config.num_speculative_tokens
++                max_target_tokens = target_qdl * max_num_seqs
++                target_decode_sizes = [
++                    x
++                    for x in self.compilation_config.cudagraph_capture_sizes
++                    if target_qdl <= x <= max_target_tokens
++                ]
++                capture_sizes_for_draft_model = sorted(
++                    {
++                        self._bs_to_padded_graph_size[
++                            min(target_bs // target_qdl, max_num_seqs)
++                        ]
++                        for target_bs in target_decode_sizes
++                    }
++                )
++                for bs, num_active_loras in product(
++                    capture_sizes_for_draft_model, lora_cases
++                ):
++                    self.add_cudagraph_key(
++                        CUDAGraphMode.FULL,
++                        self._create_padded_batch_descriptor(
++                            bs, True, num_active_loras > 0, num_active_loras, 1
++                        ),
++                    )
++
+         self.keys_initialized = True
+ 
+     def dispatch(
+@@ -238,6 +279,7 @@ class CudagraphDispatcher:
+         num_active_loras: int = 0,
+         valid_modes: AbstractSet[CUDAGraphMode] | None = None,
+         invalid_modes: AbstractSet[CUDAGraphMode] | None = None,
++        uniform_decode_query_len: int | None = None,
+     ) -> tuple[CUDAGraphMode, BatchDescriptor]:
+         """Given conditions(e.g.,batch descriptor and if using piecewise only),
+         dispatch to a cudagraph runtime mode and the valid batch descriptor.
+@@ -297,9 +339,15 @@ class CudagraphDispatcher:
+                 )
+                 effective_num_active_loras = self.vllm_config.lora_config.max_loras + 1
+ 
+-        normalized_uniform = uniform_decode and self.cudagraph_mode.separate_routine()
++        normalized_uniform = uniform_decode and (
++            self.cudagraph_mode.separate_routine() or self.for_draft_model
++        )
+         batch_desc = self._create_padded_batch_descriptor(
+-            num_tokens, normalized_uniform, has_lora, effective_num_active_loras
++            num_tokens,
++            normalized_uniform,
++            has_lora,
++            effective_num_active_loras,
++            uniform_decode_query_len,
+         )
+ 
+         if CUDAGraphMode.FULL in allowed_modes:
+diff --git a/vllm/v1/worker/encoder_cudagraph.py b/vllm/v1/worker/encoder_cudagraph.py
+index 51c832001c..0a193c4d18 100644
+--- a/vllm/v1/worker/encoder_cudagraph.py
++++ b/vllm/v1/worker/encoder_cudagraph.py
+@@ -17,6 +17,7 @@ from vllm.distributed import (
+     tensor_model_parallel_all_gather,
+ )
+ from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.model_executor.models.interfaces import (
+     SupportsEncoderCudaGraph,
+ )
+@@ -205,6 +206,19 @@ class EncoderCudaGraphManager:
+                 budgets.insert(0, 0)
+             self.path_token_budgets[path] = budgets
+ 
++        from vllm.model_executor.layers.attention.mm_encoder_attention import (
++            MMEncoderAttention,
++        )
++        from vllm.v1.attention.backends.registry import AttentionBackendEnum
++
++        # TORCH_SDPA splits variable-length Q/K/V on the host via cu_seqlens.tolist(),
++        # which freezes per-image split boundaries at capture time.
++        self._force_eager = isinstance(model, torch.nn.Module) and any(
++            isinstance(mod, MMEncoderAttention)
++            and mod.attn_backend == AttentionBackendEnum.TORCH_SDPA
++            for mod in model.modules()
++        )
++
+         logger.info(
+             "EncoderCudaGraphManager initialized with paths=%s, "
+             "max_batch_size=%d, max_frames_per_batch=%s, use_dp=%s, "
+@@ -231,7 +245,7 @@ class EncoderCudaGraphManager:
+ 
+     def supports_modality(self, modality: str) -> bool:
+         """Check if a modality is supported by this manager."""
+-        return modality in self.config.modalities
++        return not self._force_eager and modality in self.config.modalities
+ 
+     def is_captured(self) -> bool:
+         """Return whether a CUDA graph pool is active."""
+@@ -245,6 +259,13 @@ class EncoderCudaGraphManager:
+ 
+     def capture(self, graph_pool: Any):
+         """Capture CUDA graphs for every configured path and token budget."""
++        if self._force_eager:
++            logger.info_once(
++                "Skipping vision encoder CUDA graph capture because TORCH_SDPA "
++                "splits variable-length sequences on the host; using eager mode."
++            )
++            return
++
+         self.graph_pool = graph_pool
+ 
+         num_graphs = self.get_num_graphs_to_capture()
+@@ -277,6 +298,8 @@ class EncoderCudaGraphManager:
+         return num_budgets * math.prod(len(axis) for axis in self._capture_axes)
+ 
+     def get_num_graphs_to_capture(self) -> int:
++        if self._force_eager:
++            return 0
+         return sum(
+             self._num_graphs_for_budgets(budgets)
+             for budgets in self.path_token_budgets.values()
+@@ -327,7 +350,17 @@ class EncoderCudaGraphManager:
+         graph = torch.cuda.CUDAGraph()
+         with (
+             torch.inference_mode(),
+-            torch.cuda.graph(graph, pool=self.graph_pool, stream=current_stream()),
++            torch.cuda.graph(
++                graph,
++                pool=self.graph_pool,
++                # torch_musa selects a dedicated non-default capture stream when
++                # stream is None; capturing on the default stream raises.
++                stream=(
++                    None
++                    if current_platform.device_type == "musa"
++                    else current_stream()
++                ),
++            ),
+         ):
+             output = self.model.encoder_cudagraph_forward({**values}, path=path)
+             output_buffer.copy_(output)
+@@ -533,7 +566,7 @@ class EncoderCudaGraphManager:
+                 if path_tokens == 0:
+                     continue
+ 
+-                token_budget = path_budgets[path]
++                token_budget = None if self._force_eager else path_budgets[path]
+                 if token_budget is None:
+                     with torch.inference_mode():
+                         output = self.model.encoder_eager_forward(
+diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
+index 73be62319a..3c54c27f22 100644
+--- a/vllm/v1/worker/gpu/cudagraph_utils.py
++++ b/vllm/v1/worker/gpu/cudagraph_utils.py
+@@ -78,6 +78,7 @@ class BatchExecutionDescriptor:
+     num_active_loras: int = 0
+     # Number of microbatches the batch is split into (DBO). 1 means no splitting.
+     num_ubatches: int = 1
++    use_sparse_indexer_candidates: bool = True
+ 
+ 
+ def make_cudagraph_stats(
+@@ -161,6 +162,15 @@ class CudaGraphManager:
+         self.cudagraph_mode = cudagraph_mode
+         self.decode_query_len = decode_query_len
+         self.varlen_decode = varlen_decode
++        self.sparse_indexer_context_threshold = 0
++        if current_platform.is_out_of_tree() and current_platform.is_musa():
++            from vllm_musa.optimization_contract.policy import (
++                sparse_indexer_context_threshold,
++            )
++
++            self.sparse_indexer_context_threshold = (
++                sparse_indexer_context_threshold(vllm_config)
++            )
+         # DBO supports FULL CUDA graphs only.
+         self.ubatch_runner = ubatch_runner
+ 
+@@ -369,6 +379,11 @@ class CudaGraphManager:
+                     descs_by_mode[mixed_mode].append(ubatch_desc)
+ 
+         for mode, descs in descs_by_mode.items():
++            if self.sparse_indexer_context_threshold:
++                descs.extend(
++                    replace(desc, use_sparse_indexer_candidates=False)
++                    for desc in list(descs)
++                )
+             descs.sort(key=lambda d: d.num_tokens, reverse=True)
+             self._capture_descs[mode] = descs
+ 
+@@ -408,11 +423,17 @@ class CudaGraphManager:
+     def needs_capture(self) -> bool:
+         return len(self._capture_descs) > 0
+ 
+-    def _capture_stream(self, desc: BatchExecutionDescriptor) -> torch.cuda.Stream:
++    def _capture_stream(
++        self, desc: BatchExecutionDescriptor
++    ) -> torch.cuda.Stream | None:
+         """Capture on the stream used by the microbatch threads."""
+         if desc.num_ubatches > 1:
+             assert self.ubatch_runner is not None
+             return self.ubatch_runner.capture_stream
++        # torch_musa.graph uses its own non-default stream when none is
++        # supplied; capturing on the current default stream is unsupported.
++        if current_platform.device_type == "musa":
++            return None
+         return current_stream()
+ 
+     @torch.inference_mode()
+@@ -733,11 +754,15 @@ class ModelCudaGraphManager(CudaGraphManager):
+ 
+             def forward_fn(cg_mode: CUDAGraphMode) -> None:
+                 batch_descriptor = None
+-                if cg_mode == CUDAGraphMode.PIECEWISE:
++                if (
++                    cg_mode == CUDAGraphMode.PIECEWISE
++                    or self.sparse_indexer_context_threshold
++                ):
+                     batch_descriptor = BatchDescriptor(
+                         num_tokens=num_tokens,
+                         has_lora=has_lora,
+                         num_active_loras=desc.num_active_loras,
++                        use_sparse_indexer_candidates=desc.use_sparse_indexer_candidates,
+                     )
+                 with set_forward_context(
+                     attn_metadata,

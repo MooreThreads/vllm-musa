@@ -1,0 +1,279 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: adapt DeepSeek-V4 model, MTP, SwiGLU clamp fusion, and
+ FP8 quant config
+
+Musa-Series: 02-models/deepseek_v4/deepseek-v4-model-and-quant.patch
+---
+ vllm/models/deepseek_v4/nvidia/model.py | 61 +++++++++++++++++--
+ vllm/models/deepseek_v4/nvidia/mtp.py   | 11 +++-
+ vllm/models/deepseek_v4/quant_config.py | 80 ++++++++++++++++++++++++-
+ 3 files changed, 143 insertions(+), 9 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/nvidia/model.py b/vllm/models/deepseek_v4/nvidia/model.py
+index ec7c06de3d..874cb223cc 100644
+--- a/vllm/models/deepseek_v4/nvidia/model.py
++++ b/vllm/models/deepseek_v4/nvidia/model.py
+@@ -174,6 +174,12 @@ class DeepseekV4MLP(nn.Module):
+             disable_tp=is_sequence_parallel,
+             prefix=f"{prefix}.down_proj",
+         )
++        if current_platform.is_musa():
++            from vllm.config import get_current_vllm_config_or_none
++
++            from vllm_musa.optimization_contract import bind_optimization_contract
++
++            bind_optimization_contract(self.down_proj, get_current_vllm_config_or_none())
+         if hidden_act != "silu":
+             raise ValueError(
+                 f"Unsupported activation: {hidden_act}. Only silu is supported for now."
+@@ -185,6 +191,13 @@ class DeepseekV4MLP(nn.Module):
+ 
+     def forward(self, x):
+         gate_up, _ = self.gate_up_proj(x)
++        if isinstance(self.act_fn, SiluAndMulWithClamp):
++            fused_forward = getattr(self.down_proj, "forward_swiglu_clamp", None)
++            if fused_forward is not None:
++                fused_output = fused_forward(gate_up, self.act_fn.swiglu_limit)
++                if fused_output is not None:
++                    return fused_output
++
+         x = self.act_fn(gate_up)
+         x, _ = self.down_proj(x)
+         return x
+@@ -773,6 +786,16 @@ class DeepseekV4MoE(nn.Module):
+                 requires_grad=False,
+             )
+ 
++        if (
++            current_platform.is_musa()
++            and not self.use_native_mega_moe
++            and self.gate.tid2eid is None
++            and self.gate.e_score_correction_bias is not None
++        ):
++            # MUSA: the biased router widens the BF16 gate output itself, which
++            # saves an FP32 cast kernel per layer.
++            self.gate.out_dtype = None
++
+         if config.n_shared_experts is None:
+             self.shared_experts = None
+         else:
+@@ -870,9 +893,20 @@ class DeepseekV4MoE(nn.Module):
+         self.physical_expert_start = self.experts_start_idx
+         self.physical_expert_end = self.experts_end_idx
+ 
++        # MUSA: the shared expert joins the routed FP8 experts as one more expert.
++        musa_shared_fold = False
++        if current_platform.is_musa():
++            from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
++                deepseek_v4_shared_expert_foldable,
++            )
++
++            musa_shared_fold = deepseek_v4_shared_expert_foldable(
++                vllm_config, self, config, quant_config
++            )
++
+         self.experts = FusedMoEFactory(
+             reduce_results=self.reduce_results,
+-            shared_experts=self.shared_experts,
++            shared_experts=None if musa_shared_fold else self.shared_experts,
+             gate=self.gate,
+             num_experts=self.n_routed_experts,
+             top_k=self.n_activated_experts,
+@@ -894,6 +928,12 @@ class DeepseekV4MoE(nn.Module):
+             num_redundant_experts=eplb_config.num_redundant_experts,
+             is_sequence_parallel=self.use_sequence_parallel,
+         )
++        if musa_shared_fold:
++            from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
++                fold_shared_expert,
++            )
++
++            fold_shared_expert(self.experts, self.shared_experts)
+ 
+     def forward(
+         self,
+@@ -1318,8 +1358,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+         # DeepseekV4Attention._run_parallel_input_projections
+         # (compressor kv_score, indexer.weights_proj, indexer.compressor
+         # kv_score). fused_wqa_wkv stays on the default stream.
+-        aux_stream_list = [torch.cuda.Stream() for _ in range(3)]
+-
++        # Disable them on ROCm/XPU because of backend hang issues/no overlap.
++        aux_stream_list = (
++            None
++            if current_platform.is_rocm() or current_platform.is_xpu()
++            else [torch.cuda.Stream() for _ in range(3)]
++        )
+         # Reserved topk indices buffer for all Indexer layers to reuse.
+         self.topk_indices_buffer = torch.empty(
+             vllm_config.scheduler_config.max_num_batched_tokens,
+@@ -1820,7 +1864,16 @@ class DeepseekV4ForCausalLM(
+ 
+         config = vllm_config.model_config.hf_config
+         self.config = config
+-        expert_dtype = getattr(config, "expert_dtype", "fp4")
++        # Some converted FP8 checkpoints omit expert_dtype from hf_config.
++        # The DeepSeek quant config resolves it from hf_overrides, so reuse that
++        # authoritative value instead of silently selecting the FP4 mapper.
++        expert_dtype = getattr(config, "expert_dtype", None)
++        resolved_quant_dtype = getattr(vllm_config.quant_config, "expert_dtype", None)
++        if resolved_quant_dtype in ("fp4", "fp8") and (
++            expert_dtype is None
++            or (expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
++        ):
++            expert_dtype = resolved_quant_dtype
+         if expert_dtype != "fp4":
+             self.hf_to_vllm_mapper = _make_deepseek_v4_weights_mapper(expert_dtype)
+ 
+diff --git a/vllm/models/deepseek_v4/nvidia/mtp.py b/vllm/models/deepseek_v4/nvidia/mtp.py
+index c0f3471dd5..e2f4965ed9 100644
+--- a/vllm/models/deepseek_v4/nvidia/mtp.py
++++ b/vllm/models/deepseek_v4/nvidia/mtp.py
+@@ -412,10 +412,15 @@ class DeepSeekV4MTP(nn.Module):
+         # FP8 experts register ``..._weight_scale_inv`` (block_quant) while
+         # FP4/MXFP4 experts register ``..._weight_scale``. Choose the suffix
+         # for the rename below based on the model's expert dtype.
++        expert_dtype = getattr(self.config, "expert_dtype", None)
++        resolved_quant_dtype = getattr(self.quant_config, "expert_dtype", None)
++        if resolved_quant_dtype in ("fp4", "fp8") and (
++            expert_dtype is None
++            or (expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
++        ):
++            expert_dtype = resolved_quant_dtype
+         expert_scale_suffix = (
+-            ".weight_scale"
+-            if getattr(self.config, "expert_dtype", "fp4") == "fp4"
+-            else ".weight_scale_inv"
++            ".weight_scale" if expert_dtype == "fp4" else ".weight_scale_inv"
+         )
+ 
+         for name, loaded_weight in weights:
+diff --git a/vllm/models/deepseek_v4/quant_config.py b/vllm/models/deepseek_v4/quant_config.py
+index f3aaf72d9b..4f6abeec1e 100644
+--- a/vllm/models/deepseek_v4/quant_config.py
++++ b/vllm/models/deepseek_v4/quant_config.py
+@@ -4,15 +4,18 @@
+ 
+ from __future__ import annotations
+ 
++import copy
+ from typing import TYPE_CHECKING, cast
+ 
++import regex as re
++
+ from vllm.config import get_current_vllm_config
+ from vllm.model_executor.layers.fused_moe import (
+     RoutedExperts,
+     UnquantizedFusedMoEMethod,
+ )
+ from vllm.model_executor.layers.quantization import QuantizationMethods
+-from vllm.model_executor.layers.quantization.fp8 import Fp8Config
++from vllm.model_executor.layers.quantization.fp8 import Fp8Config, Fp8MoEMethod
+ from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
+ from vllm.model_executor.layers.quantization.utils.quant_utils import (
+     is_layer_skipped,
+@@ -51,6 +54,12 @@ class DeepseekV4FP8Config(Fp8Config):
+         self._resolved_expert_dtype: str | None = None
+         self._resolved_moe_quant_algo: str | None = None
+         self._nvfp4_config: ModelOptNvFp4Config | None = None
++        # FP8 routed experts may use a coarser block than the linear layers,
++        # e.g. 128x128 experts converted from MXFP4 beside 32x32 linears.
++        self.expert_weight_block_size: list[int] | None = (
++            list(self.weight_block_size) if self.weight_block_size else None
++        )
++        self._expert_fp8_config: Fp8Config | None = None
+         # ``is_scale_e8m0`` is a property that resolves on first read,
+         # by which time the current vllm_config has been set.
+ 
+@@ -152,7 +161,16 @@ class DeepseekV4FP8Config(Fp8Config):
+         ):
+             return None
+         model_type = getattr(hf_config, "model_type", None)
+-        if model_type == "deepseek_v4" or user_quant == "deepseek_v4_fp8":
++        if (
++            model_type
++            in (
++                "deepseek_v4",
++                "deepseek_v4_text",
++                "deepseek_v41",
++                "deepseek_v41_text",
++            )
++            or user_quant == "deepseek_v4_fp8"
++        ):
+             return "deepseek_v4_fp8"
+         return None
+ 
+@@ -175,6 +193,27 @@ class DeepseekV4FP8Config(Fp8Config):
+             }
+         return cast("DeepseekV4FP8Config", super().from_config(config))
+ 
++    def maybe_update_config(
++        self,
++        model_name: str,
++        hf_config=None,
++        revision: str | None = None,
++    ) -> None:
++        if self.weight_block_size is None:
++            return
++        block = getattr(hf_config, "expert_weight_block_size", None)
++        if block is None:
++            block = _checkpoint_expert_weight_block_size(model_name, revision)
++        if block is not None:
++            self.expert_weight_block_size = [int(b) for b in block]
++
++    def _get_expert_fp8_config(self) -> Fp8Config:
++        if self._expert_fp8_config is None:
++            expert_config = copy.copy(self)
++            expert_config.weight_block_size = list(self.expert_weight_block_size)
++            self._expert_fp8_config = expert_config
++        return self._expert_fp8_config
++
+     def get_quant_method(self, layer, prefix):
+         if isinstance(layer, RoutedExperts):
+             if is_layer_skipped(
+@@ -194,6 +233,43 @@ class DeepseekV4FP8Config(Fp8Config):
+                         moe_config=layer.moe_config,
+                     )
+                 return Mxfp4MoEMethod(layer.moe_config)
++            if (
++                self.expert_weight_block_size is not None
++                and self.expert_weight_block_size != self.weight_block_size
++            ):
++                return Fp8MoEMethod(self._get_expert_fp8_config(), layer)
+             # expert_dtype == "fp8": fall through to Fp8Config which
+             # returns Fp8MoEMethod with block-wise float32 scales.
+         return super().get_quant_method(layer, prefix)
++
++
++_EXPERT_W1_WEIGHT = re.compile(r"\.experts\.\d+\.w1\.weight$")
++
++
++def _checkpoint_expert_weight_block_size(
++    model_name: str, revision: str | None
++) -> list[int] | None:
++    """Block shape of a local checkpoint's routed-expert FP8 weights, read
++    from the first expert weight and its scale in the safetensors metadata."""
++    from pathlib import Path
++
++    from vllm.transformers_utils.config import get_safetensors_params_metadata
++
++    if not Path(model_name).is_dir():
++        return None
++    try:
++        metadata = get_safetensors_params_metadata(model_name, revision=revision)
++    except Exception:
++        return None
++    for name, info in metadata.items():
++        if not _EXPERT_W1_WEIGHT.search(name):
++            continue
++        scale = metadata.get(name[: -len("weight")] + "scale")
++        if scale is None or info.get("dtype") not in ("F8_E4M3", "F8_E5M2"):
++            return None
++        rows, cols = info["shape"]
++        scale_rows, scale_cols = scale["shape"]
++        if rows % scale_rows or cols % scale_cols:
++            return None
++        return [rows // scale_rows, cols // scale_cols]
++    return None

@@ -278,13 +278,13 @@ It prints a row for every entry it does not keep (`--all` lists every entry) and
 
 ```text
 === musa_sync upgrade-plan: 2cf0a6915ce5 -> ced6857afa0e (history: /path/to/vllm) ===
-  drop    upstream  upstream/0001-Core-Fix-ValueError-on-KV-load-failure-with-a-hybrid.patch
+  drop    upstream  99-upstream/kv-load-failure-hybrid.patch
                     c351fd3c6495 is in the target history; #50388 merged as c351fd3c6495
-  drop    upstream  upstream/0002-Bugfix-Mooncake-Report-failed-remote-KV-loads-to-the.patch
+  drop    upstream  99-upstream/mooncake-report-failed-kv-loads.patch
                     2c7ee87223f0 is in the target history; #50984 merged as 2c7ee87223f0
-  review  fix       upstream/0003-MUSA-run-the-DeepSeek-V4-KV-load-failure-test-on-the.patch
-                    a MUSA change on top of upstream/0001-…, which is drop: drop it with it, or keep it as a MUSA patch if still needed
---- 180 keep / 2 drop / 1 review ---
+  review  fix       02-models/deepseek_v4/deepseek-v4-kv-load-test.patch
+                    a MUSA change on top of 99-upstream/kv-load-failure-hybrid.patch, which is drop: drop it with it, or keep it as a MUSA patch if still needed
+--- 58 keep / 2 drop / 1 review ---
 === musa_sync upgrade-plan: FAIL (review=1) ===
 ```
 
@@ -298,7 +298,7 @@ series is also applied in order to the pristine new ref. Settle every `review`:
 | `upstream` | `…; the entry differs from its upstream commit` | it was adapted when backported. Delete it; if part of the adaptation is still needed, re-add that part as a MUSA commit after step 2 |
 | `upstream` | `…, reverted by <sha>` or `…, but the change still applies: reverted?` | upstream undid the change after it landed: keep the entry if MUSA still needs it, otherwise delete it |
 | `upstream` | `… (pass --history <full vLLM clone>)`, `its upstream commit is not in the history` | the history cannot place it: pass a full clone, or add `--fetch` |
-| `fix` | `a MUSA change on top of upstream/NNNN-…, which is drop` | delete it if it only adapted that entry; keep it if MUSA still needs it |
+| `fix` | `a MUSA change on top of 99-upstream/…, which is drop` | delete it if it only adapted that entry; keep it if MUSA still needs it |
 | `musa` | `the change is already in the target: upstreamed?` | upstream now has the change: delete it |
 
 To delete an entry, `git rm` its file and its sentence in the series README. Re-run
@@ -309,21 +309,22 @@ To delete an entry, `git rm` its file and its sentence in the series README. Re-
 python tools/musa_sync.py rebase <new ref> --drop-upstreamed --history /path/to/vllm
 ```
 
-`rebase` lists the entries it leaves out, then `git am -3`s the rest, MUSA entries
-first and `upstream/` last. Trivial upstream drift merges by itself; a real conflict
-stops at that entry with `CONFLICT: <entry>`. Running `rebase` again starts over from
-the new ref, so resolve the conflict and queue every later entry in one `git am`; a
-later conflict then stops that same `git am`, and `git am --continue` carries on:
+`rebase` lists the entries it leaves out, then `git am -3`s the rest in `series/series`
+order (`00-foundation -> 01-components -> 02-models -> 99-upstream`). Trivial upstream
+drift merges by itself; a real conflict stops at that entry with `CONFLICT: <entry>`.
+Running `rebase` again starts over from the new ref, so resolve the conflict and queue
+every later entry in one `git am`; a later conflict then stops that same `git am`, and
+`git am --continue` carries on:
 
 ```bash
 $EDITOR third_party/vllm/<conflicted files>
 git -C third_party/vllm add <resolved files>
 git -C third_party/vllm am --continue
 
-E=0042-MUSA-example.patch    # the entry after "CONFLICT:" (upstream ones read upstream/NNNN-…)
+E=01-components/attention/sparse-attn-indexer.patch   # the entry after "CONFLICT:"
 S=$PWD/vllm_musa/patches/series
-rest=$(printf '%s\n' "$S"/*.patch "$S"/upstream/*.patch | sed "0,\#/$E\$#d" |
-       grep -v -e '/upstream/0001-' -e '/upstream/0002-')   # leave out the entries rebase dropped
+rest=$(grep -v -e '^#' -e '^$' "$S/series" | sed "0,\#^$E\$#d" |
+       grep -v -e '^99-upstream/dropped-entry\.patch$' | sed "s#^#$S/#")
 git -C third_party/vllm am -3 --keep-non-patch $rest
 ```
 
@@ -333,9 +334,9 @@ $EDITOR third_party/PINS                 # VLLM_TAG and the immutable VLLM_COMMI
 python tools/musa_sync.py regen          # or: make -f Makefile.sync format-patches
 ```
 
-`regen` exports the commits after the `PINS` commit, and refuses to run while `PINS`
-names a different commit than the one the series sits on. Each directory is
-renumbered on its own, so dropped upstream entries never renumber the MUSA entries.
+`regen` exports the commits after the `PINS` commit using their `Musa-Series:` trailers
+and writes `series/series`, refusing to run while `PINS` names a different commit than
+the one the series sits on. Semantic paths stay stable across dropped entries.
 
 ```bash
 # 4. update what names the old version: the counts, descriptions and release label in

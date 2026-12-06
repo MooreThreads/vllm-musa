@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: adapt DeepSeek-V4 FlashMLA, DSpark KV insert, and FP8
+ o_proj
+
+Musa-Series: 02-models/deepseek_v4/deepseek-v4-flashmla-and-dspark.patch
+---
+ vllm/models/deepseek_v4/nvidia/dspark.py     | 25 ++++++++--
+ vllm/models/deepseek_v4/nvidia/flashmla.py   | 52 +++++++++++++++++---
+ vllm/models/deepseek_v4/nvidia/ops/o_proj.py | 34 ++++++++++---
+ 3 files changed, 95 insertions(+), 16 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/nvidia/dspark.py b/vllm/models/deepseek_v4/nvidia/dspark.py
+index 2a40412e93..a032e8ed7e 100644
+--- a/vllm/models/deepseek_v4/nvidia/dspark.py
++++ b/vllm/models/deepseek_v4/nvidia/dspark.py
+@@ -24,6 +24,7 @@ from vllm.distributed import (
+ )
+ from vllm.forward_context import get_forward_context, is_forward_context_available
+ from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.model_executor.kernels.mhc.tilelang import (
+     hc_head_fused_kernel_tilelang,
+     mhc_post_tilelang,
+@@ -298,6 +299,19 @@ def _insert_context_kv(
+     block_size = attn.swa_cache_layer.block_size
+     cos_sin_cache = attn.rotary_emb.cos_sin_cache
+     cache_dtype = swa_cache.dtype
++    if current_platform.is_musa():
++        from vllm_musa import _custom_ops as _musa_custom_ops
++
++        _musa_custom_ops.deepseek_v4_kv_rope_insert(
++            kv,
++            swa_cache,
++            slot_mapping.contiguous(),
++            positions.contiguous(),
++            cos_sin_cache,
++            attn.eps,
++            block_size,
++        )
++        return
+     n_ctx = kv.shape[0]
+     dummy_q = torch.zeros(
+         (n_ctx, attn.n_local_heads, attn.head_dim),
+@@ -466,10 +480,15 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
+                 num_experts=self.config.n_routed_experts,
+                 num_redundant_experts=first_layer.ffn.n_redundant_experts,
+             )
++        expert_dtype = getattr(self.config, "expert_dtype", None)
++        resolved_quant_dtype = getattr(self.quant_config, "expert_dtype", None)
++        if resolved_quant_dtype in ("fp4", "fp8") and (
++            expert_dtype is None
++            or (expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
++        ):
++            expert_dtype = resolved_quant_dtype
+         expert_scale_suffix = (
+-            ".weight_scale"
+-            if getattr(self.config, "expert_dtype", "fp4") == "fp4"
+-            else ".weight_scale_inv"
++            ".weight_scale" if expert_dtype == "fp4" else ".weight_scale_inv"
+         )
+ 
+         # (param_name, ckpt_shard_name, shard_id) for non-expert stacked params.
+diff --git a/vllm/models/deepseek_v4/nvidia/flashmla.py b/vllm/models/deepseek_v4/nvidia/flashmla.py
+index 0ae0d87a14..79eb5e4ac0 100644
+--- a/vllm/models/deepseek_v4/nvidia/flashmla.py
++++ b/vllm/models/deepseek_v4/nvidia/flashmla.py
+@@ -4,7 +4,13 @@
+ from typing import TYPE_CHECKING, ClassVar, cast
+ 
+ import torch
++from vllm_musa.v1.attention.ops.flashmla import (
++    flash_mla_sparse_fwd,
++    flash_mla_with_kvcache,
++    maybe_flash_mla_swa_only_prefill_pack8,
++)
+ 
++from vllm.config import VllmConfig
+ from vllm.forward_context import get_forward_context
+ from vllm.models.deepseek_v4.attention import DeepseekV4Attention
+ from vllm.models.deepseek_v4.common.ops import (
+@@ -20,16 +26,13 @@ from vllm.models.deepseek_v4.sparse_mla import (
+     DeepseekV4FlashMLABackend,
+     DeepseekV4FlashMLAMetadata,
+ )
++from vllm.platforms import current_platform
+ from vllm.utils.math_utils import round_up
+ from vllm.v1.attention.backend import AttentionCGSupport
+ from vllm.v1.attention.backends.mla.sparse_swa import (
+     DeepseekSparseSWABackend,
+     DeepseekSparseSWAMetadataBuilder,
+ )
+-from vllm.v1.attention.ops.flashmla import (
+-    flash_mla_sparse_fwd,
+-    flash_mla_with_kvcache,
+-)
+ from vllm.v1.worker.workspace import current_workspace_manager
+ 
+ if TYPE_CHECKING:
+@@ -40,6 +43,7 @@ class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekSparseSWAMetadataBuilder)
+     """SWA metadata for the FlashMLA decode path, which allows varlen decode."""
+ 
+     _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.ALWAYS
++    needs_paged_prefill_swa_indices: ClassVar[bool] = False
+ 
+ 
+ class DeepseekSparseSWAFlashMLABackend(DeepseekSparseSWABackend):
+@@ -54,9 +58,12 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+     backend_cls = DeepseekV4FlashMLABackend
+     swa_backend_cls = DeepseekSparseSWAFlashMLABackend
+ 
+-    def __init__(self, *args, **kwargs) -> None:
+-        super().__init__(*args, **kwargs)
++    def __init__(self, vllm_config: VllmConfig, *args, **kwargs) -> None:
++        super().__init__(vllm_config, *args, **kwargs)
+         self._einsum_recipe, self._tma_aligned_scales = compute_fp8_einsum_recipe()
++        self._allow_sparse_direct_out = (
++            current_platform.is_musa() and self.padded_heads == 64
++        )
+ 
+     def _o_proj(self, o: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+         return deep_gemm_fp8_o_proj(
+@@ -206,8 +213,18 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+                 topk_indices = attn_metadata.c128a_global_decode_topk_indices
+                 topk_lens = attn_metadata.c128a_decode_topk_lens
+ 
++        active_decode_tokens = q.shape[0]
++        if topk_indices is not None:
++            topk_indices = topk_indices[:active_decode_tokens]
++        if topk_lens is not None:
++            topk_lens = topk_lens[:active_decode_tokens]
++
+         swa_indices = swa_metadata.decode_swa_indices
+         swa_lens = swa_metadata.decode_swa_lens
++        if swa_indices is not None:
++            swa_indices = swa_indices[:active_decode_tokens]
++        if swa_lens is not None:
++            swa_lens = swa_lens[:active_decode_tokens]
+ 
+         # We treat queries in the same seq as different queries
+         # and later we only attend by generated indices.
+@@ -355,6 +372,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+             query_end = (
+                 query_start_loc_cpu[num_decodes + chunk_end] - prefill_token_base
+             )
++            chunk_q = q[query_start:query_end]
++            chunk_out = output[query_start:query_end]
++            if (
++                swa_only
++                and chunk_size == 1
++                and chunk_N == 0
++                and swa_metadata.prefill_left_visible is None
++                and swa_metadata.prefill_seq_lens_cpu is not None
++                and int(swa_metadata.prefill_seq_lens_cpu[chunk_start])
++                == chunk_q.shape[0]
++                and maybe_flash_mla_swa_only_prefill_pack8(
++                    q=chunk_q,
++                    kv=kv[0, : chunk_q.shape[0]].unsqueeze(1),
++                    sm_scale=self.scale,
++                    attn_sink=self.attn_sink,
++                    out=chunk_out,
++                    local_heads=self.n_local_heads,
++                    causal_window=self.window_size,
++                )
++            ):
++                continue
++
+             combined_indices_out = combined_indices_out[: query_end - query_start]
+             combined_lens_out = combined_lens_out[: query_end - query_start]
+ 
+@@ -395,4 +434,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+                 attn_sink=self.attn_sink,
+                 topk_length=combined_lens,
+                 out=output[query_start:query_end],
++                allow_sparse_direct_out=self._allow_sparse_direct_out,
+             )
+diff --git a/vllm/models/deepseek_v4/nvidia/ops/o_proj.py b/vllm/models/deepseek_v4/nvidia/ops/o_proj.py
+index 1da4ab0965..9f5e8fecc6 100644
+--- a/vllm/models/deepseek_v4/nvidia/ops/o_proj.py
++++ b/vllm/models/deepseek_v4/nvidia/ops/o_proj.py
+@@ -86,13 +86,33 @@ def deep_gemm_fp8_o_proj(
+             if hasattr(wo_a, "weight_scale")
+             else wo_a.weight_scale_inv
+         )
+-        fp8_einsum(
+-            "bhr,hdr->bhd",
+-            (o_proj_input, o_scale),
+-            (wo_a.weight, weight_scale),
+-            z,
+-            recipe=einsum_recipe,
+-        )
++        if current_platform.is_musa():
++            # MUSA: mate's fp8_einsum rejects the 2D o_proj weight that
++            # upstream passes; the MUSA provider normalizes it to grouped 3D.
++            from vllm_musa.deepseek_v4_jit.fp8_einsum import (
++                try_musa_deepseek_v4_fp8_einsum,
++            )
++
++            handled, reason = try_musa_deepseek_v4_fp8_einsum(
++                o_proj_input,
++                o_scale,
++                wo_a.weight,
++                weight_scale,
++                z,
++                "bhr,hdr->bhd",
++            )
++            if not handled:
++                raise RuntimeError(
++                    f"MUSA DeepSeek-V4 o_proj fp8_einsum unsupported: {reason}"
++                )
++        else:
++            fp8_einsum(
++                "bhr,hdr->bhd",
++                (o_proj_input, o_scale),
++                (wo_a.weight, weight_scale),
++                z,
++                recipe=einsum_recipe,
++            )
+     else:
+         grouped_weight = wo_a.weight.view(n_groups, o_lora_rank, -1)
+         torch.bmm(

@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: adapt compilation backends, caching, pass manager, and
+ piecewise capture
+
+Musa-Series: 00-foundation/compilation-backends-and-passes.patch
+---
+ vllm/compilation/backends.py            | 13 ++++++++++---
+ vllm/compilation/caching.py             | 13 +++++++++++--
+ vllm/compilation/passes/pass_manager.py | 10 +++++++++-
+ vllm/compilation/piecewise_backend.py   |  8 +++++++-
+ 4 files changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/vllm/compilation/backends.py b/vllm/compilation/backends.py
+index 434c1af47e..b12bec2738 100644
+--- a/vllm/compilation/backends.py
++++ b/vllm/compilation/backends.py
+@@ -11,7 +11,7 @@ import pprint
+ import time
+ from collections import defaultdict
+ from collections.abc import Callable, Generator, Sequence
+-from contextlib import contextmanager
++from contextlib import contextmanager, nullcontext
+ from copy import deepcopy
+ from functools import partial
+ from typing import Any
+@@ -344,10 +344,17 @@ class CompilerManager:
+ 
+             from unittest.mock import patch
+ 
++            functorch_cache_key_ctx = (
++                torch._functorch.config.patch(autograd_cache_normalize_inputs=True)
++                if hasattr(
++                    torch._functorch.config, "autograd_cache_normalize_inputs"
++                )
++                else nullcontext()
++            )
+             with (
+                 # Graphs that are isometric (different node names but same
+                 # structure) should be treated as the same.
+-                torch._functorch.config.patch(autograd_cache_normalize_inputs=True),
++                functorch_cache_key_ctx,
+                 patch(
+                     "torch._functorch._aot_autograd.autograd_cache.autograd_cache_key",
+                     autograd_cache_key,
+@@ -1024,7 +1031,7 @@ class VllmBackend:
+         )
+ 
+     @dynamo_timed("vllm_backend")
+-    def __call__(self, graph: fx.GraphModule, example_inputs: Sequence[Any]) -> Any:
++    def __call__(self, graph: fx.GraphModule, example_inputs: Sequence[Any], **kwargs: Any) -> Any:
+         from .caching import (
+             VllmSerializableFunction,
+         )
+diff --git a/vllm/compilation/caching.py b/vllm/compilation/caching.py
+index 5205c7404f..870f5a6ed1 100644
+--- a/vllm/compilation/caching.py
++++ b/vllm/compilation/caching.py
+@@ -12,7 +12,16 @@ from unittest.mock import patch
+ 
+ import torch
+ from torch._subclasses import FakeTensorMode
+-from torch.fx._graph_pickler import GraphPickler, Options
++import torch.fx._graph_pickler as _vllm_graph_pickler
++GraphPickler = _vllm_graph_pickler.GraphPickler
++Options = getattr(_vllm_graph_pickler, "Options", None)
++
++
++def _musa_graph_pickler_dumps(graph_module):
++    if Options is None:
++        return GraphPickler.dumps(graph_module)
++    return GraphPickler.dumps(graph_module, Options(ops_filter=None))
++
+ from torch.utils import _pytree as pytree
+ 
+ import vllm.envs as envs
+@@ -246,7 +255,7 @@ class VllmSerializableFunction(SerializableCallable):  # type: ignore[misc]
+             patch.object(GraphPickler, "reducer_override", _graph_reducer_override),
+             patch_pytree_map_over_slice(),
+         ):
+-            return GraphPickler.dumps(graph_module, Options(ops_filter=None))
++            return _musa_graph_pickler_dumps(graph_module)
+ 
+     @classmethod
+     def deserialize_graph_module(
+diff --git a/vllm/compilation/passes/pass_manager.py b/vllm/compilation/passes/pass_manager.py
+index 197f2208a1..e8300307ec 100644
+--- a/vllm/compilation/passes/pass_manager.py
++++ b/vllm/compilation/passes/pass_manager.py
+@@ -47,9 +47,14 @@ if current_platform.is_cuda_alike():
+     from .fusion.rope_kvcache_fusion import RopeKVCacheFusionPass
+     from .utility.scatter_split_replace import ScatterSplitReplacementPass
+ 
+-if current_platform.is_cuda():
++if current_platform.is_cuda() or current_platform.is_musa():
+     from .fusion.allreduce_rms_fusion import AllReduceFusionPass
+ 
++if current_platform.is_musa():
++    from vllm_musa._inductor.musa_allreduce_rms_fusion import (
++        MusaAllReduceRMSNormFusionPass,
++    )
++
+ if current_platform.is_xpu():
+     from .fusion.act_quant_fusion import ActivationQuantFusionPass
+     from .fusion.rms_quant_fusion import RMSNormQuantFusionPass
+@@ -164,6 +169,9 @@ class PostGradPassManager(CustomGraphPass):  # type: ignore[misc]
+                 # AR+RMS, since both consume fused_add_rms_norm.
+                 self.passes += [RocmAiterTritonAddRMSNormPadFusionPass(config)]
+ 
++            if current_platform.is_musa() and self.pass_config.fuse_allreduce_rms:
++                self.passes += [MusaAllReduceRMSNormFusionPass(config)]
++
+             if self.pass_config.fuse_allreduce_rms:
+                 if rocm_aiter_ops.is_enabled():
+                     self.passes += [RocmAiterAllReduceFusionPass(config)]
+diff --git a/vllm/compilation/piecewise_backend.py b/vllm/compilation/piecewise_backend.py
+index 576cd941f6..3ef5898160 100644
+--- a/vllm/compilation/piecewise_backend.py
++++ b/vllm/compilation/piecewise_backend.py
+@@ -6,6 +6,7 @@ import io
+ import json
+ import pickle
+ from collections.abc import Callable
++from contextlib import nullcontext
+ from pickle import Pickler
+ from typing import Any
+ 
+@@ -219,7 +220,12 @@ class PiecewiseBackend:
+ 
+         def serialize(fn: Callable[..., Any]) -> bytes:
+             assert hasattr(fn, "serialize"), "fn must have serialize method"
+-            with torch._functorch.config.patch("bundled_autograd_cache", True):
++            functorch_cache_ctx = (
++                torch._functorch.config.patch("bundled_autograd_cache", True)
++                if hasattr(torch._functorch.config, "bundled_autograd_cache")
++                else nullcontext()
++            )
++            with functorch_cache_ctx:
+                 entry = fn.serialize()
+ 
+                 f = io.BytesIO()

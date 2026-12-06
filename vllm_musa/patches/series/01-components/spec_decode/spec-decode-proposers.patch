@@ -1,0 +1,745 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: adapt Eagle/MTP base proposer, DFlash proposer, and
+ spec decode utils
+
+Musa-Series: 01-components/spec_decode/spec-decode-proposers.patch
+---
+ vllm/v1/spec_decode/dflash.py                 |  43 +-
+ vllm/v1/spec_decode/llm_base_proposer.py      | 408 +++++++++++++++---
+ vllm/v1/spec_decode/utils.py                  |  11 +-
+ .../gpu/spec_decode/dflash/speculator.py      |  19 +-
+ 4 files changed, 415 insertions(+), 66 deletions(-)
+
+diff --git a/vllm/v1/spec_decode/dflash.py b/vllm/v1/spec_decode/dflash.py
+index d7d3e3adb0..8b1e1fc968 100644
+--- a/vllm/v1/spec_decode/dflash.py
++++ b/vllm/v1/spec_decode/dflash.py
+@@ -215,6 +215,7 @@ class DFlashProposer(SpecDecodeBaseProposer):
+     def dummy_run(
+         self,
+         num_tokens: int,
++        common_attn_metadata: CommonAttentionMetadata | None = None,
+         use_cudagraphs: bool = True,
+         is_graph_capturing: bool = False,
+         slot_mappings: dict[str, torch.Tensor] | None = None,
+@@ -226,11 +227,28 @@ class DFlashProposer(SpecDecodeBaseProposer):
+         - max_query_tokens is quite small, DFlash only sees spec tokens as queries
+         - Multimodal inputs are not currently supported
+         """
++        import dataclasses as _dc
+         num_query_tokens = min(num_tokens, self.max_query_tokens)
+-        cudagraph_runtime_mode, num_input_tokens, num_tokens_across_dp = (
+-            self._determine_batch_execution_and_padding(
+-                num_query_tokens, use_cudagraphs=use_cudagraphs
+-            )
++        # dflash parallel-drafting query_len (= 1 + num_speculative
++        # tokens per request); dispatch FULL keys at this width, not Eagle's 1.
++        uniform_decode_query_len = 1 + self.num_speculative_tokens
++        # the patched inference propose() computes
++        # uniform_decode = common_attn_metadata.max_query_len == 1; for dflash
++        # common_attn_metadata is the non-causal new_cad with max_query_len =
++        # num_query_per_req (>1), so inference uniform_decode is always False.
++        # Match it here (boot captured uniform=True before -> key mismatch ->
++        # capture-at-inference).
++        uniform_decode = False
++        (
++            cudagraph_runtime_mode,
++            batch_desc,
++            num_input_tokens,
++            num_tokens_across_dp,
++        ) = self._determine_batch_execution_and_padding(
++            num_query_tokens,
++            uniform_decode,
++            use_cudagraphs=use_cudagraphs,
++            uniform_decode_query_len=uniform_decode_query_len,
+         )
+ 
+         # Slot mapping sized to num_input_tokens (query only), matching
+@@ -245,21 +263,28 @@ class DFlashProposer(SpecDecodeBaseProposer):
+         else:
+             slot_mapping_dict = slot_mappings or {}
+ 
++        # build dflash's non-causal per-layer attn metadata for the
++        # captured forward so the FA kernel captures at the right shape and the
++        # FULL graph registers under the inference batch_descriptor.
++        if common_attn_metadata is not None:
++            _, dummy_attn_metadata = self.build_per_group_and_layer_attn_metadata(
++                _dc.replace(common_attn_metadata, causal=False)
++            )
++        else:
++            dummy_attn_metadata = None
++
+         # Context and query positions use separate buffers; no copy needed.
+         context_positions = self._context_positions_buffer[:num_tokens]
+-        # Context states will be passed directly to the precomputation without
+-        # going through the buffer, since no CUDA graph is used for the precomputation.
+-        # For the dummy run, we use the dummy buffer.
+         context_states = self.hidden_states[:num_tokens]
+ 
+-        # Run the KV projection (GEMM + norms + RoPE) for memory profiling,
+         self.model.precompute_and_store_context_kv(context_states, context_positions)
+         with set_forward_context(
+-            None,
++            dummy_attn_metadata,
+             self.vllm_config,
+             num_tokens=num_input_tokens,
+             num_tokens_across_dp=num_tokens_across_dp,
+             cudagraph_runtime_mode=cudagraph_runtime_mode,
++            batch_descriptor=batch_desc,
+             slot_mapping=slot_mapping_dict,
+         ):
+             self.model(
+diff --git a/vllm/v1/spec_decode/llm_base_proposer.py b/vllm/v1/spec_decode/llm_base_proposer.py
+index 79be2e8a4d..f7501ae0a0 100644
+--- a/vllm/v1/spec_decode/llm_base_proposer.py
++++ b/vllm/v1/spec_decode/llm_base_proposer.py
+@@ -15,13 +15,14 @@ from vllm.config import (
+     get_layers_from_vllm_config,
+     replace,
+ )
++from vllm.compilation.cuda_graph import CUDAGraphWrapper
+ 
+ if TYPE_CHECKING:
+     from vllm.v1.spec_decode.vocab_mapping import VocabMapping
+ 
+ from vllm.distributed.eplb.eplb_state import EplbState
+ from vllm.distributed.parallel_state import get_pp_group
+-from vllm.forward_context import set_forward_context
++from vllm.forward_context import BatchDescriptor, set_forward_context
+ from vllm.logger import init_logger
+ from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
+ from vllm.model_executor.model_loader import get_model
+@@ -78,6 +79,7 @@ class SpecDecodeBaseProposer:
+         runner=None,
+     ):
+         self.vllm_config = vllm_config
++        self.runner = runner
+         assert vllm_config.speculative_config is not None
+         self.speculative_config = vllm_config.speculative_config
+         self.draft_model_config = self.speculative_config.draft_model_config
+@@ -179,7 +181,12 @@ class SpecDecodeBaseProposer:
+         # Keys are initialized later via initialize_cudagraph_keys() called from
+         # gpu_model_runner._check_and_update_cudagraph_mode after
+         # adjust_cudagraph_sizes_for_spec_decode is called.
+-        self.cudagraph_dispatcher = CudagraphDispatcher(self.vllm_config)
++        # MUSA: dedicated dispatcher for the draft model so
++        # FULL-mode capture keys are registered with uniform_decode_query_len=1
++        # (each Eagle decode step is 1 token per request).
++        self.cudagraph_dispatcher = CudagraphDispatcher(
++            self.vllm_config, for_draft_model=True
++        )
+ 
+         # persistent buffers for cuda graph
+         self.input_ids = torch.zeros(
+@@ -222,6 +229,18 @@ class SpecDecodeBaseProposer:
+         self.arange = torch.arange(
+             max_num_slots_for_arange, device=device, dtype=torch.int32
+         )
++        self._use_full_cudagraph: bool = False
++        self._draft_query_start_loc = CpuGpuBuffer(
++            max_num_slots_for_arange + 1,
++            dtype=torch.int32,
++            device=device,
++            with_numpy=True,
++        )
++        self._draft_seq_lens = torch.zeros(
++            max_num_slots_for_arange,
++            dtype=torch.int32,
++            device=device,
++        )
+ 
+         if self.needs_extra_input_slots:
+             self._raise_if_padded_drafter_batch_disabled()
+@@ -418,22 +437,144 @@ class SpecDecodeBaseProposer:
+         view = self._slot_mapping_buffer[:num_tokens]
+         return {name: view for name in self._draft_attn_layer_names}
+ 
++    def _should_use_full_cudagraph_wrap(self) -> bool:
++        import os as _os
++
++        cudagraph_mode = self.compilation_config.cudagraph_mode
++        if (
++            self.method == "dflash"
++            and _os.environ.get("VLLM_MUSA_DFLASH_FULL_WRAP", "1") == "0"
++        ):
++            return False
++        draft_full_wrap_default = (
++            "1"
++            if (
++                not current_platform.is_musa()
++                or self.method in ("eagle", "eagle3", "dflash")
++            )
++            else "0"
++        )
++        return (
++            _os.environ.get("VLLM_MUSA_DRAFT_FULL_WRAP", draft_full_wrap_default)
++            == "1"
++            and not self.speculative_config.enforce_eager
++            and cudagraph_mode is not None
++            and cudagraph_mode.has_full_cudagraphs()
++            and not self.vllm_config.parallel_config.use_ubatching
++            and not self.speculative_config.disable_padded_drafter_batch
++        )
++
+     def initialize_cudagraph_keys(self, cudagraph_mode: CUDAGraphMode) -> None:
+         """Initialize cudagraph dispatcher keys for the drafter.
+ 
+-        Only supports PIECEWISE cudagraphs (via mixed_mode).
+-        This should be called after adjust_cudagraph_sizes_for_spec_decode.
++        When the draft model is wrapped with ``CUDAGraphWrapper(FULL)``, pass
++        the resolved ``cudagraph_mode`` through so both ``PIECEWISE`` and
++        ``FULL`` draft capture keys are registered.
+         """
+-        if (
+-            not self.speculative_config.enforce_eager
+-            and cudagraph_mode.mixed_mode()
+-            in [CUDAGraphMode.PIECEWISE, CUDAGraphMode.FULL]
++        if self.speculative_config.enforce_eager:
++            eagle_cudagraph_mode = CUDAGraphMode.NONE
++        elif (
++            self._use_full_cudagraph
++            and not self.parallel_drafting
++            and not self.needs_extra_input_slots
++        ):
++            eagle_cudagraph_mode = cudagraph_mode
++        elif (
++            self._use_full_cudagraph
++            and self.parallel_drafting
++            and cudagraph_mode.mixed_mode() == CUDAGraphMode.FULL
+         ):
++            eagle_cudagraph_mode = cudagraph_mode
++        elif cudagraph_mode.mixed_mode() in [
++            CUDAGraphMode.PIECEWISE,
++            CUDAGraphMode.FULL,
++        ]:
+             eagle_cudagraph_mode = CUDAGraphMode.PIECEWISE
+         else:
+             eagle_cudagraph_mode = CUDAGraphMode.NONE
+ 
+-        self.cudagraph_dispatcher.initialize_cudagraph_keys(eagle_cudagraph_mode)
++        self.cudagraph_dispatcher.initialize_cudagraph_keys(
++            eagle_cudagraph_mode,
++            uniform_decode_query_len=self.cudagraph_dispatcher.uniform_decode_query_len,
++        )
++
++    def _prepare_decode_step_attn_metadata(
++        self,
++        common_attn_metadata: CommonAttentionMetadata,
++        batch_size: int,
++        input_batch_size: int,
++        cudagraph_runtime_mode: CUDAGraphMode,
++        num_rejected_tokens_gpu: torch.Tensor | None = None,
++    ) -> CommonAttentionMetadata:
++        padded_batch_size = (
++            input_batch_size
++            if cudagraph_runtime_mode == CUDAGraphMode.FULL
++            else batch_size
++        )
++        self._draft_query_start_loc.np[: batch_size + 1] = self.token_arange_np[
++            : batch_size + 1
++        ]
++        if padded_batch_size > batch_size:
++            self._draft_query_start_loc.np[
++                batch_size + 1 : padded_batch_size + 1
++            ] = batch_size
++        self._draft_query_start_loc.copy_to_gpu(padded_batch_size + 1)
++
++        self._draft_seq_lens[:batch_size].copy_(
++            common_attn_metadata.seq_lens[:batch_size]
++        )
++        if self.num_speculative_tokens > 1 and num_rejected_tokens_gpu is not None:
++            self._draft_seq_lens[:batch_size] -= num_rejected_tokens_gpu
++        if padded_batch_size > batch_size:
++            self._draft_seq_lens[batch_size:padded_batch_size].zero_()
++
++        runner = getattr(self, "runner", None)
++        blk_table_tensor = common_attn_metadata.block_table_tensor
++        seq_lens_cpu_ub = common_attn_metadata.seq_lens_cpu_upper_bound
++        is_prefilling = common_attn_metadata.is_prefilling
++        if padded_batch_size > batch_size and runner is not None:
++            if self.kv_cache_gid >= 0:
++                blk_table_tensor = runner.input_batch.block_table[
++                    self.kv_cache_gid
++                ].get_device_tensor(padded_batch_size)
++                blk_table_tensor[batch_size:padded_batch_size].zero_()
++            if seq_lens_cpu_ub is not None:
++                runner.optimistic_seq_lens_cpu[
++                    batch_size:padded_batch_size
++                ].zero_()
++                seq_lens_cpu_ub = runner.optimistic_seq_lens_cpu[:padded_batch_size]
++        else:
++            blk_table_tensor = blk_table_tensor[:padded_batch_size]
++            if seq_lens_cpu_ub is not None:
++                seq_lens_cpu_ub = seq_lens_cpu_ub[:padded_batch_size]
++
++        if (
++            is_prefilling is not None
++            and self.vllm_config.parallel_config.prefill_context_parallel_size <= 1
++        ):
++            is_prefilling = None
++
++        if input_batch_size > batch_size:
++            self._slot_mapping_buffer[batch_size:input_batch_size].fill_(
++                PADDING_SLOT_ID
++            )
++
++        return common_attn_metadata.replace(
++            query_start_loc=self._draft_query_start_loc.gpu[
++                : padded_batch_size + 1
++            ],
++            query_start_loc_cpu=self._draft_query_start_loc.cpu[
++                : padded_batch_size + 1
++            ],
++            seq_lens=self._draft_seq_lens[:padded_batch_size],
++            seq_lens_cpu_upper_bound=seq_lens_cpu_ub,
++            num_reqs=padded_batch_size,
++            num_actual_tokens=padded_batch_size,
++            max_query_len=1,
++            block_table_tensor=blk_table_tensor,
++            slot_mapping=self._slot_mapping_buffer[:input_batch_size],
++            is_prefilling=is_prefilling,
++        )
+ 
+     def _greedy_sample(self, hidden_states: torch.Tensor) -> torch.Tensor:
+         """Greedy-sample draft tokens from hidden states."""
+@@ -535,7 +676,7 @@ class SpecDecodeBaseProposer:
+ 
+         if self.method in ("eagle3", "dflash"):
+             model = self.model
+-            if isinstance(model, BreakableCUDAGraphWrapper):
++            if isinstance(model, (BreakableCUDAGraphWrapper, CUDAGraphWrapper)):
+                 model = model.unwrap()
+             assert isinstance(
+                 model,
+@@ -564,17 +705,85 @@ class SpecDecodeBaseProposer:
+             )
+         )
+ 
+-        per_group_attn_metadata, per_layer_attn_metadata = (
+-            self.build_per_group_and_layer_attn_metadata(common_attn_metadata)
+-        )
++        configured_qdl = self.cudagraph_dispatcher.uniform_decode_query_len
++        first_pass_qdl: int | None = None
++        if (
++            not self.needs_extra_input_slots
++            and not self.parallel_drafting
++            and num_rejected_tokens_gpu is not None
++            and batch_size > 0
++            and configured_qdl > 1
++            and num_tokens == batch_size * configured_qdl
++            and common_attn_metadata.max_query_len == configured_qdl
++        ):
++            qsl_cpu = common_attn_metadata.query_start_loc_cpu[: batch_size + 1]
++            uniform_decode = bool(
++                ((qsl_cpu[1:] - qsl_cpu[:-1]) == configured_qdl).all().item()
++            )
++            first_pass_qdl = configured_qdl if uniform_decode else None
++        else:
++            uniform_decode = False
+ 
+-        cudagraph_runtime_mode, num_input_tokens, num_tokens_across_dp = (
+-            self._determine_batch_execution_and_padding(num_tokens)
++        cudagraph_runtime_mode, batch_desc, num_input_tokens, num_tokens_across_dp = (
++            self._determine_batch_execution_and_padding(
++                num_tokens,
++                uniform_decode,
++                uniform_decode_query_len=first_pass_qdl,
++            )
+         )
+ 
+         model_kwargs, slot_mapping_size = self.build_model_inputs_first_pass(
+             num_tokens, num_input_tokens, mm_embed_inputs
+         )
++        first_pass_slot_mapping = self._get_slot_mapping(
++            slot_mapping_size, common_attn_metadata.slot_mapping
++        )
++        first_pass_cad = common_attn_metadata
++        if cudagraph_runtime_mode == CUDAGraphMode.FULL:
++            padded_reqs = batch_desc.num_reqs or batch_size
++            runner = getattr(self, "runner", None)
++            blk_table_tensor = common_attn_metadata.block_table_tensor
++            qsl_gpu = common_attn_metadata.query_start_loc
++            qsl_cpu = common_attn_metadata.query_start_loc_cpu
++            seq_lens_gpu = common_attn_metadata.seq_lens
++            seq_lens_cpu_ub = common_attn_metadata.seq_lens_cpu_upper_bound
++            if padded_reqs > batch_size and runner is not None:
++                runner.query_start_loc.np[batch_size + 1 : padded_reqs + 1] = (
++                    num_tokens
++                )
++                runner.query_start_loc.copy_to_gpu(padded_reqs + 1)
++                qsl_gpu = runner.query_start_loc.gpu[: padded_reqs + 1]
++                qsl_cpu = runner.query_start_loc.cpu[: padded_reqs + 1]
++                runner.seq_lens[batch_size:padded_reqs].zero_()
++                seq_lens_gpu = runner.seq_lens[:padded_reqs]
++                if seq_lens_cpu_ub is not None:
++                    runner.optimistic_seq_lens_cpu[
++                        batch_size:padded_reqs
++                    ].zero_()
++                    seq_lens_cpu_ub = runner.optimistic_seq_lens_cpu[:padded_reqs]
++                if self.kv_cache_gid >= 0:
++                    blk_table_tensor = runner.input_batch.block_table[
++                        self.kv_cache_gid
++                    ].get_device_tensor(padded_reqs)
++                    blk_table_tensor[batch_size:padded_reqs].zero_()
++            first_pass_cad = common_attn_metadata.replace(
++                query_start_loc=qsl_gpu,
++                query_start_loc_cpu=qsl_cpu,
++                seq_lens=seq_lens_gpu,
++                seq_lens_cpu_upper_bound=seq_lens_cpu_ub,
++                num_reqs=padded_reqs,
++                num_actual_tokens=num_input_tokens,
++                block_table_tensor=blk_table_tensor,
++                slot_mapping=(
++                    self._slot_mapping_buffer[:slot_mapping_size]
++                    if self._draft_attn_layer_names
++                    else common_attn_metadata.slot_mapping
++                ),
++            )
++
++        per_group_attn_metadata, per_layer_attn_metadata = (
++            self.build_per_group_and_layer_attn_metadata(first_pass_cad)
++        )
+         # Step 0 of index_share_for_mtp_iteration: let the MTP layer
+         # compute its own indices (skip_topk=False) so subsequent steps
+         # can reuse them.
+@@ -593,9 +802,8 @@ class SpecDecodeBaseProposer:
+             num_tokens=num_input_tokens,
+             num_tokens_across_dp=num_tokens_across_dp,
+             cudagraph_runtime_mode=cudagraph_runtime_mode,
+-            slot_mapping=self._get_slot_mapping(
+-                slot_mapping_size, common_attn_metadata.slot_mapping
+-            ),
++            batch_descriptor=batch_desc,
++            slot_mapping=first_pass_slot_mapping,
+         ):
+             ret_hidden_states = self.model(**model_kwargs)
+             if not self.model_returns_tuple():
+@@ -663,26 +871,36 @@ class SpecDecodeBaseProposer:
+                         f"{self.allowed_attn_types}"
+                     )
+ 
++        if (
++            current_platform.is_musa()
++            and self.vllm_config.scheduler_config.async_scheduling
++        ):
++            # Wait for target Mamba state postprocess before draft sampling.
++            state_event = getattr(self.runner, "num_accepted_tokens_event", None)
++            if state_event is None:
++                torch.musa.current_stream().synchronize()
++            else:
++                torch.musa.current_stream().wait_event(state_event)
++
+         # Generate the remaining draft tokens.
+         draft_token_ids_list = [draft_token_ids]
+ 
+-        cudagraph_runtime_mode, input_batch_size, batch_size_across_dp = (
+-            self._determine_batch_execution_and_padding(batch_size)
++        # MUSA: subsequent decode passes dispatch with
++        # (batch_size, uniform=True, qdl=1) so the draft's FULL-mode capture
++        # keys are exercised.
++        cudagraph_runtime_mode, batch_desc, input_batch_size, batch_size_across_dp = (
++            self._determine_batch_execution_and_padding(
++                batch_size, uniform_decode=True, uniform_decode_query_len=1
++            )
+         )
+ 
+-        common_attn_metadata.num_actual_tokens = batch_size
+-        common_attn_metadata.max_query_len = 1
+-        common_attn_metadata.query_start_loc = self.arange[: batch_size + 1]
+-        common_attn_metadata.query_start_loc_cpu = torch.from_numpy(
+-            self.token_arange_np[: batch_size + 1]
+-        ).clone()
+-
+-        # In padded drafter batch, we need to adjust the sequence lengths
+-        # to remove the "padding" (i.e. rejected tokens).
+-        # Only apply this adjustment when we have rejected tokens
+-        # (i.e., not the first proposal).
+-        if self.num_speculative_tokens > 1 and num_rejected_tokens_gpu is not None:
+-            common_attn_metadata.seq_lens -= num_rejected_tokens_gpu
++        common_attn_metadata = self._prepare_decode_step_attn_metadata(
++            common_attn_metadata,
++            batch_size=batch_size,
++            input_batch_size=input_batch_size,
++            cudagraph_runtime_mode=cudagraph_runtime_mode,
++            num_rejected_tokens_gpu=num_rejected_tokens_gpu,
++        )
+ 
+         block_size = self.block_size
+         assert block_size > 0, "block_size has not been initialized."
+@@ -749,6 +967,7 @@ class SpecDecodeBaseProposer:
+                 num_tokens=input_batch_size,
+                 num_tokens_across_dp=batch_size_across_dp,
+                 cudagraph_runtime_mode=cudagraph_runtime_mode,
++                batch_descriptor=batch_desc,
+                 slot_mapping=self._get_slot_mapping(input_batch_size),
+             ):
+                 ret_hidden_states = self.model(**model_kwargs)
+@@ -798,7 +1017,7 @@ class SpecDecodeBaseProposer:
+             out_slot_mapping=self._slot_mapping_buffer[:input_batch_size],
+             input_batch_size=input_batch_size,
+         )
+-        common_attn_metadata.slot_mapping = self._slot_mapping_buffer[:batch_size]
++        common_attn_metadata.slot_mapping = self._slot_mapping_buffer[:input_batch_size]
+         if self.uses_mrope:
+             self.mrope_positions[1:, :batch_size] = self.mrope_positions[0, :batch_size]
+             positions = self.mrope_positions[:, :batch_size]
+@@ -1325,6 +1544,15 @@ class SpecDecodeBaseProposer:
+         )
+ 
+         self.model = self._get_model()
++        # MUSA: wrap Eagle/Eagle3/DFlash draft models with FULL-mode
++        # CUDAGraphWrapper by default when target uses FULL captures, while
++        # keeping MTP on PIECEWISE by default on MUSA unless overridden via
++        # VLLM_MUSA_DRAFT_FULL_WRAP=1.
++        self._use_full_cudagraph = self._should_use_full_cudagraph_wrap()
++        if self._use_full_cudagraph:
++            self.model = CUDAGraphWrapper(
++                self.model, self.vllm_config, runtime_mode=CUDAGraphMode.FULL
++            )
+ 
+         # Find draft layers (attention layers added by draft model)
+         all_attn_layers = get_layers_from_vllm_config(
+@@ -1618,22 +1846,76 @@ class SpecDecodeBaseProposer:
+     def dummy_run(
+         self,
+         num_tokens: int,
++        common_attn_metadata: 'CommonAttentionMetadata | None' = None,
+         use_cudagraphs: bool = True,
+         is_graph_capturing: bool = False,
+         slot_mappings: dict[str, torch.Tensor] | None = None,
+     ) -> None:
+-        # FIXME: when using tree-based specdec, adjust number of forward-passes
+-        # according to the depth of the tree.
+-        only_one_forward_pass = is_graph_capturing or self.parallel_drafting
+-        for fwd_idx in range(
+-            1 if only_one_forward_pass else self.num_speculative_tokens
+-        ):
+-            if fwd_idx <= 1:
+-                cudagraph_runtime_mode, num_input_tokens, num_tokens_across_dp = (
+-                    self._determine_batch_execution_and_padding(
+-                        num_tokens, use_cudagraphs=use_cudagraphs
+-                    )
++        # MUSA: when capturing FULL graphs for the draft,
++        # run 2 fwd passes (initial step + 1 decode step) so both the
++        # variable-len first-forward and the uniform decode step get
++        # captured at boot.
++        if self.parallel_drafting:
++            num_fwd_passes = 1
++        elif is_graph_capturing:
++            num_fwd_passes = (
++                min(self.num_speculative_tokens, 2)
++                if common_attn_metadata is not None
++                else 1
++            )
++        else:
++            num_fwd_passes = self.num_speculative_tokens
++        for fwd_idx in range(num_fwd_passes):
++            if fwd_idx > 0 and common_attn_metadata is not None:
++                # Match propose()'s subsequent decode passes which dispatch
++                # with (batch_size, uniform=True, qdl=1).
++                uniform_decode = True
++                batch_size = common_attn_metadata.num_reqs
++                step_num_tokens = batch_size
++                uniform_decode_query_len = 1
++            else:
++                step_num_tokens = num_tokens
++                mode = self.cudagraph_dispatcher.cudagraph_mode
++                is_full_sep = (
++                    mode.decode_mode() == CUDAGraphMode.FULL
++                    and mode.separate_routine()
+                 )
++                configured_qdl = self.cudagraph_dispatcher.uniform_decode_query_len
++                uniform_decode = (
++                    is_full_sep
++                    and common_attn_metadata is not None
++                    and not self.needs_extra_input_slots
++                    and not self.parallel_drafting
++                    and configured_qdl > 1
++                    and step_num_tokens == common_attn_metadata.num_reqs * configured_qdl
++                    and common_attn_metadata.max_query_len == configured_qdl
++                )
++                uniform_decode_query_len = configured_qdl if uniform_decode else None
++
++            (
++                cudagraph_runtime_mode,
++                batch_desc,
++                num_input_tokens,
++                num_tokens_across_dp,
++            ) = self._determine_batch_execution_and_padding(
++                step_num_tokens,
++                uniform_decode,
++                use_cudagraphs=use_cudagraphs,
++                uniform_decode_query_len=uniform_decode_query_len,
++            )
++            if (
++                is_graph_capturing
++                and cudagraph_runtime_mode == CUDAGraphMode.FULL
++                and isinstance(self.model, CUDAGraphWrapper)
++            ):
++                # Under TP>=2 graph_capture(), custom all-reduce IPC peer pointers
++                # (graph_rank_data) are registered only when graph_capture exits.
++                # Smaller target decode batches (e.g. B=2, B=1 -> padded draft_bs=4)
++                # map fwd_idx=1 to a BatchDescriptor already captured at B=4;
++                # skip replaying an already-captured FULL graph mid-capture.
++                existing_entry = self.model.concrete_cudagraph_entries.get(batch_desc)
++                if existing_entry is not None and existing_entry.cudagraph is not None:
++                    continue
+ 
+             # Make sure to use EAGLE's own buffer during cudagraph capture.
+             if (
+@@ -1645,12 +1927,38 @@ class SpecDecodeBaseProposer:
+             else:
+                 slot_mapping_dict = slot_mappings or {}
+ 
++            # MUSA: build per-layer attn metadata for the
++            # captured forward so attention backends see the exact shape
++            # and persistent buffer pointers used at replay time.
++            if common_attn_metadata is not None:
++                if fwd_idx > 0:
++                    step_cad = self._prepare_decode_step_attn_metadata(
++                        common_attn_metadata,
++                        batch_size=common_attn_metadata.num_reqs,
++                        input_batch_size=num_input_tokens,
++                        cudagraph_runtime_mode=cudagraph_runtime_mode,
++                    )
++                elif self._draft_attn_layer_names:
++                    step_cad = common_attn_metadata.replace(
++                        slot_mapping=self._slot_mapping_buffer[:num_input_tokens]
++                    )
++                else:
++                    step_cad = common_attn_metadata
++                _, dummy_attn_metadata = (
++                    self.build_per_group_and_layer_attn_metadata(
++                        step_cad, draft_index=fwd_idx
++                    )
++                )
++            else:
++                dummy_attn_metadata = None
++
+             with set_forward_context(
+-                None,
++                dummy_attn_metadata,
+                 self.vllm_config,
+                 num_tokens=num_input_tokens,
+                 num_tokens_across_dp=num_tokens_across_dp,
+                 cudagraph_runtime_mode=cudagraph_runtime_mode,
++                batch_descriptor=batch_desc,
+                 slot_mapping=slot_mapping_dict,
+             ):
+                 if self.supports_mm_inputs:
+@@ -1771,11 +2079,15 @@ class SpecDecodeBaseProposer:
+     def _determine_batch_execution_and_padding(
+         self,
+         num_tokens: int,
++        uniform_decode: bool = False,
+         use_cudagraphs: bool = True,
+-    ) -> tuple[CUDAGraphMode, int, torch.Tensor | None]:
++        uniform_decode_query_len: int | None = None,
++    ) -> tuple[CUDAGraphMode, BatchDescriptor, int, torch.Tensor | None]:
+         cudagraph_mode, batch_desc = self.cudagraph_dispatcher.dispatch(
+             num_tokens,
++            uniform_decode,
+             valid_modes=({CUDAGraphMode.NONE} if not use_cudagraphs else None),
++            uniform_decode_query_len=uniform_decode_query_len,
+         )
+         num_tokens_padded = batch_desc.num_tokens
+ 
+@@ -1810,7 +2122,7 @@ class SpecDecodeBaseProposer:
+                 assert batch_desc.num_tokens == num_tokens_padded
+                 num_tokens_across_dp[dp_rank] = num_tokens_padded
+ 
+-        return cudagraph_mode, num_tokens_padded, num_tokens_across_dp
++        return cudagraph_mode, batch_desc, num_tokens_padded, num_tokens_across_dp
+ 
+ 
+ # NOTE(woosuk): Currently, the below code is not used and we always use argmax
+diff --git a/vllm/v1/spec_decode/utils.py b/vllm/v1/spec_decode/utils.py
+index 471d51d355..fe935d73a5 100644
+--- a/vllm/v1/spec_decode/utils.py
++++ b/vllm/v1/spec_decode/utils.py
+@@ -205,6 +205,15 @@ def eagle_prepare_inputs_padded_kernel(
+     if req_idx >= num_reqs:
+         return
+ 
++    q_start_idx = tl.load(query_start_loc_gpu_ptr + req_idx)
++    q_end_idx = tl.load(query_start_loc_gpu_ptr + req_idx + 1)
++    query_len = q_end_idx - q_start_idx
++
++    if query_len == 0:
++        tl.store(token_indices_to_sample_ptr + req_idx, q_end_idx - 1)
++        tl.store(num_rejected_tokens_gpu_ptr + req_idx, 0)
++        return
++
+     # Calculate num_draft_tokens from cu_num_draft_tokens, which is an inclusive
+     # cumulative sum (first entry is the first value, not zero).
+     cu_draft_curr = tl.load(cu_num_draft_tokens_ptr + req_idx)
+@@ -221,7 +230,7 @@ def eagle_prepare_inputs_padded_kernel(
+ 
+     # query_start_loc[req_idx + 1] is the start position of the next request,
+     # which is one past the last token of this request.
+-    q_last_tok_idx = tl.load(query_start_loc_gpu_ptr + req_idx + 1) - 1
++    q_last_tok_idx = q_end_idx - 1
+ 
+     index_to_sample = q_last_tok_idx - num_rejected_tokens
+     tl.store(token_indices_to_sample_ptr + req_idx, index_to_sample)
+diff --git a/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py b/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
+index 5a13441ee8..490b13e141 100644
+--- a/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
++++ b/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
+@@ -573,6 +573,7 @@ def _prepare_dflash_inputs_kernel(
+     CP_SIZE: tl.constexpr,
+     CP_INTERLEAVE: tl.constexpr,
+     BLOCK_SIZE: tl.constexpr,
++    PAD_BLOCK: tl.constexpr,
+ ):
+     req_idx = tl.program_id(0)
+     block_idx = tl.program_id(1)
+@@ -699,13 +700,14 @@ def _prepare_dflash_inputs_kernel(
+         tl.store(out_seeds_ptr + req_state_idx, tl.load(seeds_ptr + req_state_idx))
+         if req_idx == num_reqs - 1:
+             # Pad per-request buffers to max_num_reqs for CUDA graph safety.
++            # The wide PAD_BLOCK keeps this single-program tail short.
+             last_query_end = num_reqs * num_query_per_req
+-            for i in range(num_reqs, max_num_reqs + 1, BLOCK_SIZE):
+-                block = i + tl.arange(0, BLOCK_SIZE)
++            for i in range(num_reqs, max_num_reqs + 1, PAD_BLOCK):
++                block = i + tl.arange(0, PAD_BLOCK)
+                 mask = block < max_num_reqs + 1
+                 tl.store(out_query_start_loc_ptr + block, last_query_end, mask=mask)
+-            for i in range(num_reqs, max_num_reqs, BLOCK_SIZE):
+-                block = i + tl.arange(0, BLOCK_SIZE)
++            for i in range(num_reqs, max_num_reqs, PAD_BLOCK):
++                block = i + tl.arange(0, PAD_BLOCK)
+                 mask = block < max_num_reqs
+                 tl.store(out_seq_lens_ptr + block, 0, mask=mask)
+             # Padded sample slots point at query index 0 (a valid row in
+@@ -714,8 +716,8 @@ def _prepare_dflash_inputs_kernel(
+             # sampling to prevent writing stale values to draft logits.
+             pad_start = num_reqs * num_speculative_steps
+             pad_end = max_num_reqs * num_speculative_steps
+-            for i in range(pad_start, pad_end, BLOCK_SIZE):
+-                block = i + tl.arange(0, BLOCK_SIZE)
++            for i in range(pad_start, pad_end, PAD_BLOCK):
++                block = i + tl.arange(0, PAD_BLOCK)
+                 mask = block < pad_end
+                 tl.store(out_sample_indices_ptr + block, 0, mask=mask)
+                 tl.store(out_sample_pos_ptr + block, 0, mask=mask)
+@@ -724,8 +726,8 @@ def _prepare_dflash_inputs_kernel(
+             # captured CG sees PAD slots (no K/V write) for replay sizes
+             # larger than the current request count.
+             q_pad_start = num_reqs * num_query_per_req
+-            for i in range(q_pad_start, max_num_tokens, BLOCK_SIZE):
+-                block = i + tl.arange(0, BLOCK_SIZE)
++            for i in range(q_pad_start, max_num_tokens, PAD_BLOCK):
++                block = i + tl.arange(0, PAD_BLOCK)
+                 mask = block < max_num_tokens
+                 tl.store(out_query_slot_mapping_ptr + block, PAD_SLOT_ID, mask=mask)
+ 
+@@ -812,4 +814,5 @@ def prepare_dflash_inputs(
+         CP_SIZE=cp_size,
+         CP_INTERLEAVE=cp_interleave,
+         BLOCK_SIZE=BLOCK_SIZE,
++        PAD_BLOCK=1024,
+     )

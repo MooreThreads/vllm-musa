@@ -278,14 +278,18 @@ def apply_object_patches(force: bool = False) -> list[dict]:
         except Exception as e:
             entry.update(status="error", error=str(e))
             if spec.required:
-                logger.error("Failed to apply required object-patch %s: %s", module_name, e)
+                logger.error(
+                    "Failed to apply required object-patch %s: %s", module_name, e
+                )
                 if strict:
                     _runtime_results[patch_file.name] = entry
                     raise RuntimeError(
                         f"Required MUSA object-patch {module_name} failed: {e}"
                     ) from e
             else:
-                logger.warning("Failed to apply optional object-patch %s: %s", module_name, e)
+                logger.warning(
+                    "Failed to apply optional object-patch %s: %s", module_name, e
+                )
         _runtime_results[patch_file.name] = entry
         results.append(entry)
 

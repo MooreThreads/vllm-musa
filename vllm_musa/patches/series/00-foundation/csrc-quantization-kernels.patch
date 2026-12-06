@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: use portable rounding and boxable strides in stable
+ quant kernels
+
+Musa-Series: 00-foundation/csrc-quantization-kernels.patch
+---
+ ...fused_layernorm_dynamic_per_token_quant.cu | 12 +++++---
+ .../fused_kernels/quant_conversions.cuh       |  4 ++-
+ .../w8a8/fp8/nvidia/quant_utils.cuh           | 30 ++++++++-----------
+ csrc/quantization/w8a8/int8/scaled_quant.cu   | 10 +++++--
+ 4 files changed, 31 insertions(+), 25 deletions(-)
+
+diff --git a/csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu b/csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu
+index f864d6037e..a3c3d17b81 100644
+--- a/csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu
++++ b/csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu
+@@ -142,8 +142,10 @@ void rms_norm_dynamic_per_token_quant_dispatch(
+     std::optional<torch::stable::Tensor> const& scale_ub,
+     std::optional<torch::stable::Tensor>& residual) {
+   int32_t hidden_size = input.size(-1);
+-  int32_t input_stride =
+-      torch::stable::view(input, {-1, hidden_size}).stride(0);
++  // MUSA: the row stride of input viewed as [-1, hidden_size]; use stride(-2)
++  // directly (as the static-quant kernel does) since torch::stable has no
++  // int[]-arg view on torch_musa's stable ABI.
++  int32_t input_stride = input.stride(-2);
+   auto num_tokens = input.numel() / hidden_size;
+ 
+   dim3 grid(num_tokens);
+@@ -219,8 +221,10 @@ void rms_norm_per_block_quant_dispatch(
+     std::optional<torch::stable::Tensor> const& scale_ub,
+     std::optional<torch::stable::Tensor>& residual, bool is_scale_transposed) {
+   int32_t hidden_size = input.size(-1);
+-  int32_t input_stride =
+-      torch::stable::view(input, {-1, hidden_size}).stride(0);
++  // MUSA: the row stride of input viewed as [-1, hidden_size]; use stride(-2)
++  // directly (as the static-quant kernel does) since torch::stable has no
++  // int[]-arg view on torch_musa's stable ABI.
++  int32_t input_stride = input.stride(-2);
+ 
+   STD_TORCH_CHECK(hidden_size % 4 == 0,
+                   "Hidden size must be divisible by 4 for vectorized access");
+diff --git a/csrc/quantization/fused_kernels/quant_conversions.cuh b/csrc/quantization/fused_kernels/quant_conversions.cuh
+index 1953e90f5d..2423d7055c 100644
+--- a/csrc/quantization/fused_kernels/quant_conversions.cuh
++++ b/csrc/quantization/fused_kernels/quant_conversions.cuh
+@@ -13,7 +13,9 @@ namespace vllm {
+ // TODO(luka/varun): combine into common utilities for int8
+ //  (with int8_quant_kernels.cu)
+ static __device__ __forceinline__ int8_t float_to_int8_rn(float const x) {
+-#ifdef USE_ROCM
++// MUSA: mcc cannot assemble the NVIDIA-only `cvt.rni.sat.s8.f32` PTX below
++// (it emits wrong int8s), so take the portable nearbyint+saturate path ROCm uses.
++#if defined(USE_ROCM) || defined(USE_MUSA)
+   static const float i8_min =
+       static_cast<float>(std::numeric_limits<int8_t>::min());
+   static const float i8_max =
+diff --git a/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh b/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
+index 77aabe4651..31c1533b21 100644
+--- a/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
++++ b/csrc/quantization/w8a8/fp8/nvidia/quant_utils.cuh
+@@ -1,7 +1,6 @@
+ #pragma once
+ 
+ #include "core/vec_dtypes/vec_dtypes.h"
+-#include <torch/headeronly/core/ScalarType.h>
+ #include <assert.h>
+ #include <float.h>
+ #include <stdint.h>
+@@ -303,40 +302,37 @@ __inline__ __device__ Tout scaled_convert(const Tin& x, const float scale) {
+     vllm::Fp8KVCacheDataType KV_CACHE_DTYPE =                                  \
+         vllm::get_fp8_kv_cache_data_type(KV_DTYPE);                            \
+     if (KV_CACHE_DTYPE == vllm::Fp8KVCacheDataType::kAuto) {                   \
+-      if (SRC_DTYPE == torch::headeronly::ScalarType::Float) {                 \
++      if (SRC_DTYPE == at::ScalarType::Float) {                                \
+         FN(float, float, vllm::Fp8KVCacheDataType::kAuto);                     \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::Half) {           \
++      } else if (SRC_DTYPE == at::ScalarType::Half) {                          \
+         FN(uint16_t, uint16_t, vllm::Fp8KVCacheDataType::kAuto);               \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::BFloat16) {       \
++      } else if (SRC_DTYPE == at::ScalarType::BFloat16) {                      \
+         FN(__nv_bfloat16, __nv_bfloat16, vllm::Fp8KVCacheDataType::kAuto);     \
+       } else {                                                                 \
+-        STD_TORCH_CHECK(false,                                                 \
+-                        "Unsupported input type of kv cache: ", SRC_DTYPE);    \
++        TORCH_CHECK(false, "Unsupported input type of kv cache: ", SRC_DTYPE); \
+       }                                                                        \
+     } else if (KV_CACHE_DTYPE == vllm::Fp8KVCacheDataType::kFp8E4M3) {         \
+-      if (SRC_DTYPE == torch::headeronly::ScalarType::Float) {                 \
++      if (SRC_DTYPE == at::ScalarType::Float) {                                \
+         FN(float, uint8_t, vllm::Fp8KVCacheDataType::kFp8E4M3);                \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::Half) {           \
++      } else if (SRC_DTYPE == at::ScalarType::Half) {                          \
+         FN(uint16_t, uint8_t, vllm::Fp8KVCacheDataType::kFp8E4M3);             \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::BFloat16) {       \
++      } else if (SRC_DTYPE == at::ScalarType::BFloat16) {                      \
+         FN(__nv_bfloat16, uint8_t, vllm::Fp8KVCacheDataType::kFp8E4M3);        \
+       } else {                                                                 \
+-        STD_TORCH_CHECK(false,                                                 \
+-                        "Unsupported input type of kv cache: ", SRC_DTYPE);    \
++        TORCH_CHECK(false, "Unsupported input type of kv cache: ", SRC_DTYPE); \
+       }                                                                        \
+     } else if (KV_CACHE_DTYPE == vllm::Fp8KVCacheDataType::kFp8E5M2) {         \
+-      if (SRC_DTYPE == torch::headeronly::ScalarType::Float) {                 \
++      if (SRC_DTYPE == at::ScalarType::Float) {                                \
+         FN(float, uint8_t, vllm::Fp8KVCacheDataType::kFp8E5M2);                \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::Half) {           \
++      } else if (SRC_DTYPE == at::ScalarType::Half) {                          \
+         FN(uint16_t, uint8_t, vllm::Fp8KVCacheDataType::kFp8E5M2);             \
+-      } else if (SRC_DTYPE == torch::headeronly::ScalarType::BFloat16) {       \
++      } else if (SRC_DTYPE == at::ScalarType::BFloat16) {                      \
+         FN(__nv_bfloat16, uint8_t, vllm::Fp8KVCacheDataType::kFp8E5M2);        \
+       } else {                                                                 \
+-        STD_TORCH_CHECK(false,                                                 \
+-                        "Unsupported input type of kv cache: ", SRC_DTYPE);    \
++        TORCH_CHECK(false, "Unsupported input type of kv cache: ", SRC_DTYPE); \
+       }                                                                        \
+     } else {                                                                   \
+-      STD_TORCH_CHECK(false, "Unsupported data type of kv cache: ", KV_DTYPE); \
++      TORCH_CHECK(false, "Unsupported data type of kv cache: ", KV_DTYPE);     \
+     }
+ 
+ }  // namespace fp8
+diff --git a/csrc/quantization/w8a8/int8/scaled_quant.cu b/csrc/quantization/w8a8/int8/scaled_quant.cu
+index e620c18184..be1c7cfd9f 100644
+--- a/csrc/quantization/w8a8/int8/scaled_quant.cu
++++ b/csrc/quantization/w8a8/int8/scaled_quant.cu
+@@ -8,7 +8,9 @@
+ #include "../../../cub_helpers.h"
+ 
+ static inline __device__ int8_t float_to_int8_rn(float x) {
+-#ifdef USE_ROCM
++// MUSA: mcc cannot assemble the NVIDIA-only `cvt.rni.sat.s8.f32` PTX below
++// (it emits wrong int8s), so take the portable nearbyint+saturate path ROCm uses.
++#if defined(USE_ROCM) || defined(USE_MUSA)
+   static constexpr auto i8_min =
+       static_cast<float>(std::numeric_limits<int8_t>::min());
+   static constexpr auto i8_max =
+@@ -37,7 +39,8 @@ static inline __device__ int8_t float_to_int8_rn(float x) {
+ }
+ 
+ static inline __device__ int32_t float_to_int32_rn(float x) {
+-#ifdef USE_ROCM
++// MUSA: same as float_to_int8_rn -- avoid the NVIDIA-only cvt PTX on mcc.
++#if defined(USE_ROCM) || defined(USE_MUSA)
+   // int32_max is not exactly representable as float.
+   // Therefore, we need to be careful and manually return int32_max on overflow.
+   // For symmetry, we also do the same for int32_min, even though it is exactly
+@@ -72,7 +75,8 @@ static inline __device__ int32_t float_to_int32_rn(float x) {
+ }
+ 
+ static inline __device__ int8_t int32_to_int8(int32_t x) {
+-#ifdef USE_ROCM
++// MUSA: same as float_to_int8_rn -- avoid the NVIDIA-only cvt PTX on mcc.
++#if defined(USE_ROCM) || defined(USE_MUSA)
+   static constexpr auto i8_min =
+       static_cast<int32_t>(std::numeric_limits<int8_t>::min());
+   static constexpr auto i8_max =

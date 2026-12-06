@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: adapt MoE activation, DeepGEMM experts, routed experts,
+ and router gate
+
+Musa-Series: 01-components/moe/moe-experts-and-router.patch
+---
+ .../layers/fused_moe/activation.py            |  6 ++
+ .../layers/fused_moe/experts/deep_gemm_moe.py | 10 ++-
+ .../layers/fused_moe/routed_experts.py        | 67 +++++++++++++------
+ .../layers/fused_moe/router/gate_linear.py    | 22 ++++++
+ vllm/utils/deep_gemm.py                       | 39 ++++++++++-
+ 5 files changed, 121 insertions(+), 23 deletions(-)
+
+diff --git a/vllm/model_executor/layers/fused_moe/activation.py b/vllm/model_executor/layers/fused_moe/activation.py
+index 46a9bd1b4c..ff40f3f599 100644
+--- a/vllm/model_executor/layers/fused_moe/activation.py
++++ b/vllm/model_executor/layers/fused_moe/activation.py
+@@ -352,6 +352,12 @@ def apply_moe_activation(
+             silu_and_mul_with_clamp(
+                 output, input, config.clamp_limit, topk_ids, expert_map
+             )
++        elif input.device.type == "musa":
++            from vllm_musa.jit_kernel.csrc.moe import maybe_fast_silu_and_mul
++
++            if not maybe_fast_silu_and_mul(output, input):
++                d = input.shape[-1] // 2
++                output.copy_(F.silu(input[..., :d]) * input[..., d:])
+         else:
+             torch.ops._C.silu_and_mul(output, input)
+     elif activation == MoEActivation.GELU:
+diff --git a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
+index 0eef7a8335..7f593a96df 100644
+--- a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
++++ b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
+@@ -402,9 +402,12 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+         # under cudagraph replay.
+         with mk_alignment_scope(align_used):
+             mm1_out = _resize_cache(workspace2, (M_sum, N))
++            # MUSA mate ragged_moe_gemm_8bit asserts scale tensors are contiguous.
++            a1q_scale = a1q_scale.contiguous()
++            w1_scale = self.w1_scale.contiguous()
+             m_grouped_fp8_gemm_nt_contiguous(
+                 (a1q, a1q_scale),
+-                (w1, self.w1_scale),
++                (w1, w1_scale),
+                 mm1_out,
+                 grouped_layout,
+                 **gemm_kwargs,
+@@ -423,9 +426,12 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+             )
+ 
+             mm2_out = _resize_cache(workspace2, (M_sum, K))
++            # MUSA mate ragged_moe_gemm_8bit asserts scale tensors are contiguous.
++            a2q_scale = a2q_scale.contiguous()
++            w2_scale = self.w2_scale.contiguous()
+             m_grouped_fp8_gemm_nt_contiguous(
+                 (a2q, a2q_scale),
+-                (w2, self.w2_scale),
++                (w2, w2_scale),
+                 mm2_out,
+                 grouped_layout,
+                 **gemm_kwargs,
+diff --git a/vllm/model_executor/layers/fused_moe/routed_experts.py b/vllm/model_executor/layers/fused_moe/routed_experts.py
+index 71f4206008..6dfcad7d0c 100644
+--- a/vllm/model_executor/layers/fused_moe/routed_experts.py
++++ b/vllm/model_executor/layers/fused_moe/routed_experts.py
+@@ -520,6 +520,39 @@ class RoutedExperts(PluggableLayer):
+                     expert_data = expert_data.narrow(dim, 0, loaded_weight.shape[dim])
+         return expert_data
+ 
++    def _tp_shard_indices(
++        self,
++        shard_size: int,
++        shard_dim: int,
++        loaded_weight: torch.Tensor,
++        tp_rank: int,
++    ) -> tuple[int, int]:
++        """Per-rank slice size and checkpoint offset for a TP-sharded load.
++
++        The param dimension may be padded above the natural per-rank size
++        (``intermediate_size_per_partition`` rounded up to a quant-block
++        multiple). Two regimes:
++
++        * Padded so that ``shard_size * tp_size`` exceeds the checkpoint
++          dimension (MUSA block-FP8 MoE, where a sub-block per-partition such
++          as 192 is padded to 256). Striding by the unpadded per-rank size
++          would land each rank on checkpoint rows that do not align with the
++          128-row quant-block grid the scales are defined on, so weight and
++          scale would dequantize against mismatched blocks. Stride by the
++          padded ``shard_size`` instead: each rank then covers a whole number
++          of quant blocks, weight and scale stay aligned, and the surplus
++          ranks (whose offset runs past the checkpoint) load nothing and keep
++          their zero-filled padding.
++        * Otherwise (no padding, or padding that still tiles the checkpoint
++          evenly, e.g. MXFP4) stride by the unpadded per-rank size so every
++          rank lands on its natural slice.
++        """
++        ckpt = loaded_weight.shape[shard_dim]
++        tp_size = self.moe_config.moe_parallel_config.tp_size
++        if shard_size * tp_size > ckpt:
++            return shard_size, shard_size * tp_rank
++        return ckpt // tp_size, (ckpt // tp_size) * tp_rank
++
+     def _load_w13(
+         self,
+         expert_data: torch.Tensor,
+@@ -538,22 +571,17 @@ class RoutedExperts(PluggableLayer):
+         # Only narrow if the loaded_weight is not a scalar (0-dim tensor)
+         # and we're not loading the full weight
+         if not load_full and loaded_weight.ndim > 0:
+-            # When the parameter has been padded (e.g. MXFP4 rounding up
+-            # intermediate_size_per_partition), shard_size is the padded
+-            # size.  Compute the offset into the checkpoint weight using
+-            # the *unpadded* per-rank size so that every TP rank lands at
+-            # the correct slice.
+-            tp_size = self.moe_config.moe_parallel_config.tp_size
+-            loaded_per_rank = loaded_weight.shape[shard_dim] // tp_size
+-            start_offset = loaded_per_rank * tp_rank
+-            available = loaded_weight.shape[shard_dim] - start_offset
++            per_rank, offset = self._tp_shard_indices(
++                shard_size, shard_dim, loaded_weight, tp_rank
++            )
++            available = loaded_weight.shape[shard_dim] - offset
+             if available <= 0:
+                 # If there is no available weight to load for this TP rank
+                 # (can happen on last TP rank with padding), we can skip
+                 # loading and return early
+                 return
+-            narrow_size = min(loaded_per_rank, available)
+-            loaded_weight = loaded_weight.narrow(shard_dim, start_offset, narrow_size)
++            narrow_size = min(per_rank, available)
++            loaded_weight = loaded_weight.narrow(shard_dim, offset, narrow_size)
+         # Narrow parameter and load.
+         # w1, gate_proj: Load into first logical weight of w13.
+         if shard_id == "w1":
+@@ -581,20 +609,21 @@ class RoutedExperts(PluggableLayer):
+     ):
+         # Index the loaded weight for tp sharding.
+         # down_proj: "RowParallel" so tp sharding on input_dim
+-        # Padded TP weights have already been sliced by the grouped loader.
++        shard_size = expert_data.shape[shard_dim]
++        # Only narrow if the loaded_weight is not a scalar (0-dim tensor)
++        # and we're not loading the full weight
+         if not load_full and loaded_weight.ndim > 0:
+-            # Same padding fix as _load_w13: use unpadded per-rank size.
+-            tp_size = self.moe_config.moe_parallel_config.tp_size
+-            loaded_per_rank = loaded_weight.shape[shard_dim] // tp_size
+-            start_offset = loaded_per_rank * tp_rank
+-            available = loaded_weight.shape[shard_dim] - start_offset
++            per_rank, offset = self._tp_shard_indices(
++                shard_size, shard_dim, loaded_weight, tp_rank
++            )
++            available = loaded_weight.shape[shard_dim] - offset
+             if available <= 0:
+                 # If there is no available weight to load for this TP rank
+                 # (can happen on last TP rank with padding), we can skip
+                 # loading and return early
+                 return
+-            narrow_size = min(loaded_per_rank, available)
+-            loaded_weight = loaded_weight.narrow(shard_dim, start_offset, narrow_size)
++            narrow_size = min(per_rank, available)
++            loaded_weight = loaded_weight.narrow(shard_dim, offset, narrow_size)
+         # w2, down_proj: Load into only logical weight of w2.
+         hidden_dim = self._get_hidden_dim(shard_dim, expert_data.ndim)
+         expert_data = self._narrow_expert_data_for_padding(
+diff --git a/vllm/model_executor/layers/fused_moe/router/gate_linear.py b/vllm/model_executor/layers/fused_moe/router/gate_linear.py
+index 8c4961f269..7e4343a538 100644
+--- a/vllm/model_executor/layers/fused_moe/router/gate_linear.py
++++ b/vllm/model_executor/layers/fused_moe/router/gate_linear.py
+@@ -228,6 +228,28 @@ class GateLinear(ReplicatedLinear):
+     def forward(
+         self, x: torch.Tensor
+     ) -> torch.Tensor | tuple[torch.Tensor, Parameter | None]:
++        # Tier 0 (MUSA): parallel FP32 router gate.
++        #
++        # With force_fp32_compute the FP32 weight would reach Tier 6 and land on the
++        # vendor FP32 SGEMM, which launches with grid=(1,1,1) and costs ~292 us at
++        # every M on S5000 - 19% of the decode step device time for Nemotron-3.5
++        # (29 MoE layers x 1 call per step).  The MUSA kernel is bitwise identical to
++        # that GEMM (same FP32 accumulation order) and ~1.9x faster at decode M, so
++        # the router's top-k and the model output do not change.  All shape/backend
++        # policy lives in the MUSA module; it returns None for anything it does not
++        # own, leaving every other model's tier chain untouched.  The call is
++        # unconditional on purpose: a `x.device.type == "musa"` test here reads False
++        # while Dynamo traces (FakeTensors report "meta"), which folds the branch into
++        # the compiled graph as "not applicable" and silently disables the kernel in
++        # exactly the runs that matter.  The module owns that decision instead.
++        from vllm_musa.model_executor.layers.fused_moe.router.musa_router_gemm import (
++            router_gate_fp32,
++        )
++
++        output = router_gate_fp32(x, self.weight)
++        if output is not None:
++            return output, None
++
+         # Tier 1: cuteDSL ll_bf16_gemm (SM90+, any dims)
+         if (
+             self.allow_ll_bf16_gemm
+diff --git a/vllm/utils/deep_gemm.py b/vllm/utils/deep_gemm.py
+index 04c4508f0b..f3f1633901 100644
+--- a/vllm/utils/deep_gemm.py
++++ b/vllm/utils/deep_gemm.py
+@@ -75,6 +75,13 @@ class DeepGemmQuantScaleFMT(Enum):
+             and is_deep_gemm_supported()
+             and (_fp8_gemm_nt_impl is not None)
+         )
++        if use_e8m0 and current_platform.is_musa():
++            logger.info_once(
++                "DeepGEMM E8M0 disabled on MUSA: grouped FP8 UE8M0 cast is "
++                "not supported by the MUSA DeepGEMM backend."
++            )
++            use_e8m0 = False
++
+         if not use_e8m0:
+             cls._oracle_cache = cls.FLOAT32  # type: ignore
+             return
+@@ -134,6 +141,12 @@ def is_deep_gemm_e8m0_used() -> bool:
+         return False
+ 
+     if envs.VLLM_USE_DEEP_GEMM_E8M0:
++        if current_platform.is_musa():
++            logger.info_once(
++                "DeepGEMM E8M0 disabled on MUSA: grouped FP8 UE8M0 cast is "
++                "not supported by the MUSA DeepGEMM backend."
++            )
++            return False
+         logger.info_once("DeepGEMM E8M0 enabled on current platform.")
+         return True
+ 
+@@ -320,6 +333,17 @@ def _lazy_init() -> None:
+     _tf32_hc_prenorm_gemm_impl = getattr(_dg, "tf32_hc_prenorm_gemm", None)
+     _mega_mhc_impl = getattr(_dg, "mega_mhc", None)
+     _bf16_mega_gate_impl = getattr(_dg, "bf16_mega_gate", None)
++    if _tf32_hc_prenorm_gemm_impl is None:
++        # MUSA provides the TF32 HyperConnection prenorm kernel through MATE,
++        # while the standalone deep_gemm package does not expose it.
++        try:
++            import mate.deep_gemm as _mate_dg
++        except Exception:
++            _mate_dg = None
++        if _mate_dg is not None:
++            _tf32_hc_prenorm_gemm_impl = getattr(
++                _mate_dg, "tf32_hc_prenorm_gemm", None
++            )
+     _get_mn_major_tma_aligned_tensor_impl = getattr(
+         _dg, "get_mn_major_tma_aligned_tensor", None
+     )
+@@ -362,7 +386,7 @@ def get_mk_alignment_for_contiguous_layout() -> list[int]:
+     _lazy_init()
+     if _get_mk_alignment_for_contiguous_layout_impl is None:
+         return _missing()
+-    mk_align_size = _get_mk_alignment_for_contiguous_layout_impl()
++    mk_align_size = 128
+     return [mk_align_size, mk_align_size]
+ 
+ 
+@@ -411,7 +435,12 @@ def set_mk_alignment_for_contiguous_layout(value: int) -> None:
+     dg = _import_deep_gemm()
+     if dg is None:
+         raise RuntimeError("DeepGEMM is not available")
+-    dg.set_mk_alignment_for_contiguous_layout(value)
++    setter = getattr(dg, "set_mk_alignment_for_contiguous_layout", None)
++    if setter is None:
++        # MUSA: the MUSA DeepGEMM backend has no BLOCK_M alignment setter; the
++        # alignment is fixed, so skip rather than fail.
++        return
++    setter(value)
+ 
+ 
+ @contextlib.contextmanager
+@@ -559,6 +588,8 @@ def m_grouped_fp8_gemm_nt_contiguous(*args, **kwargs):
+     _lazy_init()
+     if _grouped_impl is None:
+         return _missing(*args, **kwargs)
++    if current_platform.is_musa():
++        return _grouped_impl(*args, **kwargs)
+     return _grouped_impl(
+         *args, disable_ue8m0_cast=not is_deep_gemm_e8m0_used(), **kwargs
+     )
+@@ -568,6 +599,8 @@ def m_grouped_fp8_fp4_gemm_nt_contiguous(*args, **kwargs):
+     _lazy_init()
+     if _grouped_fp4_impl is None:
+         return _missing(*args, **kwargs)
++    if current_platform.is_musa():
++        return _grouped_fp4_impl(*args, **kwargs)
+     return _grouped_fp4_impl(
+         *args, disable_ue8m0_cast=not is_deep_gemm_e8m0_used(), **kwargs
+     )
+@@ -577,6 +610,8 @@ def fp8_m_grouped_gemm_nt_masked(*args, **kwargs):
+     _lazy_init()
+     if _grouped_masked_impl is None:
+         return _missing(*args, **kwargs)
++    if current_platform.is_musa():
++        return _grouped_masked_impl(*args, **kwargs)
+     return _grouped_masked_impl(
+         *args, disable_ue8m0_cast=not is_deep_gemm_e8m0_used(), **kwargs
+     )

@@ -64,8 +64,13 @@ _TIER_REQUIRED_CHECKS: dict[str, list[str]] = {
     ],
 }
 _TIER_PURPOSE: dict[str, str] = {
-    "00-foundation": "MUSA build/ABI, platform, distributed, compile/graph, and generic runner hooks",
-    "01-components": "MUSA operator and subsystem hooks (attention, MoE, quantization, Mamba, spec decode)",
+    "00-foundation": (
+        "MUSA build/ABI, platform, distributed, compile/graph, and generic runner hooks"
+    ),
+    "01-components": (
+        "MUSA operator and subsystem hooks "
+        "(attention, MoE, quantization, Mamba, spec decode)"
+    ),
     "02-models": "Model-family adaptations (DeepSeek-V4/V4.1, Qwen, multimodal)",
     "99-upstream": "Verbatim upstream vLLM cherry-picks predating the current pin",
 }
@@ -149,7 +154,12 @@ def _derive_layered_groups(rel_paths: list[str]) -> list[dict]:
     seen_tiers: list[str] = []
     for group_id, owned_patches in by_group.items():
         tier = group_id.split("/", 1)[0]
-        deps = [g["id"] for g in groups if g["id"].split("/", 1)[0] in seen_tiers and g["id"].split("/", 1)[0] != tier]
+        deps = [
+            g["id"]
+            for g in groups
+            if g["id"].split("/", 1)[0] in seen_tiers
+            and g["id"].split("/", 1)[0] != tier
+        ]
         if tier not in seen_tiers:
             seen_tiers.append(tier)
         groups.append(
@@ -239,9 +249,7 @@ def _validate_layered(series: Path, metadata: Path) -> Result:
             errors.append(f"series/series: listed patch missing on disk: {rel}")
 
     disk_patches = {
-        p.relative_to(series).as_posix()
-        for p in series.rglob("*.patch")
-        if p.is_file()
+        p.relative_to(series).as_posix() for p in series.rglob("*.patch") if p.is_file()
     }
     unlisted = sorted(disk_patches - set(rel_paths))
     if unlisted:

@@ -1,0 +1,423 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 27 Nov 2026 12:00:00 +0800
+Subject: [PATCH] MUSA: enable and tune Triton W4A16 AWQ/GPTQ GEMM kernels on
+ MUSA
+
+Musa-Series: 01-components/quantization/triton-w4a16.patch
+---
+ .../kernels/quantization/test_triton_w4a16.py |  55 +++++--
+ .../linear/mixed_precision/triton_w4a16.py    | 155 +++++++++++++++++-
+ .../layers/quantization/auto_awq.py           |  31 +++-
+ .../layers/quantization/auto_gptq.py          |  20 ++-
+ 4 files changed, 231 insertions(+), 30 deletions(-)
+
+diff --git a/tests/kernels/quantization/test_triton_w4a16.py b/tests/kernels/quantization/test_triton_w4a16.py
+index bd8bd3cae2..a2e96a0993 100644
+--- a/tests/kernels/quantization/test_triton_w4a16.py
++++ b/tests/kernels/quantization/test_triton_w4a16.py
+@@ -16,14 +16,21 @@ from torch.fx.experimental.proxy_tensor import make_fx
+ from vllm.platforms import current_platform
+ from vllm.utils.torch_utils import set_random_seed
+ 
+-# This test module is ROCm/Triton specific. Avoid import-time failures on
+-# non-ROCm or environments without Triton by skipping early.
+-if not current_platform.is_rocm():
+-    pytest.skip("ROCm only", allow_module_level=True)
++
++def _on_musa() -> bool:
++    # Platform has no is_musa(); only the MUSA subclass defines it.
++    _check = getattr(current_platform, "is_musa", None)
++    return callable(_check) and _check()
++
++
++# This test module is ROCm/MUSA Triton specific. Avoid import-time failures on
++# other platforms or environments without Triton by skipping early.
++if not (current_platform.is_rocm() or _on_musa()):
++    pytest.skip("ROCm/MUSA only", allow_module_level=True)
+ 
+ pytest.importorskip("triton")
+ 
+-device = "cuda"
++device = current_platform.device_type
+ 
+ triton_w4a16_module = importlib.import_module(
+     "vllm.model_executor.kernels.linear.mixed_precision.triton_w4a16"
+@@ -140,7 +147,10 @@ def test_triton_w4a16_gemm_fake_impl():
+         )
+ 
+ 
+-@pytest.mark.skipif(not current_platform.is_rocm(), reason="ROCm only")
++@pytest.mark.skipif(
++    not (current_platform.is_rocm() or _on_musa()),
++    reason="ROCm/MUSA only",
++)
+ @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+ @pytest.mark.parametrize(
+     "M,K,N,G,has_zp",
+@@ -152,10 +162,15 @@ def test_triton_w4a16_gemm_fake_impl():
+         (64, 1024, 256, 256, False),
+         (128, 256, 1024, 32, True),
+         (64, 512, 512, 64, True),
++        # The first width past the M=64 tile boundary and the engine's
++        # 16384-token warmup width: both select a wider kernel tile.
++        (65, 256, 256, 128, False),
++        (128, 256, 256, 128, False),
++        (16384, 256, 256, 128, False),
+     ],
+ )
+ def test_triton_w4a16_gemm_matches_reference(dtype, M, K, N, G, has_zp):
+-    if not torch.cuda.is_available():
++    if not (torch.cuda.is_available() or _on_musa()):
+         pytest.skip("CUDA/HIP device not available")
+     if N % 8 != 0 or K % G != 0:
+         pytest.skip("Invalid test shape")
+@@ -195,9 +210,12 @@ def test_triton_w4a16_gemm_matches_reference(dtype, M, K, N, G, has_zp):
+     torch.testing.assert_close(out, ref, rtol=1e-2, atol=1e-2)
+ 
+ 
+-@pytest.mark.skipif(not current_platform.is_rocm(), reason="ROCm only")
++@pytest.mark.skipif(
++    not (current_platform.is_rocm() or _on_musa()),
++    reason="ROCm/MUSA only",
++)
+ def test_triton_w4a16_gemm_requires_contiguous_inputs():
+-    if not torch.cuda.is_available():
++    if not (torch.cuda.is_available() or _on_musa()):
+         pytest.skip("CUDA/HIP device not available")
+ 
+     set_random_seed(0)
+@@ -218,9 +236,12 @@ def test_triton_w4a16_gemm_requires_contiguous_inputs():
+         )
+ 
+ 
+-@pytest.mark.skipif(not current_platform.is_rocm(), reason="ROCm only")
++@pytest.mark.skipif(
++    not (current_platform.is_rocm() or _on_musa()),
++    reason="ROCm/MUSA only",
++)
+ def test_triton_w4a16_process_weights_after_loading_repacks_layout():
+-    if not torch.cuda.is_available():
++    if not (torch.cuda.is_available() or _on_musa()):
+         pytest.skip("CUDA/HIP device not available")
+ 
+     from vllm.config import VllmConfig, set_current_vllm_config
+@@ -335,10 +356,13 @@ def test_triton_w4a16_process_weights_after_loading_repacks_layout():
+     torch.testing.assert_close(layer.weight_zero_point, expected_zeros_gn8)
+ 
+ 
+-@pytest.mark.skipif(not current_platform.is_rocm(), reason="ROCm only")
++@pytest.mark.skipif(
++    not (current_platform.is_rocm() or _on_musa()),
++    reason="ROCm/MUSA only",
++)
+ def test_triton_w4a16_process_weights_after_loading_keeps_gptq_qzeros_layout():
+     """AutoGPTQ qzeros are already [K//G, N//8] (output_dim=1): no transpose."""
+-    if not torch.cuda.is_available():
++    if not (torch.cuda.is_available() or _on_musa()):
+         pytest.skip("CUDA/HIP device not available")
+ 
+     from vllm.config import VllmConfig, set_current_vllm_config
+@@ -441,7 +465,10 @@ def test_triton_w4a16_process_weights_after_loading_keeps_gptq_qzeros_layout():
+     torch.testing.assert_close(layer.qzeros, zeros_gptq_gn8)
+ 
+ 
+-@pytest.mark.skipif(not current_platform.is_rocm(), reason="ROCm only")
++@pytest.mark.skipif(
++    not (current_platform.is_rocm() or _on_musa()),
++    reason="ROCm/MUSA only",
++)
+ def test_triton_w4a16_symmetric_apply_ignores_qzeros(monkeypatch):
+     """For symmetric (uint4b8) layers, apply_weights must pass qzeros=None."""
+     from vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel import (
+diff --git a/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py b/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
+index ed6c67aa99..27d00bf36e 100644
+--- a/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
++++ b/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
+@@ -36,6 +36,93 @@ TRITON_W4A16_SUPPORTED_QUANT_TYPES = [
+ ]
+ 
+ 
++@triton.jit
++def triton_w4a16_gemm_split_kernel(
++    a_ptr, b_ptr, scales_ptr, zeros_ptr, c_ptr,
++    M, N, K,
++    stride_am, stride_ak, stride_bk, stride_bn, stride_cm, stride_cn,
++    group_size, SPLIT,
++    HAS_ZP: tl.constexpr, ZP_BIAS: tl.constexpr,
++    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
++):
++    """W4A16 GEMM over one K-slice, accumulating into an fp32 partial buffer."""
++    pid_n = tl.program_id(0)
++    pid_m = tl.program_id(1)
++    pid_s = tl.program_id(2)
++
++    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
++    offs_bn = pid_n * (BLOCK_N // 8) + tl.arange(0, BLOCK_N // 8)
++    n_mask = offs_n < N
++    bn_mask = offs_bn < (N // 8)
++    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
++    m_mask = offs_m < M
++    shifts = tl.arange(0, 8) * 4
++
++    # Keep every tile inside one quantization group: the group index is derived from
++    # the tile start, so a tile straddling a group boundary would use the wrong scale.
++    k_per_split = tl.cdiv(tl.cdiv(K, SPLIT), group_size) * group_size
++    k_lo = pid_s * k_per_split
++    k_hi = tl.minimum(k_lo + k_per_split, K)
++
++    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
++    for k0 in range(0, tl.cdiv(k_per_split, BLOCK_K)):
++        k_base = k_lo + k0 * BLOCK_K
++        offs_k = k_base + tl.arange(0, BLOCK_K)
++        k_mask = offs_k < k_hi
++
++        a = tl.load(
++            a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak,
++            mask=m_mask[:, None] & k_mask[None, :], other=0.0,
++        )
++        b_q = tl.load(
++            b_ptr + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn,
++            mask=k_mask[:, None] & bn_mask[None, :], other=0,
++        )
++
++        # Unpack the packed nibbles: nibble j of word nb is output column 8*nb + j.
++        b_3d = (b_q[:, :, None] >> shifts[None, None, :]) & 0xF
++        b_unpacked = tl.reshape(b_3d, (BLOCK_K, BLOCK_N))
++
++        g_idx = k_base // group_size
++        g_valid = g_idx < tl.cdiv(K, group_size)
++        scales = tl.load(scales_ptr + g_idx * N + offs_n, mask=n_mask & g_valid, other=1.0)
++        if HAS_ZP:
++            z_q = tl.load(
++                zeros_ptr + g_idx * (N // 8) + offs_bn,
++                mask=bn_mask & g_valid, other=0,
++            )
++            z = tl.reshape((z_q[:, None] >> shifts[None, :]) & 0xF, (BLOCK_N,))
++        else:
++            z = tl.full((BLOCK_N,), ZP_BIAS, dtype=tl.int32)
++
++        b_fp = (b_unpacked - z[None, :]).to(a.dtype) * scales[None, :]
++        acc += tl.dot(a, b_fp)
++
++    tl.store(
++        c_ptr + pid_s * M * N + offs_m[:, None] * N + offs_n[None, :],
++        acc, mask=m_mask[:, None] & n_mask[None, :],
++    )
++
++
++@triton.jit
++def triton_w4a16_reduce_kernel(
++    p_ptr, c_ptr, M, N, SPLIT, stride_cm, stride_cn,
++    BLOCK_N: tl.constexpr,
++):
++    """Sum SPLIT fp32 partials into the fp16 output."""
++    pid_n = tl.program_id(0)
++    pid_m = tl.program_id(1)
++    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
++    n_mask = offs_n < N
++    acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
++    for s in range(0, SPLIT):
++        acc += tl.load(p_ptr + s * M * N + pid_m * N + offs_n, mask=n_mask, other=0.0)
++    tl.store(
++        c_ptr + pid_m * stride_cm + offs_n * stride_cn,
++        acc.to(c_ptr.type.element_ty), mask=n_mask,
++    )
++
++
+ @triton.jit
+ def triton_w4a16_gemm_kernel(
+     # Pointers
+@@ -207,7 +294,15 @@ def _triton_w4a16_gemm_impl(
+     # Provide a dummy pointer when HAS_ZP=False (Triton requires a valid ptr)
+     zeros_ptr = qzeros if has_zp else b_q
+ 
+-    if current_platform.is_rocm():
++    _is_musa = getattr(current_platform, "is_musa", None)
++    if callable(_is_musa) and _is_musa() and M > 64:
++        # mtgpu Triton 3.2 computes this kernel's wider tiles incorrectly on MUSA:
++        # BLOCK_N=128 with this tile returns NaN or large errors and is not even
++        # deterministic across runs, while BLOCK_N<=64 with BLOCK_K=32 is correct.
++        # The generic branch below would pick BLOCK_N=128 for M > 64, i.e. for every
++        # prefill longer than 64 tokens.
++        BLOCK_M, BLOCK_N, BLOCK_K = 128, 64, 32
++    elif current_platform.is_rocm():
+         from vllm.platforms.rocm import on_gfx1x
+ 
+         if on_gfx1x():
+@@ -242,6 +337,55 @@ def _triton_w4a16_gemm_impl(
+     if group_size < BLOCK_K:
+         BLOCK_K = group_size
+ 
++    if callable(_is_musa) and _is_musa() and M <= 64:
++        # Decode is parallelism-starved on the narrow projections: o_proj and down_proj
++        # expose 24-64 programs, so the k-chain is serial and they stream at 7-13 GB/s.
++        # Splitting K raises the program count and shortens each chain. SPLIT is derived
++        # from the static shape only (never from data), and the M boundary matches the
++        # tile table below, so capture behaviour is unchanged.
++        if M <= 32:
++            BLOCK_M, BLOCK_N, BLOCK_K = 32, 32, 64
++        else:
++            BLOCK_M, BLOCK_N, BLOCK_K = 64, 32, 64
++        if M <= 16 and N >= 8192:
++            # The widest projection (gate_up, N=17920) has 560 N-programs at BLOCK_N=32,
++            # and with BLOCK_M=32 each of them re-reads an A tile 4x the size of its B
++            # tile, so the kernel is load-issue-bound at ~100 GB/s. A 16x64 tile with
++            # BLOCK_K=64 rebalances that and measures ~240 GB/s (swept on S5000).
++            BLOCK_M, BLOCK_N, BLOCK_K = 16, 64, 64
++        if group_size < BLOCK_K:
++            BLOCK_K = group_size
++
++        SPLIT = 1
++        tiles_n = triton.cdiv(N, BLOCK_N)
++        while SPLIT < 8 and tiles_n * SPLIT < 256:
++            SPLIT *= 2
++
++    if callable(_is_musa) and _is_musa() and M <= 64:
++        # The split kernel's 3-D reshape unpack is ~2.5x cheaper than the main
++        # kernel's tl.interleave expansion, so decode uses it even when the shape
++        # already exposes enough programs (SPLIT == 1) - then it writes the output
++        # directly and no reduce kernel is launched.
++        partials = None
++        if SPLIT > 1:
++            partials = torch.empty((SPLIT, M, N), dtype=torch.float32, device=a.device)
++        out = partials if SPLIT > 1 else c
++        grid = (triton.cdiv(N, BLOCK_N), triton.cdiv(M, BLOCK_M), SPLIT)
++        triton_w4a16_gemm_split_kernel[grid](
++            a, b_q, scales, zeros_ptr, out,
++            M, N, K,
++            a.stride(0), a.stride(1), b_q.stride(0), b_q.stride(1),
++            c.stride(0), c.stride(1),
++            group_size, SPLIT,
++            HAS_ZP=has_zp, ZP_BIAS=zp_bias,
++            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N, BLOCK_K=BLOCK_K,
++        )
++        if SPLIT > 1:
++            triton_w4a16_reduce_kernel[(triton.cdiv(N, 1024), M)](
++                partials, c, M, N, SPLIT, c.stride(0), c.stride(1), 1024,
++            )
++        return c
++
+     grid = (triton.cdiv(M, BLOCK_M), triton.cdiv(N, BLOCK_N))
+ 
+     triton_w4a16_gemm_kernel[grid](
+@@ -316,8 +460,13 @@ class TritonW4A16LinearKernel(MPLinearKernel):
+ 
+     @classmethod
+     def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:
+-        if not (current_platform.is_rocm() or current_platform.is_cuda()):
+-            return False, "TritonW4A16LinearKernel requires CUDA or ROCm"
++        _is_musa = getattr(current_platform, "is_musa", None)
++        if not (
++            current_platform.is_rocm()
++            or current_platform.is_cuda()
++            or (callable(_is_musa) and _is_musa())
++        ):
++            return False, "TritonW4A16LinearKernel requires CUDA, ROCm or MUSA"
+ 
+         if c.weight_type not in cls.SUPPORTED_QUANT_TYPES:
+             return (
+diff --git a/vllm/model_executor/layers/quantization/auto_awq.py b/vllm/model_executor/layers/quantization/auto_awq.py
+index e0eccc708e..7bb214943f 100644
+--- a/vllm/model_executor/layers/quantization/auto_awq.py
++++ b/vllm/model_executor/layers/quantization/auto_awq.py
+@@ -231,7 +231,12 @@ class AutoAWQConfig(QuantizationConfig):
+ 
+     @classmethod
+     def get_min_capability(cls) -> int:
+-        return 75
++        # MUSA reports capability (3, 1) and serves 4-bit AWQ through the Triton
++        # W4A16 kernel, which has no CUDA-architecture requirement: the kernel's
++        # own can_implement() is the real validator, and the capability tuple is a
++        # vendor number rather than an ISA requirement.
++        _is_musa = getattr(current_platform, "is_musa", None)
++        return 31 if callable(_is_musa) and _is_musa() else 75
+ 
+     @classmethod
+     def get_config_filenames(cls) -> list[str]:
+@@ -299,12 +304,18 @@ class AutoAWQConfig(QuantizationConfig):
+             ):
+                 return UnquantizedLinearMethod()
+ 
+-            # On CPU and XPU, use the Marlin linear method which uses
++            # On CPU, XPU and MUSA, use the Marlin linear method which uses
+             # choose_mp_linear_kernel to select the best available kernel
+-            # (CPUWNA16LinearKernel on CPU, XPUwNa16LinearKernel on XPU).
++            # (CPUWNA16LinearKernel on CPU, XPUwNa16LinearKernel on XPU,
++            # TritonW4A16LinearKernel on MUSA).
+             # The AWQ checkpoint is converted to the standard GPTQ-like format
+             # in process_weights_after_loading before being handed to the kernel.
+-            if current_platform.is_cpu() or current_platform.is_xpu():
++            _is_musa = getattr(current_platform, "is_musa", None)
++            if (
++                current_platform.is_cpu()
++                or current_platform.is_xpu()
++                or (callable(_is_musa) and _is_musa())
++            ):
+                 return AutoAWQMarlinLinearMethod(self)
+ 
+             # Check if Marlin is supported and not using batch invariant mode
+@@ -406,9 +417,15 @@ class AutoAWQMarlinLinearMethod(LinearMethodBase):
+         self.quant_type = scalar_types.uint4
+         self.input_dtype = None
+ 
+-        # Skip Marlin verification on CPU/XPU - they use dedicated WNA16
+-        # kernels (CPUWNA16LinearKernel / XPUwNa16LinearKernel) instead.
+-        if not (current_platform.is_cpu() or current_platform.is_xpu()):
++        # Skip Marlin verification on CPU/XPU/MUSA - they use dedicated WNA16
++        # kernels (CPUWNA16LinearKernel / XPUwNa16LinearKernel /
++        # TritonW4A16LinearKernel) instead.
++        _is_musa = getattr(current_platform, "is_musa", None)
++        if not (
++            current_platform.is_cpu()
++            or current_platform.is_xpu()
++            or (callable(_is_musa) and _is_musa())
++        ):
+             verify_marlin_supported(
+                 quant_type=self.quant_config.quant_type,
+                 group_size=self.quant_config.group_size,
+diff --git a/vllm/model_executor/layers/quantization/auto_gptq.py b/vllm/model_executor/layers/quantization/auto_gptq.py
+index 37260ac5c8..5c2d369a6f 100644
+--- a/vllm/model_executor/layers/quantization/auto_gptq.py
++++ b/vllm/model_executor/layers/quantization/auto_gptq.py
+@@ -59,6 +59,7 @@ from vllm.model_executor.parameter import (
+     PackedColumnParameter,
+     PackedvLLMParameter,
+ )
++from vllm.platforms import current_platform
+ from vllm.scalar_type import scalar_types
+ from vllm.transformers_utils.config import get_safetensors_params_metadata
+ from vllm.utils.collection_utils import is_list_of
+@@ -180,7 +181,10 @@ class AutoGPTQConfig(QuantizationConfig):
+ 
+     @classmethod
+     def get_min_capability(cls) -> int:
+-        return 60
++        # See AutoAWQConfig.get_min_capability: on MUSA the WNA16 path is the
++        # Triton W4A16 kernel, whose can_implement() validates the checkpoint.
++        _is_musa = getattr(current_platform, "is_musa", None)
++        return 31 if callable(_is_musa) and _is_musa() else 60
+ 
+     @classmethod
+     def get_config_filenames(cls) -> list[str]:
+@@ -313,11 +317,15 @@ class AutoGPTQLinearMethod(LinearMethodBase):
+         self.input_dtype = None
+         self.quant_type = self.quant_config.quant_type
+ 
+-        # Verify supported on platform.
+-        verify_marlin_supported(
+-            quant_type=self.quant_config.quant_type,
+-            group_size=self.quant_config.group_size,
+-        )
++        # Verify supported on platform. MUSA has no Marlin kernel: the WNA16
++        # kernel selector picks the Triton W4A16 kernel, which validates the
++        # quant type, group size and shapes in its own can_implement().
++        _is_musa = getattr(current_platform, "is_musa", None)
++        if not (callable(_is_musa) and _is_musa()):
++            verify_marlin_supported(
++                quant_type=self.quant_config.quant_type,
++                group_size=self.quant_config.group_size,
++            )
+ 
+     def create_weights(
+         self,
