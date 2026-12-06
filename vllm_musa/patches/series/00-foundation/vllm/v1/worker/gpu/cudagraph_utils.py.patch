@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/cudagraph_utils.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/gpu/cudagraph_utils.py.patch
 ---
- vllm/v1/worker/gpu/cudagraph_utils.py | 29 +++++++++++++++++++++++++--
- 1 file changed, 27 insertions(+), 2 deletions(-)
+ vllm/v1/worker/gpu/cudagraph_utils.py | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index 73be62319a..3c54c27f22 100644
+index 73be62319a..92c4a83886 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -78,6 +78,7 @@ class BatchExecutionDescriptor:
@@ -48,26 +48,7 @@ index 73be62319a..3c54c27f22 100644
              descs.sort(key=lambda d: d.num_tokens, reverse=True)
              self._capture_descs[mode] = descs
  
-@@ -408,11 +423,17 @@ class CudaGraphManager:
-     def needs_capture(self) -> bool:
-         return len(self._capture_descs) > 0
- 
--    def _capture_stream(self, desc: BatchExecutionDescriptor) -> torch.cuda.Stream:
-+    def _capture_stream(
-+        self, desc: BatchExecutionDescriptor
-+    ) -> torch.cuda.Stream | None:
-         """Capture on the stream used by the microbatch threads."""
-         if desc.num_ubatches > 1:
-             assert self.ubatch_runner is not None
-             return self.ubatch_runner.capture_stream
-+        # torch_musa.graph uses its own non-default stream when none is
-+        # supplied; capturing on the current default stream is unsupported.
-+        if current_platform.device_type == "musa":
-+            return None
-         return current_stream()
- 
-     @torch.inference_mode()
-@@ -733,11 +754,15 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -733,11 +748,15 @@ class ModelCudaGraphManager(CudaGraphManager):
  
              def forward_fn(cg_mode: CUDAGraphMode) -> None:
                  batch_descriptor = None

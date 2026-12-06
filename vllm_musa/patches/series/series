@@ -23,7 +23,6 @@
 00-foundation/tests/conftest.py.patch
 00-foundation/vllm/compilation/backends.py.patch
 00-foundation/vllm/compilation/caching.py.patch
-00-foundation/vllm/compilation/cuda_graph.py.patch
 00-foundation/vllm/compilation/passes/pass_manager.py.patch
 00-foundation/vllm/compilation/piecewise_backend.py.patch
 00-foundation/vllm/config/profiler.py.patch
