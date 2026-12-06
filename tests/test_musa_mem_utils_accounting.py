@@ -3,7 +3,11 @@
 
 from unittest.mock import patch
 
-from vllm.utils.mem_utils import MemoryProfilingResult, _calculate_non_kv_cache_memory
+from vllm.utils.mem_utils import (
+    MemoryProfilingResult,
+    MemorySnapshot,
+    _calculate_non_kv_cache_memory,
+)
 
 
 def test_memory_profiling_uses_component_accounting_on_musa() -> None:
@@ -13,6 +17,7 @@ def test_memory_profiling_uses_component_accounting_on_musa() -> None:
         non_torch_increase=30,
         total_consumed=100,
         transient_peak_headroom=50,
+        before_create=MemorySnapshot(device="cpu", auto_measure=False),
     )
 
     with patch("vllm.utils.mem_utils.current_platform") as mock_platform:

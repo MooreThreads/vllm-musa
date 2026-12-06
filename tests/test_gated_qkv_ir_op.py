@@ -162,7 +162,7 @@ def test_gated_qkv_rms_norm_rope_rejects_invalid_packed_width() -> None:
 def test_gated_qkv_ir_op_priority_default() -> None:
     try:
         from vllm.config.compilation import IrOpPriorityConfig
-    except ModuleNotFoundError as exc:
+    except ImportError as exc:
         pytest.skip(f"Full vllm.config dependencies unavailable: {exc}")
 
     priority_config = IrOpPriorityConfig.with_default(["vllm_c", "native"])
