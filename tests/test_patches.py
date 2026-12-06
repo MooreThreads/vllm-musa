@@ -1244,17 +1244,20 @@ class TestMUSAFp8MoEPadding:
             "current_platform",
             SimpleNamespace(is_musa=lambda: True),
         )
+
+        def _orig_roundup(
+            _self,
+            hidden_size,
+            intermediate_size_per_partition,
+            _act_dtype,
+            _moe_parallel_config,
+        ):
+            return hidden_size, intermediate_size_per_partition
+
         monkeypatch.setattr(
             musa_fp8,
             "_ORIGINAL_FP8_MOE_MAYBE_ROUNDUP_SIZES",
-            lambda self,
-            hidden_size,
-            intermediate_size_per_partition,
-            act_dtype,
-            moe_parallel_config: (  # noqa: E501
-                hidden_size,
-                intermediate_size_per_partition,
-            ),
+            _orig_roundup,
         )
 
         method = SimpleNamespace(block_quant=True, weight_block_size=(128, 128))
