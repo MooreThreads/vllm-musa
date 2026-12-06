@@ -223,3 +223,12 @@ vllm_musa/_build_info.py
 # Cookbook site build output (tools/cookbook-site).
 /_site/
 /tools/cookbook-site/_site/
+
+# Ephemeral local agent state (tracked skills live in .claude/skills/ and .agents/skills/).
+/.claude/*
+!/.claude/skills/
+!/.claude/skills/**
+!/.agents/
+!/.agents/skills/
+!/.agents/skills/**
+/.codex/
