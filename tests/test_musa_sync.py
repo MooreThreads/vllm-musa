@@ -3667,3 +3667,89 @@ def test_cross_agent_config_and_skills_stay_in_sync():
         assert not ignored.stdout.strip(), (
             f"agent config/skill paths matched .gitignore: {ignored.stdout}"
         )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_sync_files_ignores_editable_build_artifacts_and_refuses_upstream_owned_edits(
+    ms, tmp_path, monkeypatch, capsys
+):
+    upstream = tmp_path / "upstream"
+    _init_repo(upstream)
+    (upstream / "pyproject.toml").write_text("[project]\nname = 'vllm'\n")
+    (upstream / "requirements").mkdir()
+    (upstream / "requirements" / "common.txt").write_text("torch==2.13.0\n")
+    (upstream / "vllm" / "model_executor" / "models").mkdir(parents=True)
+    (upstream / "vllm" / "model_executor" / "models" / "utils.py").write_text(
+        "UPSTREAM = 1\n"
+    )
+    (upstream / "vllm" / "v1" / "worker").mkdir(parents=True)
+    (upstream / "vllm" / "v1" / "worker" / "gpu_worker.py").write_text("WORKER = 1\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "--quiet", "-m", "seed tree")
+    pin = _git(upstream, "rev-parse", "HEAD").stdout.strip()
+
+    # Create a real upstream commit after `pin` to cherry-pick into 99-upstream/.
+    (upstream / "vllm" / "model_executor" / "models" / "utils.py").write_text(
+        "UPSTREAM = 2\n"
+    )
+    _git(upstream, "add", "vllm/model_executor/models/utils.py")
+    _git(upstream, "commit", "--quiet", "-m", "Upstream util fix (#999)")
+    up_sha = _git(upstream, "rev-parse", "HEAD").stdout.strip()
+
+    workdir = tmp_path / "workdir"
+    subprocess.run(["git", "clone", "--quiet", str(upstream), str(workdir)], check=True)
+    _git(workdir, "config", "user.email", "t@t")
+    _git(workdir, "config", "user.name", "t")
+    _git(workdir, "checkout", "--quiet", "--detach", pin)
+    _git(workdir, "cherry-pick", "-x", up_sha)
+    pick_body = _git(workdir, "log", "-1", "--format=%B", "HEAD").stdout.rstrip("\n")
+    _git(
+        workdir,
+        "commit",
+        "--quiet",
+        "--amend",
+        "-m",
+        f"{pick_body}\nMusa-Series: 99-upstream/upstream-util-fix-999.patch",
+    )
+
+    series_dir = tmp_path / "series"
+    series_dir.mkdir()
+    (series_dir / "series").write_text("", encoding="utf-8")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
+    monkeypatch.setattr(ms, "_default_target", lambda: pin)
+    monkeypatch.setattr(ms, "_metadata_errors", lambda _m: False)
+
+    assert ms.main(["regen"]) == 0
+    capsys.readouterr()
+
+    # 1. Editable install dirties pyproject.toml + requirements/common.txt, while
+    #    developer edits gpu_worker.py: sync-files must export ONLY gpu_worker.py.
+    (workdir / "pyproject.toml").write_text("# dirtied by use_existing_torch\n")
+    (workdir / "requirements" / "common.txt").write_text("# dirtied by setup.py\n")
+    (workdir / "vllm" / "v1" / "worker" / "gpu_worker.py").write_text("WORKER = 2\n")
+
+    assert ms.main(["sync-files"]) == 0
+    capsys.readouterr()
+    entries = [
+        line.strip()
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert entries == [
+        "00-foundation/vllm/v1/worker/gpu_worker.py.patch",
+        "99-upstream/upstream-util-fix-999.patch",
+    ]
+
+    # 2. Editing a 99-upstream/-owned file must fail closed without wiping workdir.
+    (workdir / "vllm" / "model_executor" / "models" / "utils.py").write_text(
+        "UPSTREAM = 2\nMUSA_EXTRA = True\n"
+    )
+    assert ms.main(["sync-files"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL (upstream-owned)" in out
+    assert "vllm/model_executor/models/utils.py" in out
+    assert (
+        "MUSA_EXTRA = True"
+        in (workdir / "vllm" / "model_executor" / "models" / "utils.py").read_text()
+    )

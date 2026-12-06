@@ -483,3 +483,97 @@ def test_stamped_checkout_allows_clean_rebuild_but_rejects_post_build_edits(
     with pytest.raises(RuntimeError, match="local modifications"):
         build_ext._clone_and_checkout(dest, str(remote), first)
     assert (dest / "pinned.txt").read_text(encoding="utf-8") == "user post-build edit\n"
+
+
+def test_skip_third_party_and_no_build_patch_never_stamp_unowned_trees(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv(PROXY_ENV, "0")
+    remote, first = _source_repo(tmp_path)
+    dest = tmp_path / "third_party" / "vllm"
+    fake_root = tmp_path / "pkg_root"
+    series_dir = fake_root / "vllm_musa" / "patches" / "series"
+    series_dir.mkdir(parents=True)
+    # Mirror build_apply.py into fake_root so _load_build_apply() resolves cleanly.
+    shutil.copy2(
+        ROOT / "vllm_musa" / "patches" / "build_apply.py",
+        fake_root / "vllm_musa" / "patches" / "build_apply.py",
+    )
+
+    # Create a 1-patch series against `first` that rewrites pinned.txt -> patched.
+    work = tmp_path / "patch_gen"
+    subprocess.check_call(["git", "clone", "-q", str(remote), str(work)])
+    subprocess.check_call(["git", "checkout", "-q", "--detach", first], cwd=work)
+    env = dict(
+        _git_env(),
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@e",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@e",
+    )
+    (work / "pinned.txt").write_text("patched\n", encoding="utf-8")
+    subprocess.check_call(["git", "add", "pinned.txt"], cwd=work, env=env)
+    subprocess.check_call(["git", "commit", "-qm", "patch"], cwd=work, env=env)
+    subprocess.check_call(
+        ["git", "format-patch", "-1", "-o", str(series_dir)], cwd=work, env=env
+    )
+
+    build_ext = _build_ext_class()
+    g = build_ext._load_build_apply.__globals__
+    vllm_info = SimpleNamespace(
+        source_dir=dest, git_repository=str(remote), git_tag=first
+    )
+    deep_dir = tmp_path / "third_party" / "deepselect"
+    (deep_dir / "csrc" / "3rdparty" / "mutlass" / "include").mkdir(parents=True)
+    deep_info = SimpleNamespace(
+        source_dir=deep_dir, git_repository=str(remote), git_tag=first
+    )
+    g["root"] = fake_root
+    g["_VLLM_REPO"] = vllm_info
+    g["_DEEPSELECT_REPO"] = deep_info
+    g["_MUTLASS_SUBMODULE"] = Path("csrc/3rdparty/mutlass")
+    g["_THIRD_PARTY_REPOS"] = (vllm_info,)
+    monkeypatch.setattr(
+        build_ext, "_init_deepselect_mutlass", staticmethod(lambda: None)
+    )
+
+    # 1. Normal build clones, patches, and stamps _owned_patched_vllm_tree=True.
+    build_ext._third_party_prepared = False
+    build_ext.prepare_third_party()
+    assert build_ext._owned_patched_vllm_tree is True
+    assert (dest / ".git" / ".musa-series-applied").is_file()
+
+    # 2. Developer edits a file and builds with SKIP_THIRD_PARTY=1: stamp must be
+    #    removed (not refreshed onto the developer edit!), so the next ordinary
+    #    build refuses to wipe the developer's edit.
+    (dest / "dev_only.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setenv("SKIP_THIRD_PARTY", "1")
+    build_ext._third_party_prepared = False
+    build_ext.prepare_third_party()
+    assert build_ext._owned_patched_vllm_tree is False
+    assert not (dest / ".git" / ".musa-series-applied").exists()
+
+    monkeypatch.delenv("SKIP_THIRD_PARTY")
+    build_ext._third_party_prepared = False
+    with pytest.raises(RuntimeError, match="local modifications"):
+        build_ext.prepare_third_party()
+    assert (dest / "dev_only.py").is_file()
+
+    # 3. VLLM_MUSA_NO_BUILD_PATCH=1 leaves _owned_patched_vllm_tree=False and writes
+    #    no stamp, so a later SKIP_THIRD_PARTY=1 build still applies the series.
+    monkeypatch.setenv("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY", "1")
+    monkeypatch.setenv("VLLM_MUSA_NO_BUILD_PATCH", "1")
+    build_ext._third_party_prepared = False
+    build_ext.prepare_third_party()
+    assert build_ext._owned_patched_vllm_tree is False
+    assert not (dest / ".git" / ".musa-series-applied").exists()
+    assert (dest / "pinned.txt").read_text(encoding="utf-8") == "pinned\n"
+
+    monkeypatch.delenv("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY")
+    monkeypatch.delenv("VLLM_MUSA_NO_BUILD_PATCH")
+    monkeypatch.setenv("SKIP_THIRD_PARTY", "1")
+    build_ext._third_party_prepared = False
+    build_ext.prepare_third_party()
+    assert (dest / "pinned.txt").read_text(encoding="utf-8") == "patched\n"

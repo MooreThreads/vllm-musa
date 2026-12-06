@@ -18,9 +18,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
-from vllm.logger import init_logger
+try:
+    from vllm.logger import init_logger
 
-logger = init_logger(__name__)
+    logger = init_logger(__name__)
+except ImportError:  # pragma: no cover - offline CI loads this module without vllm
+    import logging
+
+    logger = logging.getLogger(__name__)
 
 _STRICT_PATCHES_ENV = "VLLM_MUSA_STRICT_PATCHES"
 _object_patches_applied = False

@@ -135,6 +135,15 @@ def refresh_stamp(repo: Path, series_dir: Path | None = None) -> None:
     _write_stamp(repo, patches, sdir if sdir.is_dir() else None)
 
 
+def unlink_stamp(repo: Path) -> None:
+    """Remove any recorded build stamp on ``repo`` (including git worktrees)."""
+    git_dir = _git_dir(repo)
+    if git_dir is None:
+        return
+    with contextlib.suppress(OSError):
+        (git_dir / STAMP_FILENAME).unlink(missing_ok=True)
+
+
 def _write_stamp(repo: Path, patches: list[Path], series_dir: Path | None) -> None:
     git_dir = _git_dir(repo)
     if git_dir is None or not git_dir.is_dir():
@@ -228,6 +237,8 @@ def apply_patch_series(
     strict: bool = True,
     check_only: bool = False,
     order: list[Path] | None = None,
+    *,
+    write_stamp: bool = True,
 ) -> list[tuple[str, str]]:
     """Apply (or, with ``check_only``, dry-run) the series to ``repo``.
 
@@ -263,7 +274,7 @@ def apply_patch_series(
                     "against the new tag."
                 )
 
-    if not check_only and not has_conflict and order is None:
+    if write_stamp and not check_only and not has_conflict and order is None:
         _write_stamp(repo, patches, sdir)
     return results
 

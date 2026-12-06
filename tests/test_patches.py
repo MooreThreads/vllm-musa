@@ -11,7 +11,11 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-import torch
+
+try:
+    import torch
+except ImportError:  # pragma: no cover - offline CI runs TestBuildApply without torch
+    torch = None  # type: ignore[assignment]
 
 
 class TestPatchFileNaming:
@@ -1704,6 +1708,7 @@ class TestBuildTimeSeries:
         ba = self._load_build_apply()
         got = ba.series_files(self._SERIES_DIR)
         assert got, "series_files returned nothing"
+        assert got == ba.series_files(self._SERIES_DIR)
         manifest = self._SERIES_DIR / "series"
         if manifest.is_file():
             listed = [
@@ -1721,15 +1726,38 @@ class TestBuildTimeSeries:
     def test_all_shipped_object_patches_are_required_under_strict_mode(
         self, monkeypatch
     ):
-        import vllm_musa.patches as mp
+        import ast
+
+        spec = importlib.util.spec_from_file_location(
+            "musa_patches_under_test", self._PATCHES_DIR / "__init__.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mp)
 
         files = mp._get_patch_files()
         assert files, "expected shipped .patch.py modules"
         for module_name, patch_file in files:
-            patch_mod = mp._load_patch_module(patch_file)
-            assert patch_mod is not None, f"failed loading {patch_file.name}"
-            spec = mp._load_patch_spec(module_name, patch_file, patch_mod)
-            assert spec.required is True, (
+            tree = ast.parse(patch_file.read_text(encoding="utf-8"))
+            overrides: dict[str, object] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name) and target.id.startswith(
+                            "PATCH_"
+                        ):
+                            overrides[target.id] = ast.literal_eval(node.value)
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                    and node.target.id.startswith("PATCH_")
+                    and node.value is not None
+                ):
+                    overrides[node.target.id] = ast.literal_eval(node.value)
+            patch_spec = mp._load_patch_spec(
+                module_name, patch_file, SimpleNamespace(**overrides)
+            )
+            assert patch_spec.required is True, (
                 f"{patch_file.name} opted out of PATCH_REQUIRED; "
                 "VLLM_MUSA_STRICT_PATCHES=1 would silently ignore failures"
             )

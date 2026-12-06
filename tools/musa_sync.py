@@ -2349,14 +2349,28 @@ def cmd_sync_files(args) -> int:
         return 1
     pin_sha = pin.stdout.strip()
 
+    all_series_patches = [
+        p for p in build_apply.series_files(SERIES_DIR) if p.is_file()
+    ]
     upstream_patches = [
+        p for p in all_series_patches if build_apply.is_upstream_patch(p, SERIES_DIR)
+    ]
+    musa_patches = [
         p
-        for p in build_apply.series_files(SERIES_DIR)
-        if build_apply.is_upstream_patch(p, SERIES_DIR) and p.is_file()
+        for p in all_series_patches
+        if not build_apply.is_upstream_patch(p, SERIES_DIR)
     ]
     upstream_files: set[str] = set()
     for up in upstream_patches:
         upstream_files.update(manifest.patch_targets(up))
+    existing_musa_targets: set[str] = set()
+    for mp in musa_patches:
+        existing_musa_targets.update(manifest.patch_targets(mp))
+
+    build_generated = ("requirements/", "pyproject.toml")
+
+    def _is_build_generated_noise(rel: str) -> bool:
+        return rel.startswith(build_generated) and rel not in existing_musa_targets
 
     with tempfile.TemporaryDirectory(prefix="musa-sync-files-") as tmp:
         snap = Path(tmp) / "snap"
@@ -2394,7 +2408,7 @@ def cmd_sync_files(args) -> int:
             for f in _git(
                 snap, "diff", "--name-only", pin_sha, tree_sha
             ).stdout.splitlines()
-            if f.strip()
+            if f.strip() and not _is_build_generated_noise(f.strip())
         ]
         musa_files = [f for f in diff_files if f not in upstream_files]
         ordered = sorted(
@@ -2438,10 +2452,28 @@ def cmd_sync_files(args) -> int:
                 return 1
 
         final_head = _git(snap, "rev-parse", "HEAD").stdout.strip()
+        residual = [
+            f.strip()
+            for f in _git(
+                snap, "diff", "--name-only", final_head, tree_sha
+            ).stdout.splitlines()
+            if f.strip() and not _is_build_generated_noise(f.strip())
+        ]
+        if residual:
+            print(
+                "ERROR: refusing to drop edits on files owned by 99-upstream/ "
+                f"entries: {', '.join(residual)} (commit on top with "
+                "`Musa-Series: 99-upstream/<slug>.patch` and run `musa_sync regen`; "
+                "see docs/mdm-developer-guide.md §4a)"
+            )
+            print("=== musa_sync sync-files: FAIL (upstream-owned) ===")
+            return 1
+
         _run_git(WORKDIR, "fetch", "--quiet", str(snap), final_head)
         _run_git(WORKDIR, "checkout", "--quiet", "-f", "--detach", final_head)
         _run_git(WORKDIR, "clean", "--quiet", "-fdx")
         _run_git(WORKDIR, "update-ref", _BASE_REF, pin_sha)
+        build_apply.unlink_stamp(WORKDIR)
 
     rc = cmd_regen(argparse.Namespace(area=None))
     if rc != 0:
