@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/sample/watermark.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/gpu/sample/watermark.py.patch
+---
+ vllm/v1/worker/gpu/sample/watermark.py | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/sample/watermark.py b/vllm/v1/worker/gpu/sample/watermark.py
+index 216d189f8d..26e950131a 100644
+--- a/vllm/v1/worker/gpu/sample/watermark.py
++++ b/vllm/v1/worker/gpu/sample/watermark.py
+@@ -441,11 +441,21 @@ def draft_watermarking_mask(
+     return active
+ 
+ 
+-@triton.jit
+-def _mulhilo32(multiplier: tl.constexpr, value):
+-    high = tl_math.umulhi(multiplier, value)
+-    low = tl.mul(multiplier, value, sanitize_overflow=False)
+-    return high, low
++if hasattr(tl, "mul"):
++
++    @triton.jit
++    def _mulhilo32(multiplier: tl.constexpr, value):
++        high = tl_math.umulhi(multiplier, value)
++        low = tl.mul(multiplier, value, sanitize_overflow=False)
++        return high, low
++
++else:
++    # MUSA: Triton 3.2 has no tl.mul; the uint32 product wraps to the low word.
++    @triton.jit
++    def _mulhilo32(multiplier: tl.constexpr, value):
++        high = tl_math.umulhi(multiplier, value)
++        low = multiplier * value
++        return high, low
+ 
+ 
+ @triton.jit

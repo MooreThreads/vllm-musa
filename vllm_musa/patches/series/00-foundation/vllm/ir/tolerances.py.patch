@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/ir/tolerances.py
+
+Musa-Series: 00-foundation/vllm/ir/tolerances.py.patch
+---
+ vllm/ir/tolerances.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/ir/tolerances.py b/vllm/ir/tolerances.py
+index a794a93976..0108aa590a 100644
+--- a/vllm/ir/tolerances.py
++++ b/vllm/ir/tolerances.py
+@@ -29,7 +29,7 @@ DEFAULT_TOLERANCES: ToleranceSpec = {
+     torch.float8_e5m2: {"atol": 2e-1, "rtol": 2e-1},
+     # 1-bit mantissa; machine epsilon ~2.5e-1. Packed pair format (x2).
+     # Derived from vLLM fp4 tests (test_silu_mul_nvfp4_quant: atol=3e-1).
+-    torch.float4_e2m1fn_x2: {"atol": 3e-1, "rtol": 3e-1},
++#    torch.float4_e2m1fn_x2: {"atol": 3e-1, "rtol": 3e-1},
+     # Integer quantized; off-by-one from rounding is expected.
+     # rtol=0 because relative error is meaningless for small integers.
+     torch.int8: {"atol": 1, "rtol": 0},

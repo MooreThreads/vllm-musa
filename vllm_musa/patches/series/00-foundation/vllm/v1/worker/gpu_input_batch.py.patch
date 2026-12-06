@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu_input_batch.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/gpu_input_batch.py.patch
+---
+ vllm/v1/worker/gpu_input_batch.py | 34 +++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/vllm/v1/worker/gpu_input_batch.py b/vllm/v1/worker/gpu_input_batch.py
+index 73a8c0eb9a..d946fbac4f 100644
+--- a/vllm/v1/worker/gpu_input_batch.py
++++ b/vllm/v1/worker/gpu_input_batch.py
+@@ -311,6 +311,8 @@ class InputBatch:
+         self.sampled_token_ids_cpu: torch.Tensor | None = None
+         self.async_copy_ready_event: torch.Event | None = None
+ 
++        self._num_reqs_padded: int | None = None
++
+     @property
+     def req_ids(self) -> list[str]:
+         # None elements should only be present transiently
+@@ -717,6 +719,7 @@ class InputBatch:
+             self._req_ids.clear()
+             self.req_output_token_ids.clear()
+             self.spec_token_ids.clear()
++            self._num_reqs_padded = None
+             return
+ 
+         # NOTE(woosuk): This function assumes that the empty_req_indices
+@@ -831,6 +834,9 @@ class InputBatch:
+ 
+     def refresh_metadata(self):
+         """Apply any batch updates to sampling metadata."""
++
++        self._num_reqs_padded = None
++
+         if self.is_pooling_model:
+             batch_changed = self.batch_update_builder.reset()
+             if batch_changed:
+@@ -931,6 +937,22 @@ class InputBatch:
+                     req_index = self.req_id_to_index[req_id]
+                     logprob_token_ids_by_index[req_index] = token_ids
+ 
++        uniform_top_k = None
++        uniform_temperature = None
++        if getattr(torch.version, "musa", None) is not None and num_reqs > 0:
++            from vllm_musa.optimization_contract.policy import (
++                uniform_sampling_metadata_hints,
++            )
++
++            uniform_top_k, uniform_temperature = uniform_sampling_metadata_hints(
++                self.vocab_size,
++                no_top_k=self.no_top_k,
++                all_random=self.all_random,
++                num_reqs=num_reqs,
++                top_k_cpu=self.top_k_cpu,
++                temperature_cpu=self.temperature_cpu,
++            )
++
+         return SamplingMetadata(
+             temperature=temperature,
+             all_greedy=self.all_greedy,
+@@ -951,6 +973,8 @@ class InputBatch:
+             bad_words_token_ids=self.bad_words_token_ids,
+             logitsprocs=self.logitsprocs,
+             thinking_budget_state_holder=self.thinking_budget_state_holder,
++            uniform_top_k=uniform_top_k,
++            uniform_temperature=uniform_temperature,
+         )
+ 
+     def get_pooling_params(self) -> list[PoolingParams]:
+@@ -1104,6 +1128,16 @@ class InputBatch:
+     def num_reqs(self) -> int:
+         return len(self.req_id_to_index)
+ 
++    @property
++    def num_reqs_padded(self) -> int:
++        if self._num_reqs_padded is None:
++            return self.num_reqs
++        return self._num_reqs_padded
++
++    @num_reqs_padded.setter
++    def num_reqs_padded(self, num_reqs_padded: int) -> None:
++        self._num_reqs_padded = num_reqs_padded
++
+     @property
+     def all_greedy(self) -> bool:
+         return len(self.random_reqs) == 0

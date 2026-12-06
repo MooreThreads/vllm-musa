@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/quantization/modelopt.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/quantization/modelopt.py.patch
+---
+ vllm/model_executor/layers/quantization/modelopt.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/model_executor/layers/quantization/modelopt.py b/vllm/model_executor/layers/quantization/modelopt.py
+index 8354f885d9..25b4d4d9db 100644
+--- a/vllm/model_executor/layers/quantization/modelopt.py
++++ b/vllm/model_executor/layers/quantization/modelopt.py
+@@ -443,7 +443,7 @@ class ModelOptFp8Config(ModelOptQuantConfigBase):
+ 
+     @classmethod
+     def get_min_capability(cls) -> int:
+-        return 80
++        return 31
+ 
+     @classmethod
+     def override_quantization_method(

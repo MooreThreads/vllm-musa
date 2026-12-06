@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py.patch
+---
+ vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py b/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
+index 59ac4d27c6..a7e6e2234b 100644
+--- a/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
++++ b/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
+@@ -107,7 +107,7 @@ class FusedMTPInputRMSNormKernel(
+             # hnorm path: load prev_hidden[token, slot, :].
+             slot = pid_task - 1
+             row_offset = (token_idx * HC_MULT + slot) * HIDDEN
+-            x = tl.load(prev_hidden_ptr + row_offset + block, mask=mask, other=0.0)
++            x = tl.load(prev_hidden_ptr + row_offset + block, mask=mask, other=0.0).to(tl.float32)
+             _rmsnorm_row(
+                 x,
+                 hnorm_weight_ptr,

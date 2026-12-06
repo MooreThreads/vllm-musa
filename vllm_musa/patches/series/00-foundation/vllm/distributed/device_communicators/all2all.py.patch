@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/distributed/device_communicators/all2all.py
+
+Musa-Series: 00-foundation/vllm/distributed/device_communicators/all2all.py.patch
+---
+ .../device_communicators/all2all.py            | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/distributed/device_communicators/all2all.py b/vllm/distributed/device_communicators/all2all.py
+index 3466700c33..5ba6607f94 100644
+--- a/vllm/distributed/device_communicators/all2all.py
++++ b/vllm/distributed/device_communicators/all2all.py
+@@ -258,11 +258,23 @@ class DeepEPAll2AllManagerBase(All2AllManagerBase):
+         raise NotImplementedError
+ 
+     def destroy(self):
++        # Detach handles before native teardown. The MUSA DeepEP Buffer
++        # relies on its C++ destructor and does not expose ``destroy``.
+         with self.handle_cache._lock:
+-            for _, handle in self.handle_cache._cache.items():
+-                handle.destroy()
++            handles = list(self.handle_cache._cache.values())
+             self.handle_cache._cache.clear()
+ 
++        while handles:
++            handle = handles.pop()
++            try:
++                destroy = getattr(handle, "destroy", None)
++                if callable(destroy):
++                    destroy()
++            finally:
++                # Drop legacy MUSA Buffer references while all worker ranks
++                # are still in the explicit shutdown path.
++                del handle
++
+ 
+ class DeepEPHTAll2AllManager(DeepEPAll2AllManagerBase):
+     """All2All communication based on DeepEP High-Throughput kernels."""
+@@ -293,7 +305,6 @@ class DeepEPHTAll2AllManager(DeepEPAll2AllManagerBase):
+             num_rdma_bytes=num_rdma_bytes,
+             low_latency_mode=False,
+             num_qps_per_rank=num_qps_per_rank,
+-            explicitly_destroy=True,
+         )
+         return kwargs
+ 
+@@ -374,7 +385,6 @@ class DeepEPLLAll2AllManager(DeepEPAll2AllManagerBase):
+             num_qps_per_rank=num_qps_per_rank,
+             allow_nvlink_for_low_latency_mode=True,
+             allow_mnnvl=envs.VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL,
+-            explicitly_destroy=True,
+             enable_shrink=self.support_fault_tolerance,
+         )
+         return kwargs

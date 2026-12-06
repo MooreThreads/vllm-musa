@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/platforms/xpu.py
+
+Musa-Series: 00-foundation/vllm/platforms/xpu.py.patch
+---
+ vllm/platforms/xpu.py | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/platforms/xpu.py b/vllm/platforms/xpu.py
+index 71da7631ea..270365c0da 100644
+--- a/vllm/platforms/xpu.py
++++ b/vllm/platforms/xpu.py
+@@ -564,7 +564,9 @@ class XPUPlatform(Platform):
+         using_inductor = cc.backend == "inductor" and cc.mode != CompilationMode.NONE
+         default = ["native"] if using_inductor else ["vllm_c", "native"]
+ 
+-        return IrOpPriorityConfig.with_default(default, gelu_and_mul_sparse=["native"])
++        return IrOpPriorityConfig.with_default(
++            default, gated_qkv_rms_norm_rope=["native"]
++        )
+ 
+     @classmethod
+     def device_count(cls) -> int:

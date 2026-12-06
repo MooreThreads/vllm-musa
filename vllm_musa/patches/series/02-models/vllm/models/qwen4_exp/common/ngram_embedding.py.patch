@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/common/ngram_embedding.py
+
+Musa-Series: 02-models/vllm/models/qwen4_exp/common/ngram_embedding.py.patch
+---
+ vllm/models/qwen4_exp/common/ngram_embedding.py | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/models/qwen4_exp/common/ngram_embedding.py b/vllm/models/qwen4_exp/common/ngram_embedding.py
+index 85a382c5ec..cdd3c40e08 100644
+--- a/vllm/models/qwen4_exp/common/ngram_embedding.py
++++ b/vllm/models/qwen4_exp/common/ngram_embedding.py
+@@ -376,9 +376,9 @@ class Qwen4ExpPLEDeviceEmbedding(Qwen4ExpPLEEmbedding):
+ 
+ @triton.jit
+ def _lookup_ple_embedding_from_pinned_kernel(
+-    weight_ptr: tl.pointer_type(tl.uint8),  # type: ignore[valid-type]
++    weight_ptr,
+     ids_ptr,
+-    output_ptr: tl.pointer_type(tl.uint8),  # type: ignore[valid-type]
++    output_ptr,
+     row_bytes,
+     tp_vocab_start,
+     tp_vocab_end,
+@@ -388,7 +388,10 @@ def _lookup_ple_embedding_from_pinned_kernel(
+ 
+     Byte pointers keep the storage dtype out of the kernel signature, so
+     dtypes Triton cannot lower on the GPU (FP8 E4M3FN before SM89) still work.
++    MUSA: Triton 3.2 cannot parse pointer annotations, so cast in the body.
+     """
++    weight_ptr = weight_ptr.to(tl.pointer_type(tl.uint8))
++    output_ptr = output_ptr.to(tl.pointer_type(tl.uint8))
+     row_id = tl.program_id(0).to(tl.int64)
+     global_idx = tl.load(ids_ptr + row_id)
+     in_range = (global_idx >= tp_vocab_start) & (global_idx < tp_vocab_end)

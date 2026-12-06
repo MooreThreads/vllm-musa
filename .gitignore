@@ -214,7 +214,9 @@ __marimo__/
 # can re-include a file under the otherwise-ignored directory.
 third_party/*
 !third_party/PINS
-vllm/
+/vllm/
+!vllm_musa/patches/series/
+!vllm_musa/patches/series/**
 # Written by setup.py when the native extensions are built.
 vllm_musa/_build_info.py
 

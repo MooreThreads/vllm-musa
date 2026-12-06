@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/models/deepseek_v2.py
+
+Musa-Series: 02-models/vllm/model_executor/models/deepseek_v2.py.patch
+---
+ vllm/model_executor/models/deepseek_v2.py | 32 ++++++++++++++---------
+ 1 file changed, 19 insertions(+), 13 deletions(-)
+
+diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
+index a1a919fae6..10ed785f1b 100644
+--- a/vllm/model_executor/models/deepseek_v2.py
++++ b/vllm/model_executor/models/deepseek_v2.py
+@@ -121,12 +121,15 @@ from .interfaces import (
+ )
+ from .utils import (
+     PPMissingLayer,
++    compute_skip_topk_layers,
++    copy_pp_buffers,
+     get_pp_missing_layer_names,
+     get_spec_layer_idx_from_weight_name,
+     is_pp_missing_parameter,
+     make_empty_intermediate_tensors_factory,
+     make_layers,
+     maybe_prefix,
++    pp_topk_buffers,
+ )
+ 
+ logger = init_logger(__name__)
+@@ -753,7 +756,7 @@ class Indexer(nn.Module):
+         self.is_inplace_rope = is_inplace_rope
+         self.n_head_scale = self.n_head**-0.5
+         self.use_fused_indexer_q = (
+-            current_platform.is_cuda()
++            (current_platform.is_cuda() or current_platform.is_musa())
+             and self.quant_block_size == self.head_dim
+             and self.head_dim == 128
+             and self.rope_dim == 64
+@@ -1142,18 +1145,8 @@ class DeepseekV2MLAAttention(nn.Module):
+         _skip_topk = False
+         is_mtp_layer = False
+         if self.is_v32:
+-            _index_topk_freq = getattr(config, "index_topk_freq", 1)
+-            _index_topk_pattern = getattr(config, "index_topk_pattern", None)
+-            _index_skip_topk_offset = getattr(config, "index_skip_topk_offset", 2)
+             layer_id = extract_layer_index(prefix)
+-
+-            if _index_topk_pattern is None:
+-                _skip_topk = (
+-                    max(layer_id - _index_skip_topk_offset + 1, 0) % _index_topk_freq
+-                    != 0
+-                )
+-            elif 0 <= layer_id < len(_index_topk_pattern):
+-                _skip_topk = _index_topk_pattern[layer_id] == "S"
++            _skip_topk = layer_id in compute_skip_topk_layers(config)
+ 
+             # The skip pattern only governs backbone layers. MTP/nextn
+             # layers (layer_id >= num_hidden_layers) always build a full
+@@ -1231,6 +1224,7 @@ class DeepseekV2MLAAttention(nn.Module):
+             # the V1 proposer. A frozen True would leave the draft reading a
+             # never-written topk buffer.
+             skip_topk=_skip_topk and not is_mtp_layer,
++            fuse_qkv_rmsnorm=self.q_lora_rank is not None,
+             non_causal_multi_token_decode=non_causal_multi_token_decode,
+             # Do not skip scoring for MTP layers: their top-k buffer may be
+             # reused by later draft iterations through index sharing.
+@@ -1447,6 +1441,13 @@ class DeepseekV2Model(nn.Module):
+             )
+         else:
+             topk_indices_buffer = None
++        self._pp_buffers = (
++            pp_topk_buffers(
++                config, topk_indices_buffer, range(config.num_hidden_layers)
++            )
++            if topk_indices_buffer is not None
++            else {}
++        )
+         index_group_builder = (
+             SparseMLAIndexGroupBuilder(
+                 topk_indices_buffer,
+@@ -1487,7 +1488,7 @@ class DeepseekV2Model(nn.Module):
+         else:
+             self.norm = PPMissingLayer()
+         self.make_empty_intermediate_tensors = make_empty_intermediate_tensors_factory(
+-            ["hidden_states", "residual"], self.hidden_size
++            ["hidden_states", "residual"], self.hidden_size, buffers=self._pp_buffers
+         )
+ 
+         self.aux_hidden_state_layers = tuple[int, ...]()
+@@ -1527,6 +1528,7 @@ class DeepseekV2Model(nn.Module):
+             assert intermediate_tensors is not None
+             hidden_states = intermediate_tensors["hidden_states"]
+             residual = intermediate_tensors["residual"]
++            copy_pp_buffers(intermediate_tensors, self._pp_buffers)
+ 
+         # Compute llama 4 scaling once per forward pass if enabled
+         llama_4_scaling_config = getattr(self.config, "llama_4_scaling", None)
+@@ -1573,6 +1575,10 @@ class DeepseekV2Model(nn.Module):
+         if not get_pp_group().is_last_rank:
+             return IntermediateTensors(
+                 {"hidden_states": hidden_states, "residual": residual}
++                | {
++                    key: buffer[: positions.shape[0]]
++                    for key, buffer in self._pp_buffers.items()
++                }
+             )
+ 
+         if hidden_states.shape[0] != positions.shape[0]:

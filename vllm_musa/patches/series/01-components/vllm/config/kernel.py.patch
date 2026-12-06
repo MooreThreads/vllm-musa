@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/config/kernel.py
+
+Musa-Series: 01-components/vllm/config/kernel.py.patch
+---
+ vllm/config/kernel.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
+index fa3ecf5df9..234140103f 100644
+--- a/vllm/config/kernel.py
++++ b/vllm/config/kernel.py
+@@ -32,6 +32,7 @@ class IrOpPriorityConfig:
+     """Priority list for vllm.ir.ops.rms_norm"""
+ 
+     fused_add_rms_norm: list[str] = Field(default_factory=list)
++    gated_qkv_rms_norm_rope: list[str] = Field(default_factory=list)
+     """Priority list for vllm.ir.ops.fused_add_rms_norm"""
+ 
+     gelu_and_mul_sparse: list[str] = Field(default_factory=list)
+@@ -335,7 +336,7 @@ class KernelConfig:
+ 
+     - "auto": The pre-existing chain (cooperative -> persistent -> per_row);
+       the other backends are opt-in
+-    - "deep_select": Use DeepSelect kernels (SM100a/SM103a only)
++    - "deep_select": Use DeepSelect kernels (CUDA SM100a/SM103a or MUSA mp_31)
+     - "cooperative": Use vLLM's cooperative_topk kernel
+     - "persistent": Use vLLM's persistent_topk kernel
+     - "per_row": Use vLLM's top_k_per_row_decode kernel

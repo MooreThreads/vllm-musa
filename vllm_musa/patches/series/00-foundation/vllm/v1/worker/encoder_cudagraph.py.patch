@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/encoder_cudagraph.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/encoder_cudagraph.py.patch
+---
+ vllm/v1/worker/encoder_cudagraph.py | 39 ++++++++++++++++++++++++++---
+ 1 file changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/v1/worker/encoder_cudagraph.py b/vllm/v1/worker/encoder_cudagraph.py
+index 51c832001c..0a193c4d18 100644
+--- a/vllm/v1/worker/encoder_cudagraph.py
++++ b/vllm/v1/worker/encoder_cudagraph.py
+@@ -17,6 +17,7 @@ from vllm.distributed import (
+     tensor_model_parallel_all_gather,
+ )
+ from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.model_executor.models.interfaces import (
+     SupportsEncoderCudaGraph,
+ )
+@@ -205,6 +206,19 @@ class EncoderCudaGraphManager:
+                 budgets.insert(0, 0)
+             self.path_token_budgets[path] = budgets
+ 
++        from vllm.model_executor.layers.attention.mm_encoder_attention import (
++            MMEncoderAttention,
++        )
++        from vllm.v1.attention.backends.registry import AttentionBackendEnum
++
++        # TORCH_SDPA splits variable-length Q/K/V on the host via cu_seqlens.tolist(),
++        # which freezes per-image split boundaries at capture time.
++        self._force_eager = isinstance(model, torch.nn.Module) and any(
++            isinstance(mod, MMEncoderAttention)
++            and mod.attn_backend == AttentionBackendEnum.TORCH_SDPA
++            for mod in model.modules()
++        )
++
+         logger.info(
+             "EncoderCudaGraphManager initialized with paths=%s, "
+             "max_batch_size=%d, max_frames_per_batch=%s, use_dp=%s, "
+@@ -231,7 +245,7 @@ class EncoderCudaGraphManager:
+ 
+     def supports_modality(self, modality: str) -> bool:
+         """Check if a modality is supported by this manager."""
+-        return modality in self.config.modalities
++        return not self._force_eager and modality in self.config.modalities
+ 
+     def is_captured(self) -> bool:
+         """Return whether a CUDA graph pool is active."""
+@@ -245,6 +259,13 @@ class EncoderCudaGraphManager:
+ 
+     def capture(self, graph_pool: Any):
+         """Capture CUDA graphs for every configured path and token budget."""
++        if self._force_eager:
++            logger.info_once(
++                "Skipping vision encoder CUDA graph capture because TORCH_SDPA "
++                "splits variable-length sequences on the host; using eager mode."
++            )
++            return
++
+         self.graph_pool = graph_pool
+ 
+         num_graphs = self.get_num_graphs_to_capture()
+@@ -277,6 +298,8 @@ class EncoderCudaGraphManager:
+         return num_budgets * math.prod(len(axis) for axis in self._capture_axes)
+ 
+     def get_num_graphs_to_capture(self) -> int:
++        if self._force_eager:
++            return 0
+         return sum(
+             self._num_graphs_for_budgets(budgets)
+             for budgets in self.path_token_budgets.values()
+@@ -327,7 +350,17 @@ class EncoderCudaGraphManager:
+         graph = torch.cuda.CUDAGraph()
+         with (
+             torch.inference_mode(),
+-            torch.cuda.graph(graph, pool=self.graph_pool, stream=current_stream()),
++            torch.cuda.graph(
++                graph,
++                pool=self.graph_pool,
++                # torch_musa selects a dedicated non-default capture stream when
++                # stream is None; capturing on the default stream raises.
++                stream=(
++                    None
++                    if current_platform.device_type == "musa"
++                    else current_stream()
++                ),
++            ),
+         ):
+             output = self.model.encoder_cudagraph_forward({**values}, path=path)
+             output_buffer.copy_(output)
+@@ -533,7 +566,7 @@ class EncoderCudaGraphManager:
+                 if path_tokens == 0:
+                     continue
+ 
+-                token_budget = path_budgets[path]
++                token_budget = None if self._force_eager else path_budgets[path]
+                 if token_budget is None:
+                     with torch.inference_mode():
+                         output = self.model.encoder_eager_forward(

@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/models/qwen3_5.py
+
+Musa-Series: 02-models/vllm/model_executor/models/qwen3_5.py.patch
+---
+ vllm/model_executor/models/qwen3_5.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/vllm/model_executor/models/qwen3_5.py b/vllm/model_executor/models/qwen3_5.py
+index f105948f92..6545d848c6 100644
+--- a/vllm/model_executor/models/qwen3_5.py
++++ b/vllm/model_executor/models/qwen3_5.py
+@@ -519,6 +519,10 @@ class Qwen3_5ForConditionalGeneration(Qwen3VLForConditionalGeneration, IsHybrid)
+                 prefix=maybe_prefix(prefix, "visual"),
+             )
+ 
++        from vllm_musa.optimization_contract.rotary import install_model_rotary
++
++        install_model_rotary(self, vllm_config)
++
+         with self._mark_language_model(vllm_config):
+             self.language_model = Qwen3_5ForCausalLM(
+                 vllm_config=vllm_config, prefix=maybe_prefix(prefix, "language_model")

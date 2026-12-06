@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/attention/ops/common.py
+
+Musa-Series: 01-components/vllm/v1/attention/ops/common.py.patch
+---
+ vllm/v1/attention/ops/common.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/vllm/v1/attention/ops/common.py b/vllm/v1/attention/ops/common.py
+index 5c1677cac4..89ddc6f689 100644
+--- a/vllm/v1/attention/ops/common.py
++++ b/vllm/v1/attention/ops/common.py
+@@ -385,3 +385,10 @@ def unpack_seq_triton(
+ 
+ _PACK_SEQ_TRITON_KERNEL = PackSeqTritonKernel()
+ _UNPACK_SEQ_TRITON_KERNEL = UnpackSeqTritonKernel()
++
++# v0.28 MUSA backends imported the DCP combine helper from this module.
++# v0.30 moved it to dcp.py; retain the compatibility export.
++try:
++    from vllm.v1.attention.ops.dcp import cp_lse_ag_out_rs  # noqa: F401
++except ImportError:
++    cp_lse_ag_out_rs = None

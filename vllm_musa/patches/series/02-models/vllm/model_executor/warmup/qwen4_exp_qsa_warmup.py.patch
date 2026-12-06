@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
+
+Musa-Series: 02-models/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py.patch
+---
+ .../warmup/qwen4_exp_qsa_warmup.py            | 43 +++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py b/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
+index 2065b38338..9bddc34123 100644
+--- a/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
++++ b/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
+@@ -19,6 +19,8 @@ logger = init_logger(__name__)
+ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
+     """Warm every reachable QSA specialization: indexer decode-query-length
+     profiles plus the sparse attention split-K/merge configs."""
++    from vllm.platforms import current_platform
++
+     qsa_module = sys.modules.get("vllm.models.qwen4_exp.nvidia.indexer_qsa")
+     attn_module = sys.modules.get("vllm.models.qwen4_exp.nvidia.qsa")
+     if qsa_module is None or attn_module is None:
+@@ -33,6 +35,19 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
+     if indexer is None or owner is None:
+         return
+ 
++    if current_platform.is_musa():
++        # Build/load the MUSA radix-select top-k module before graph capture.
++        # Loading it lazily from _topk during capture would invoke Python/JIT
++        # work on the capturing stream and fail with an illegal synchronize.
++        # Only a model that actually carries QSA layers reaches this point.
++        # The Triton warmups below stay shared: MUSA decode still falls back to
++        # them whenever the TileLang kernels cannot take a shape.
++        from vllm_musa.jit_kernel.csrc.qsa_topk import qsa_fast_topk_available
++
++        if not qsa_fast_topk_available():
++            raise RuntimeError("MUSA QSA fast top-k kernel is unavailable")
++        logger.info("Loaded MUSA Qwen4Exp QSA fast top-k kernel.")
++
+     runner = worker.model_runner
+ 
+     def block_table_for(prefix: str) -> torch.Tensor:
+@@ -86,3 +101,31 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
+         "Warmed up Qwen4Exp QSA sparse attention kernels: %s.",
+         attention_profiles,
+     )
++
++    logger.info(
++        "MUSA QSA fused prepare: %s (use_fused_qk_norm_rope_gate=%s).",
++        "on" if owner.use_fused_qsa_prepare else "off",
++        owner.use_fused_qk_norm_rope_gate,
++    )
++    if owner.use_fused_qsa_prepare:
++        # The fused prepare runs inside the same eager capture segment as the
++        # indexer, so compile every constexpr specialization (both query-tile
++        # widths, and both position layouts when the model has MRoPE) before
++        # graph capture. Slot mappings are -1, so this writes no cache rows.
++        from vllm_musa.kernels.qsa_prepare import warmup_qsa_prepare
++
++        position_modes = (
++            (False, True) if getattr(indexer.rotary_emb, "mrope_section", None) else (False,)
++        )
++        fused_profiles = []
++        for num_tokens in (2, 4097):
++            for is_2d_positions in position_modes:
++                warmup_qsa_prepare(
++                    indexer=indexer,
++                    owner=owner,
++                    num_k_work=1,
++                    num_tokens=num_tokens,
++                    is_2d_positions=is_2d_positions,
++                )
++                fused_profiles.append((num_tokens, is_2d_positions))
++        logger.info("Warmed up MUSA QSA fused prepare: %s.", fused_profiles)

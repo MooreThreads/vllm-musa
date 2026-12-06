@@ -262,6 +262,16 @@ def test_musa_tiers_enforce_one_to_one_file_bijection(ms):
     assert problems == [], "1:1 file-patch bijection violations:\n" + "\n".join(
         problems
     )
+    if (ROOT / ".git").exists() and shutil.which("git") is not None:
+        ign = subprocess.run(
+            ["git", "-C", str(ROOT), "check-ignore", "--stdin"],
+            input="\n".join(f"vllm_musa/patches/series/{r}" for r in rel_paths),
+            capture_output=True,
+            text=True,
+        )
+        assert ign.stdout.strip() == "", (
+            f".gitignore must not ignore series patches:\n{ign.stdout}"
+        )
 
 
 def test_foundation_hook_imports_resolve_to_vllm_musa_callables():

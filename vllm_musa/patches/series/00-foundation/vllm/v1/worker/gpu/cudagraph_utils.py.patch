@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/cudagraph_utils.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/gpu/cudagraph_utils.py.patch
+---
+ vllm/v1/worker/gpu/cudagraph_utils.py | 29 +++++++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
+index 73be62319a..3c54c27f22 100644
+--- a/vllm/v1/worker/gpu/cudagraph_utils.py
++++ b/vllm/v1/worker/gpu/cudagraph_utils.py
+@@ -78,6 +78,7 @@ class BatchExecutionDescriptor:
+     num_active_loras: int = 0
+     # Number of microbatches the batch is split into (DBO). 1 means no splitting.
+     num_ubatches: int = 1
++    use_sparse_indexer_candidates: bool = True
+ 
+ 
+ def make_cudagraph_stats(
+@@ -161,6 +162,15 @@ class CudaGraphManager:
+         self.cudagraph_mode = cudagraph_mode
+         self.decode_query_len = decode_query_len
+         self.varlen_decode = varlen_decode
++        self.sparse_indexer_context_threshold = 0
++        if current_platform.is_out_of_tree() and current_platform.is_musa():
++            from vllm_musa.optimization_contract.policy import (
++                sparse_indexer_context_threshold,
++            )
++
++            self.sparse_indexer_context_threshold = (
++                sparse_indexer_context_threshold(vllm_config)
++            )
+         # DBO supports FULL CUDA graphs only.
+         self.ubatch_runner = ubatch_runner
+ 
+@@ -369,6 +379,11 @@ class CudaGraphManager:
+                     descs_by_mode[mixed_mode].append(ubatch_desc)
+ 
+         for mode, descs in descs_by_mode.items():
++            if self.sparse_indexer_context_threshold:
++                descs.extend(
++                    replace(desc, use_sparse_indexer_candidates=False)
++                    for desc in list(descs)
++                )
+             descs.sort(key=lambda d: d.num_tokens, reverse=True)
+             self._capture_descs[mode] = descs
+ 
+@@ -408,11 +423,17 @@ class CudaGraphManager:
+     def needs_capture(self) -> bool:
+         return len(self._capture_descs) > 0
+ 
+-    def _capture_stream(self, desc: BatchExecutionDescriptor) -> torch.cuda.Stream:
++    def _capture_stream(
++        self, desc: BatchExecutionDescriptor
++    ) -> torch.cuda.Stream | None:
+         """Capture on the stream used by the microbatch threads."""
+         if desc.num_ubatches > 1:
+             assert self.ubatch_runner is not None
+             return self.ubatch_runner.capture_stream
++        # torch_musa.graph uses its own non-default stream when none is
++        # supplied; capturing on the current default stream is unsupported.
++        if current_platform.device_type == "musa":
++            return None
+         return current_stream()
+ 
+     @torch.inference_mode()
+@@ -733,11 +754,15 @@ class ModelCudaGraphManager(CudaGraphManager):
+ 
+             def forward_fn(cg_mode: CUDAGraphMode) -> None:
+                 batch_descriptor = None
+-                if cg_mode == CUDAGraphMode.PIECEWISE:
++                if (
++                    cg_mode == CUDAGraphMode.PIECEWISE
++                    or self.sparse_indexer_context_threshold
++                ):
+                     batch_descriptor = BatchDescriptor(
+                         num_tokens=num_tokens,
+                         has_lora=has_lora,
+                         num_active_loras=desc.num_active_loras,
++                        use_sparse_indexer_candidates=desc.use_sparse_indexer_candidates,
+                     )
+                 with set_forward_context(
+                     attn_metadata,

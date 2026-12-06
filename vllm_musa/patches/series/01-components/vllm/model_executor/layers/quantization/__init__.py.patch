@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/quantization/__init__.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/quantization/__init__.py.patch
+---
+ vllm/model_executor/layers/quantization/__init__.py | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/vllm/model_executor/layers/quantization/__init__.py b/vllm/model_executor/layers/quantization/__init__.py
+index 39e613a611..090346a8f2 100644
+--- a/vllm/model_executor/layers/quantization/__init__.py
++++ b/vllm/model_executor/layers/quantization/__init__.py
+@@ -48,6 +48,8 @@ QuantizationMethods = Literal[
+     "mxfp8",
+ ]
+ QUANTIZATION_METHODS: list[str] = list(get_args(QuantizationMethods))
++if current_platform.is_musa():
++    QUANTIZATION_METHODS.append("w4afp8")
+ 
+ DEPRECATED_QUANTIZATION_METHODS = [
+     "fbgemm_fp8",
+@@ -112,6 +114,12 @@ def register_quantization_config(quantization: str):
+ def get_quantization_config(quantization: str) -> type[QuantizationConfig]:
+     if quantization not in QUANTIZATION_METHODS:
+         raise ValueError(f"Invalid quantization method: {quantization}")
++    if quantization == "w4afp8":
++        from vllm_musa.model_executor.layers.quantization.w4afp8 import (
++            MusaW4AFp8Config,
++        )
++
++        return MusaW4AFp8Config
+ 
+     # lazy import to avoid triggering `torch.compile` too early
+     from vllm.config.quantization import _ONLINE_SHORTHANDS

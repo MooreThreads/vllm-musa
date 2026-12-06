@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/distributed/parallel_state.py
+
+Musa-Series: 00-foundation/vllm/distributed/parallel_state.py.patch
+---
+ vllm/distributed/parallel_state.py | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
+index fea0c4e3c7..94fa98d1ee 100644
+--- a/vllm/distributed/parallel_state.py
++++ b/vllm/distributed/parallel_state.py
+@@ -1950,7 +1950,7 @@ def init_distributed_environment(
+             )
+         else:
+             # this backend is used for WORLD
+-            torch.distributed.init_process_group(
++            init_kwargs = dict(
+                 backend=backend,
+                 init_method=distributed_init_method if store is None else None,
+                 store=store,
+@@ -1958,6 +1958,16 @@ def init_distributed_environment(
+                 rank=rank,
+                 timeout=timeout,
+             )
++            from vllm_musa.optimization_contract.policy import (
++                requires_eager_mccl_device_init,
++            )
++            if (
++                requires_eager_mccl_device_init(config, backend)
++                and getattr(torch.version, "musa", None) is not None
++                and local_rank >= 0
++            ):
++                init_kwargs["device_id"] = torch.device("musa", local_rank)
++            torch.distributed.init_process_group(**init_kwargs)
+         if enable_elastic_ep:
+             tp_pp_cpu_group = torch.distributed.new_group(
+                 backend="gloo", timeout=timeout
