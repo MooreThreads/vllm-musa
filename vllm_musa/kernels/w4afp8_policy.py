@@ -23,5 +23,5 @@ def _masked_capacity(routes: int, experts: int) -> int:
 
 
 def _use_group128(capacity: int, k: int) -> bool:
-    # MATE masked GEMMs can produce incorrect results with group-128 at K > 256.
+    # MUSA-3734 observed drift at model K with the pinned MATE wheel.
     return capacity > 0 and k <= 256

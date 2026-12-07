@@ -78,6 +78,63 @@ def _reference(
     return output.to(torch.bfloat16)
 
 
+def _check_model_k_masked_gemm(k, *, group128):
+    import mate
+    import torch_musa  # noqa: F401
+
+    # Both recipes encode the same dense activation: per-token uses a unit
+    # scale, while group-128 factors out an exactly representable power of two.
+    rows = 32
+    n = 2 * 2304 if k == 5120 else 5120
+    gen = torch.Generator().manual_seed(399)
+    values = torch.randint(-2, 3, (1, rows, k), generator=gen).float()
+    factors = 2.0 ** torch.randint(-1, 3, (1, k // 128, rows), generator=gen)
+    scales = factors.transpose(1, 2)
+    dense = values * scales.repeat_interleave(128, dim=-1)
+    weights = torch.randint(-3, 4, (1, n, k), generator=gen, dtype=torch.int8)
+    expected = dense @ weights.float().transpose(1, 2)
+    device = torch.device("musa")
+    packed = _pack_int4(weights).to(device)
+    weight_scales = torch.ones(1, n, k // 128, dtype=torch.bfloat16, device=device)
+    counts = torch.tensor([rows], dtype=torch.int32, device=device)
+    if group128:
+        x, a_scales, recipe = values, scales, (1, 128)
+    else:
+        x, a_scales, recipe = dense, torch.ones(1, rows, 1), (1, -1)
+    output = torch.empty(1, rows, n, dtype=torch.bfloat16, device=device)
+    mate.gemm.masked_moe_gemm_mixed_dtype(
+        (x.to(device=device, dtype=torch.float8_e4m3fn), a_scales.to(device)),
+        (packed, weight_scales),
+        counts,
+        output,
+        expect_tokens=rows,
+        enable_overlap=False,
+        signal=None,
+        mixed_dtype=mate.gemm.GemmMixedDType.S4FP8,
+        backend="mutlass",
+        a_quant_recipe=recipe,
+        b_quant_recipe=(1, 128),
+    )
+    actual = output.cpu().float()
+    cosine = torch.nn.functional.cosine_similarity(
+        actual.flatten(), expected.flatten(), dim=0
+    )
+    print(f"K={k} N={n} recipe={recipe} cosine={cosine.item():.8f}")
+    torch.testing.assert_close(
+        actual,
+        expected,
+        rtol=0.01,
+        atol=0.5,
+        msg=lambda msg: f"K={k}, recipe={recipe}: {msg}",
+    )
+
+
+@requires_musa
+@pytest.mark.parametrize("k", [5120, 2304])
+def test_model_k_masked_gemm(k):
+    _check_model_k_masked_gemm(k, group128=policy._use_group128(32, k))
+
+
 def _make_case(tokens, routing):
     generator = torch.Generator().manual_seed(128 + tokens)
     experts, hidden, intermediate = 4, 256, 256
@@ -288,3 +345,16 @@ def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     second = kernel.w4afp8_moe(*arguments, swiglu_limit=10.0)
     torch.testing.assert_close(first.cpu(), expected, rtol=0.04, atol=0.008)
     torch.testing.assert_close(second.cpu(), expected, rtol=0.04, atol=0.008)
+
+
+if __name__ == "__main__":
+    # Release qualification: check both recipes independently of serving policy.
+    failures = []
+    for k in (5120, 2304):
+        for group128 in (False, True):
+            try:
+                _check_model_k_masked_gemm(k, group128=group128)
+            except AssertionError as exc:
+                failures.append(str(exc))
+    if failures:
+        raise SystemExit("\n".join(failures))

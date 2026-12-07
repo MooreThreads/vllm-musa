@@ -502,8 +502,16 @@ def test_small_masked_capacity_and_backend_preserve_large_paths(
             assert (capacity * 4) % 16 == 0
 
 
-def test_model_dimensions_use_per_token_scales(stubbed_kernel_entrypoint):
+@pytest.mark.parametrize("verify_group128", [False, True], ids=["default", "group128"])
+def test_model_dimensions_masked_gemm_scales(
+    stubbed_kernel_entrypoint, monkeypatch, verify_group128
+):
     kernel_entrypoint, calls = stubbed_kernel_entrypoint
+    if verify_group128:
+        # Exercise the candidate recipe without changing the serving policy.
+        monkeypatch.setitem(
+            kernel_entrypoint.__globals__, "_use_group128", lambda cap, k: cap > 0
+        )
     experts, tokens, topk, hidden, intermediate = 48, 5, 6, 5120, 2304
     kernel_entrypoint(
         torch.empty(tokens, hidden, dtype=torch.bfloat16),
@@ -516,10 +524,13 @@ def test_model_dimensions_use_per_token_scales(stubbed_kernel_entrypoint):
     )
 
     assert len(calls) == 2
-    for arguments, options in calls:
+    for (arguments, options), k in zip(calls, (hidden, intermediate), strict=True):
         assert options["backend"] == "mutlass"
-        assert options["a_quant_recipe"] == (1, -1)
-        assert arguments[0][1].shape == (experts, 32, 1)
+        assert options["a_quant_recipe"] == (1, 128 if verify_group128 else -1)
+        scales = arguments[0][1]
+        assert scales.shape == (experts, 32, k // 128 if verify_group128 else 1)
+        if verify_group128:
+            assert scales.stride() == (32 * (k // 128), 1, 32)
 
 
 def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(

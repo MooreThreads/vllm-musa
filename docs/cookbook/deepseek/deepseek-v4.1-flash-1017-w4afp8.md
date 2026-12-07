@@ -115,8 +115,16 @@ The recorded semantic response is `5`.
 
 ### Masked MoE activation scales
 
-Each masked mutlass GEMM automatically uses group-128 activation scales for
-K up to 256 and per-token scales for larger K to avoid incorrect results.
-The ragged path always uses per-token scales.
+Masked mutlass GEMMs use group-128 activation scales up to K=256 and per-token
+scales above that, including the model's gate/up (K=5120) and down (K=2304)
+projections. MUSA-3734 recorded minimum cosine similarity of about 0.974 with
+per-group scales versus 0.999999 with per-token scales on MATE 0.2.8.post1.
+That observation supports the conservative cutoff. The ragged path always uses
+per-token scales.
+
+When upgrading MATE, run `python tests/kernels/test_w4afp8_moe.py` from this
+checkout in the S5000 test environment. It checks both recipes against the
+same dense reference at both model widths. Use those results to revisit the
+cutoff before updating the pin check in `tests/test_w4afp8_groupwise_policy.py`.
 
 Return to the [cookbook index](../README.md).
