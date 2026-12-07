@@ -368,5 +368,17 @@ def test_pcp_moe_gathers_tokens_distinguishes_mk_ep_from_w4afp8() -> None:
     fp8_ep.parallel_config.enable_expert_parallel = True
     assert not pcp_moe_gathers_tokens(fp8_ep)
 
+    w4_dp = _v41_w4afp8_config(tp=4)
+    w4_dp.parallel_config.prefill_context_parallel_size = 2
+    w4_dp.parallel_config.data_parallel_size = 2
+    assert not pcp_moe_gathers_tokens(w4_dp)
+
+    w4_fallback = _v41_w4afp8_config(tp=4)
+    w4_fallback.quant_config = SimpleNamespace(weight_block_size=[32, 32])
+    w4_fallback.parallel_config.prefill_context_parallel_size = 2
+    assert pcp_moe_gathers_tokens(w4_fallback)
+    w4_fallback.parallel_config.data_parallel_size = 2
+    assert not pcp_moe_gathers_tokens(w4_fallback)
+
     no_pcp = _v41_w4afp8_config(tp=8)
     assert not pcp_moe_gathers_tokens(no_pcp)

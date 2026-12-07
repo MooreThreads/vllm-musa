@@ -596,7 +596,10 @@ def pcp_moe_gathers_tokens(vllm_config: Any) -> bool:
         return True
     quant_config = getattr(vllm_config, "quant_config", None)
     get_name = getattr(quant_config, "get_name", None)
-    if callable(get_name) and get_name() == "w4afp8":
-        return True
     model_config = getattr(vllm_config, "model_config", None)
-    return getattr(model_config, "quantization", None) == "w4afp8"
+    is_w4afp8 = (callable(get_name) and get_name() == "w4afp8") or (
+        getattr(model_config, "quantization", None) == "w4afp8"
+    )
+    # Under EP + PCP the runner gathers only while naive dispatch/combine is
+    # off, which non-MK quant methods lose once data parallelism exceeds 1.
+    return is_w4afp8 and getattr(parallel, "data_parallel_size", 1) == 1
