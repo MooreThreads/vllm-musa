@@ -501,9 +501,7 @@ def test_dsv41_pcp_routing_ids_and_padding_follow_moe_gather_contract(patched_re
     state_source = (
         patched_repo / "vllm/models/deepseek_v41/nvidia/model_state.py"
     ).read_text()
-    pcp_source = (
-        patched_repo / "vllm/v1/worker/gpu/pcp_manager.py"
-    ).read_text()
+    pcp_source = (patched_repo / "vllm/v1/worker/gpu/pcp_manager.py").read_text()
 
     assert "self._moe_gathers_pcp_tokens()" in model_source
     assert "_moe_gathers_pcp_tokens" in state_source
