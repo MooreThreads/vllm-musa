@@ -228,6 +228,45 @@ def mhc_pre_musa_with_norm(
     )
 
 
+def _try_mega_mhc(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    post_layer_mix: torch.Tensor,
+    comb_res_mix: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    *,
+    rms_eps: float,
+    hc_pre_eps: float,
+    hc_sinkhorn_eps: float,
+    hc_post_mult_value: float,
+    sinkhorn_repeat: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+    """MATE's fused post+pre kernel, when this MATE build and request can run it.
+
+    The gate lives in :mod:`vllm_musa.mega_mhc` so the kernel contract stays
+    in MATE and the selection stays here. ``None`` keeps the MUSA path.
+    """
+    from vllm_musa.mega_mhc import mega_mhc_forward
+
+    return mega_mhc_forward(
+        x=x,
+        residual=residual,
+        num_streams=int(comb_res_mix.shape[-1]),
+        post_layer_mix=post_layer_mix,
+        comb_res_mix=comb_res_mix,
+        fn=fn,
+        hc_scale=hc_scale,
+        hc_base=hc_base,
+        rms_eps=rms_eps,
+        hc_pre_eps=hc_pre_eps,
+        hc_sinkhorn_eps=hc_sinkhorn_eps,
+        hc_post_mult_value=hc_post_mult_value,
+        sinkhorn_repeat=sinkhorn_repeat,
+    )
+
+
 def mhc_fused_post_pre_musa(
     x: torch.Tensor,
     residual: torch.Tensor,
@@ -247,6 +286,23 @@ def mhc_fused_post_pre_musa(
     norm_eps: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     del n_splits, tile_n
+    if norm_weight is None and not norm_eps:
+        mega_result = _try_mega_mhc(
+            x,
+            residual,
+            post_layer_mix,
+            comb_res_mix,
+            fn,
+            hc_scale,
+            hc_base,
+            rms_eps=rms_eps,
+            hc_pre_eps=hc_pre_eps,
+            hc_sinkhorn_eps=hc_sinkhorn_eps,
+            hc_post_mult_value=hc_post_mult_value,
+            sinkhorn_repeat=sinkhorn_repeat,
+        )
+        if mega_result is not None:
+            return mega_result
     fused_result = _try_mhc_fused_post_prenorm_musa(
         x,
         residual,
