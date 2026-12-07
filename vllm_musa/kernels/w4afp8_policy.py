@@ -23,5 +23,6 @@ def _masked_capacity(routes: int, experts: int) -> int:
 
 
 def _use_group128(capacity: int, k: int) -> bool:
-    # MUSA-3734 observed drift at model K with the pinned MATE wheel.
+    # At model widths, group-128 scales gave lower output cosine similarity
+    # than per-token scales on MATE 0.2.8.post1.
     return capacity > 0 and k <= 256
