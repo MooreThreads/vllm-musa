@@ -333,7 +333,11 @@ def kernel_entrypoint():
     ]
     from math import prod
 
-    from vllm_musa.kernels.w4afp8_policy import _masked_capacity, _max_masked_routes
+    from vllm_musa.kernels.w4afp8_policy import (
+        _masked_capacity,
+        _max_masked_routes,
+        _use_group128,
+    )
 
     namespace = {
         "torch": torch,
@@ -341,7 +345,7 @@ def kernel_entrypoint():
         "logger": logging.getLogger("vllm_musa.kernels.w4afp8_moe"),
         "_masked_capacity": _masked_capacity,
         "_max_masked_routes": _max_masked_routes,
-        "_groupwise_a_max_k": lambda: 256,
+        "_use_group128": _use_group128,
         "is_workspace_manager_initialized": lambda: False,
     }
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
@@ -498,13 +502,8 @@ def test_small_masked_capacity_and_backend_preserve_large_paths(
             assert (capacity * 4) % 16 == 0
 
 
-def test_unrestricted_groupwise_a_policy_enables_group128_above_256(
-    stubbed_kernel_entrypoint, monkeypatch
-):
+def test_model_dimensions_use_per_token_scales(stubbed_kernel_entrypoint):
     kernel_entrypoint, calls = stubbed_kernel_entrypoint
-    monkeypatch.setitem(
-        kernel_entrypoint.__globals__, "_groupwise_a_max_k", lambda: None
-    )
     experts, tokens, topk, hidden, intermediate = 48, 5, 6, 5120, 2304
     kernel_entrypoint(
         torch.empty(tokens, hidden, dtype=torch.bfloat16),
@@ -517,15 +516,10 @@ def test_unrestricted_groupwise_a_policy_enables_group128_above_256(
     )
 
     assert len(calls) == 2
-    for (arguments, options), dim in zip(calls, (hidden, intermediate)):
-        scale_a = arguments[0][1]
+    for arguments, options in calls:
         assert options["backend"] == "mutlass"
-        assert options["a_quant_recipe"] == (1, 128)
-        assert scale_a.shape == (experts, 32, dim // 128)
-        assert scale_a.stride(1) == 1
-    launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
-    assert launch_grids["_quantize_tokens_group128"] == (tokens, 10)
-    assert launch_grids["_swiglu_quantized_rows"] == (tokens * topk, 5)
+        assert options["a_quant_recipe"] == (1, -1)
+        assert arguments[0][1].shape == (experts, 32, 1)
 
 
 def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(

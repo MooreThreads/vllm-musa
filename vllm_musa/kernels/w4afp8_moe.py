@@ -11,9 +11,9 @@ from vllm.v1.worker.workspace import (
 )
 
 from vllm_musa.kernels.w4afp8_policy import (
-    _groupwise_a_max_k,
     _masked_capacity,
     _max_masked_routes,
+    _use_group128,
 )
 
 logger = init_logger(__name__)
@@ -441,14 +441,9 @@ def _scratch_specs(
     hidden,
     intermediate,
     capacity,
-    groupwise_a_max_k,
 ):
-    gateup_group128 = capacity > 0 and (
-        groupwise_a_max_k is None or hidden <= groupwise_a_max_k
-    )
-    down_group128 = capacity > 0 and (
-        groupwise_a_max_k is None or intermediate <= groupwise_a_max_k
-    )
+    gateup_group128 = _use_group128(capacity, hidden)
+    down_group128 = _use_group128(capacity, intermediate)
     routes = tokens * topk
     if capacity:
         rows = experts * capacity
@@ -494,9 +489,7 @@ def _scratch_views(specs, storage=None, *, device=None):
     return views
 
 
-def _masked_workspace(
-    manager, device, experts, topk, hidden, intermediate, groupwise_a_max_k
-):
+def _masked_workspace(manager, device, experts, topk, hidden, intermediate):
     def allocate():
         max_routes = _max_masked_routes(experts)
         max_tokens = triton.cdiv(max_routes, topk)
@@ -508,7 +501,6 @@ def _masked_workspace(
             hidden,
             intermediate,
             capacity,
-            groupwise_a_max_k,
         )
         # Ensure route-indexed buffers cover max_routes exactly.
         specs[0] = ((max_routes,), torch.int32)
@@ -544,7 +536,6 @@ def _masked_workspace(
         topk,
         hidden,
         intermediate,
-        groupwise_a_max_k,
     )
     return manager.get_persistent_resource(key, allocate)
 
@@ -623,7 +614,6 @@ def w4afp8_moe(
     hidden_k_blocks = hidden // 128
     intermediate_k_blocks = intermediate // 128
     hidden_words = hidden // 4
-    groupwise_a_max_k = _groupwise_a_max_k()
     manager = _workspace_manager()
     storage = None
     if manager is not None:
@@ -636,7 +626,6 @@ def w4afp8_moe(
             topk,
             hidden,
             intermediate,
-            groupwise_a_max_k,
         )
     specs = _scratch_specs(
         tokens,
@@ -645,7 +634,6 @@ def w4afp8_moe(
         hidden,
         intermediate,
         capacity if masked else 0,
-        groupwise_a_max_k,
     )
     if not masked and manager is not None:
         allocated = manager.get_simultaneous(*specs)

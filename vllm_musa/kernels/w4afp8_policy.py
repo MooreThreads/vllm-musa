@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-import os
-from functools import cache
-
 _SMALL_MASKED_ROUTES = 128
 _MASKED_CAPACITY_ALIGNMENT = 32
 _MASKED_ROUTE_LIMIT = 384
@@ -25,15 +22,6 @@ def _masked_capacity(routes: int, experts: int) -> int:
     return (routes + alignment - 1) // alignment * alignment
 
 
-@cache
-def _groupwise_a_max_k() -> int | None:
-    """Resolve the cached scale policy for this process before the first GEMM."""
-    override = os.getenv("VLLM_MUSA_W4AFP8_GROUPWISE_A")
-    if override is None:
-        # Work around incorrect MATE masked GEMM results with group-128 at K > 256.
-        return 256
-    if override == "0":
-        return 0
-    if override == "1":
-        return None
-    raise ValueError("VLLM_MUSA_W4AFP8_GROUPWISE_A must be 0 or 1")
+def _use_group128(capacity: int, k: int) -> bool:
+    # MATE masked GEMMs can produce incorrect results with group-128 at K > 256.
+    return capacity > 0 and k <= 256

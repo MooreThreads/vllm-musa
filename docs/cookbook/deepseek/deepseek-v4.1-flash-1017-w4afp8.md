@@ -115,11 +115,8 @@ The recorded semantic response is `5`.
 
 ### Masked MoE activation scales
 
-By default, each masked mutlass GEMM uses group-128 activation scales for
+Each masked mutlass GEMM automatically uses group-128 activation scales for
 K up to 256 and per-token scales for larger K to avoid incorrect results.
-To override the default, set
-`VLLM_MUSA_W4AFP8_GROUPWISE_A` before starting the server. Set it to `1` to
-force group-128 scales for all K on a verified patched MATE build, or `0` to
-force per-token scales for all K.
+The ragged path always uses per-token scales.
 
 Return to the [cookbook index](../README.md).

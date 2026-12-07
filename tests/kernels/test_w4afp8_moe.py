@@ -36,28 +36,15 @@ def _dynamic_fp8(values, group_size=None):
 def _reference_group_sizes(routes, experts, hidden_k, intermediate_k):
     if not policy._masked_capacity(routes, experts):
         return None, None
-    max_k = policy._groupwise_a_max_k()
     return (
-        128 if max_k is None or hidden_k <= max_k else None,
-        128 if max_k is None or intermediate_k <= max_k else None,
+        128 if hidden_k <= 256 else None,
+        128 if intermediate_k <= 256 else None,
     )
 
 
-@pytest.mark.parametrize(
-    "override,masked_groups",
-    [(None, (None, 128)), ("0", (None, None)), ("1", (128, 128))],
-)
-def test_ep8_reference_scale_granularity(monkeypatch, override, masked_groups):
-    if override is None:
-        monkeypatch.delenv("VLLM_MUSA_W4AFP8_GROUPWISE_A", raising=False)
-    else:
-        monkeypatch.setenv("VLLM_MUSA_W4AFP8_GROUPWISE_A", override)
-    policy._groupwise_a_max_k.cache_clear()
-    try:
-        assert _reference_group_sizes(64 * 6, 48, 512, 256) == masked_groups
-        assert _reference_group_sizes(65 * 6, 48, 512, 256) == (None, None)
-    finally:
-        policy._groupwise_a_max_k.cache_clear()
+def test_ep8_reference_scale_granularity():
+    assert _reference_group_sizes(64 * 6, 48, 512, 256) == (None, 128)
+    assert _reference_group_sizes(65 * 6, 48, 512, 256) == (None, None)
 
 
 def _reference(
