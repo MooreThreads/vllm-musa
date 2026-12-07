@@ -186,3 +186,4 @@
 99-upstream/pcp-dsv41-decoder-swa-replay-apc.patch
 99-upstream/musa-pcp-deepseek-v41-kv-insert.patch
 99-upstream/musa-pcp-deepseek-v41-tests.patch
+99-upstream/musa-pcp-ep-routing-gather.patch

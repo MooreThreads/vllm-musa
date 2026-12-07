@@ -262,6 +262,7 @@ def _execution_signature(
         pipeline_parallel_size=size("pipeline_parallel_size"),
         data_parallel_size=size("data_parallel_size"),
         decode_context_parallel_size=size("decode_context_parallel_size"),
+        prefill_context_parallel_size=size("prefill_context_parallel_size"),
         has_speculative_config=(
             getattr(vllm_config, "speculative_config", None) is not None
         ),

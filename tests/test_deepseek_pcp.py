@@ -407,3 +407,143 @@ def test_mccl_fallback_preserves_arbitrary_scatter_axes(
                 if rank * width <= value[positive_axis] < (rank + 1) * width
             )
             assert output.values == expected
+
+
+@pytest.mark.parametrize(
+    "pcp_size,use_ep,supports_mk,is_sp,expected",
+    [
+        (1, False, False, False, False),
+        (2, False, True, False, True),
+        (2, False, False, False, True),
+        (2, True, True, False, False),
+        (2, True, False, False, True),
+        (2, True, False, True, False),
+    ],
+)
+def test_moe_runner_pcp_dispatch_and_combine_cover_non_mk_ep(
+    patched_repo, pcp_size, use_ep, supports_mk, is_sp, expected
+):
+    source = (
+        patched_repo / "vllm/model_executor/layers/fused_moe/runner/moe_runner.py"
+    ).read_text()
+    gather = Mock(side_effect=lambda x, dim=0: ("gathered", x, dim))
+    scatter = Mock(side_effect=lambda x, dim=0: ("scattered", x, dim))
+    dispatch_ep = Mock(return_value=("ep_h", "ep_r"))
+    combine_ep = Mock(side_effect=lambda x, sp: ("ep_c", x, sp))
+
+    class Runner:
+        pass
+
+    tree = ast.parse(source)
+    runner_cls = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "MoERunner"
+    )
+    methods = [
+        node
+        for node in runner_cls.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name
+        in {
+            "do_naive_dispatch_combine",
+            "gathers_pcp_tokens",
+            "_maybe_dispatch",
+            "_maybe_combine",
+        }
+    ]
+    cls_def = ast.ClassDef(
+        name="Runner",
+        bases=[],
+        keywords=[],
+        body=methods,
+        decorator_list=[],
+    )
+    namespace = {
+        "get_pcp_group": lambda: SimpleNamespace(
+            all_gather=gather, reduce_scatter=scatter
+        ),
+        "get_ep_group": lambda: SimpleNamespace(
+            dispatch_router_logits=dispatch_ep, combine=combine_ep
+        ),
+        "UnfinalizedMoEOutput": type("UnfinalizedMoEOutput", (), {}),
+    }
+    _compile([cls_def], namespace)
+    runner = namespace["Runner"]()
+    use_all2all = use_ep and (pcp_size > 1 or is_sp)
+    runner.moe_config = SimpleNamespace(
+        dp_size=1,
+        pcp_size=pcp_size,
+        is_sequence_parallel=is_sp,
+        moe_parallel_config=SimpleNamespace(use_all2all_kernels=use_all2all),
+    )
+    runner._quant_method = SimpleNamespace(supports_internal_mk=supports_mk)
+    runner.shared_experts = None
+
+    assert runner.gathers_pcp_tokens is expected
+    h_out, r_out = runner._maybe_dispatch("h", "r")
+    c_out = runner._maybe_combine(None, "out")
+    if expected:
+        assert h_out == ("gathered", "h", 0)
+        assert r_out == ("gathered", "r", 0)
+        assert c_out == ("scattered", "out", 0)
+    elif is_sp and not supports_mk:
+        assert h_out == "ep_h"
+        assert c_out == ("ep_c", "out", True)
+    else:
+        assert (h_out, r_out, c_out) == ("h", "r", "out")
+
+
+def test_dsv41_pcp_routing_ids_and_padding_follow_moe_gather_contract(patched_repo):
+    model_source = (
+        patched_repo / "vllm/models/deepseek_v41/nvidia/model.py"
+    ).read_text()
+    state_source = (
+        patched_repo / "vllm/models/deepseek_v41/nvidia/model_state.py"
+    ).read_text()
+    pcp_source = (
+        patched_repo / "vllm/v1/worker/gpu/pcp_manager.py"
+    ).read_text()
+
+    assert "self._moe_gathers_pcp_tokens()" in model_source
+    assert "_moe_gathers_pcp_tokens" in state_source
+    assert "pcp_moe_gathers_tokens(vllm_config)" in pcp_source
+
+    gather = Mock(side_effect=lambda x, dim=0: ("pcp_gathered", x, dim))
+    cls_def = ast.ClassDef(
+        name="ModelStub",
+        bases=[],
+        keywords=[],
+        body=[
+            _function(model_source, "_moe_gathers_pcp_tokens"),
+            _function(model_source, "_run_replay_layers"),
+        ],
+        decorator_list=[],
+    )
+    namespace = {"get_pcp_group": lambda: SimpleNamespace(all_gather=gather)}
+    _compile([cls_def], namespace)
+
+    for moe_gathers, expect_gathered in ((True, True), (False, False)):
+        gather.reset_mock()
+        run_layers = Mock(
+            side_effect=lambda _, h, pos, ids, *rest: (h, "res", "post", "rmix", "pre")
+        )
+        stub = namespace["ModelStub"]()
+        stub.parallel_config = SimpleNamespace(
+            prefill_context_parallel_size=2, enable_expert_parallel=True
+        )
+        stub.moe_gathers_pcp_tokens = moe_gathers
+        stub.decoder_replay_layers = SimpleNamespace(replay_batch=object())
+        stub.decoder_replay_start = 1
+        stub.end_layer = 2
+        stub.aux_hidden_state_layers = ()
+        stub._run_layers = run_layers
+        stub._collapse = lambda h, *args: h
+        stub._run_replay_layers(
+            "h", SimpleNamespace(shape=(2,)), "ids", "pre", "post", "rmix", "res"
+        )
+        passed_ids = run_layers.call_args.args[3]
+        if expect_gathered:
+            assert passed_ids == ("pcp_gathered", "ids", 0)
+        else:
+            assert passed_ids == "ids"

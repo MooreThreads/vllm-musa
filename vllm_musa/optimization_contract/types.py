@@ -135,6 +135,7 @@ class ExecutionSignature:
     enable_eplb: bool = False
     enable_dbo: bool = False
     v2_model_runner: bool = True
+    prefill_context_parallel_size: int = 1
 
 
 @dataclass(frozen=True, slots=True)

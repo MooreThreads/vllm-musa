@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Thu, 5 Nov 2026 16:30:00 +0800
+Subject: [PATCH] MUSA: align PCP routing gather with non-MK EP MoE runners
+
+Musa-Series: 99-upstream/musa-pcp-ep-routing-gather.patch
+---
+ vllm/models/deepseek_v41/nvidia/model.py      | 37 +++++++++++++++----
+ .../models/deepseek_v41/nvidia/model_state.py | 15 +++++++-
+ vllm/v1/worker/gpu/pcp_manager.py             |  8 +++-
+ 3 files changed, 51 insertions(+), 9 deletions(-)
+
+diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
+index a501056e7b..13209ed1b3 100644
+--- a/vllm/models/deepseek_v41/nvidia/model.py
++++ b/vllm/models/deepseek_v41/nvidia/model.py
+@@ -816,6 +816,25 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+             ],
+             vllm_config.scheduler_config.max_num_batched_tokens,
+         )
++        first_local_layer = next(
++            iter(islice(self.layers, self.start_layer, self.end_layer)),
++            None,
++        )
++        self.moe_gathers_pcp_tokens = (
++            self.parallel_config.prefill_context_parallel_size > 1
++            and not self.use_native_mega_moe
++            and (
++                not self.parallel_config.enable_expert_parallel
++                if first_local_layer is None
++                else bool(
++                    getattr(
++                        first_local_layer.ffn.experts,
++                        "gathers_pcp_tokens",
++                        not self.parallel_config.enable_expert_parallel,
++                    )
++                )
++            )
++        )
+         if self.fuse_mhc_all_reduce:
+             # A MoE's top-k finalize folds into the next layer's first mHC
+             # boundary, which the last local layer lacks and an engram layer
+@@ -1034,11 +1053,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+             input_ids = sp_shard(input_ids)
+ 
+         local_input_ids = input_ids
+-        if (
+-            input_ids is not None
+-            and self.parallel_config.prefill_context_parallel_size > 1
+-            and not self.parallel_config.enable_expert_parallel
+-        ):
++        if input_ids is not None and self._moe_gathers_pcp_tokens():
+             input_ids = get_pcp_group().all_gather(input_ids, dim=0)
+ 
+         residual, post_mix, res_mix = None, None, None
+@@ -1197,6 +1212,15 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+             aux_hidden_by_layer[self.end_layer] = final_aux
+         return hidden_states
+ 
++    def _moe_gathers_pcp_tokens(self) -> bool:
++        value = getattr(self, "moe_gathers_pcp_tokens", None)
++        if value is not None:
++            return bool(value)
++        return (
++            self.parallel_config.prefill_context_parallel_size > 1
++            and not self.parallel_config.enable_expert_parallel
++        )
++
+     def _run_replay_layers(
+         self,
+         hidden_states: torch.Tensor | MoEOutput,
+@@ -1212,8 +1236,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+         assert self.decoder_replay_layers is not None
+         if (
+             input_ids is not None
+-            and self.parallel_config.prefill_context_parallel_size > 1
+-            and not self.parallel_config.enable_expert_parallel
++            and self._moe_gathers_pcp_tokens()
+             and self.decoder_replay_layers.replay_batch is not None
+         ):
+             input_ids = get_pcp_group().all_gather(input_ids, dim=0)
+diff --git a/vllm/models/deepseek_v41/nvidia/model_state.py b/vllm/models/deepseek_v41/nvidia/model_state.py
+index a8d0e996c2..8c5ba3415d 100644
+--- a/vllm/models/deepseek_v41/nvidia/model_state.py
++++ b/vllm/models/deepseek_v41/nvidia/model_state.py
+@@ -201,6 +201,15 @@ class DeepseekV41ModelState(DefaultModelState):
+     ):
+         super().__init__(vllm_config, model, encoder_cache, device)
+         self.pcp_size = vllm_config.parallel_config.prefill_context_parallel_size
++        inner_model = getattr(model, "model", None) or getattr(
++            getattr(model, "language_model", None), "model", None
++        )
++        self._moe_gathers_pcp_tokens = getattr(
++            inner_model,
++            "moe_gathers_pcp_tokens",
++            self.pcp_size > 1
++            and not vllm_config.parallel_config.enable_expert_parallel,
++        )
+         max_local_reqs = self.max_num_reqs * (2 if self.pcp_size > 1 else 1)
+         depth = model.token_lookback_depth
+         self.lookback_token_ids: torch.Tensor | None = None
+@@ -734,7 +743,11 @@ class DeepseekV41ModelState(DefaultModelState):
+             kept_slot_mappings = get_pcp_group().all_gather(
+                 kept_slot_mappings.contiguous(), dim=1
+             )
+-            if not self.vllm_config.parallel_config.enable_expert_parallel:
++            if getattr(
++                self,
++                "_moe_gathers_pcp_tokens",
++                not self.vllm_config.parallel_config.enable_expert_parallel,
++            ):
+                 is_padding = (
+                     get_pcp_group().all_gather(is_padding.to(torch.uint8), dim=0).bool()
+                 )
+diff --git a/vllm/v1/worker/gpu/pcp_manager.py b/vllm/v1/worker/gpu/pcp_manager.py
+index f34e61ea14..4a7d12a4d5 100644
+--- a/vllm/v1/worker/gpu/pcp_manager.py
++++ b/vllm/v1/worker/gpu/pcp_manager.py
+@@ -10,6 +10,7 @@ import torch
+ from vllm.config import CUDAGraphMode, VllmConfig
+ from vllm.distributed.parallel_state import get_dcp_group, get_pcp_group
+ from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.utils.torch_utils import async_tensor_h2d
+ from vllm.v1.attention.backends.utils import PAD_SLOT_ID, get_dcp_local_seq_lens
+ from vllm.v1.worker.gpu.block_table import BlockTables
+@@ -906,6 +907,11 @@ def maybe_build_pcp_manager(
+     pcp_rank = get_pcp_group().rank_in_group
+     dcp_size = parallel_config.decode_context_parallel_size
+     dcp_rank = get_dcp_group().rank_in_group if dcp_size > 1 else 0
++    moe_gathers_tokens = not parallel_config.enable_expert_parallel
++    if current_platform.is_musa():
++        from vllm_musa.optimization_contract import pcp_moe_gathers_tokens
++
++        moe_gathers_tokens = pcp_moe_gathers_tokens(vllm_config)
+ 
+     return cls(
+         pcp_world_size=pcp_size,
+@@ -919,5 +925,5 @@ def maybe_build_pcp_manager(
+         dcp_rank=dcp_rank,
+         cp_interleave=parallel_config.cp_kv_cache_interleave_size,
+         # Without EP all2all kernels, MoERunner all-gathers PCP tokens to route.
+-        moe_gathers_tokens=not parallel_config.enable_expert_parallel,
++        moe_gathers_tokens=moe_gathers_tokens,
+     )

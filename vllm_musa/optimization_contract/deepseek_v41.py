@@ -79,6 +79,23 @@ def _matches_tp8(execution: ExecutionSignature) -> bool:
     return (
         execution.has_parallel_config
         and execution.tensor_parallel_size == 8
+        and execution.prefill_context_parallel_size == 1
+        and execution.pipeline_parallel_size == 1
+        and execution.data_parallel_size == 1
+        and execution.decode_context_parallel_size == 1
+        and execution.has_quant_config
+        and not execution.is_pooling_model
+        and not execution.batch_invariant_enabled
+    )
+
+
+def _matches_8gpu_pcp_execution(execution: ExecutionSignature) -> bool:
+    return (
+        not execution.has_speculative_config
+        and execution.has_parallel_config
+        and execution.tensor_parallel_size * execution.prefill_context_parallel_size
+        == 8
+        and execution.prefill_context_parallel_size > 1
         and execution.pipeline_parallel_size == 1
         and execution.data_parallel_size == 1
         and execution.decode_context_parallel_size == 1
@@ -90,7 +107,7 @@ def _matches_tp8(execution: ExecutionSignature) -> bool:
 
 def _matches_w4afp8_overlap_execution(execution: ExecutionSignature) -> bool:
     return (
-        _matches_tp8(execution)
+        (_matches_tp8(execution) or _matches_8gpu_pcp_execution(execution))
         and execution.enable_expert_parallel
         and not execution.enable_eplb
         and not execution.enable_dbo
@@ -113,7 +130,7 @@ def resolve_deepseek_v41_contract(
     if flash_fp8 or w4afp8:
         feature = OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128
         supported.add(feature)
-        if _matches_tp8(execution):
+        if _matches_tp8(execution) or _matches_8gpu_pcp_execution(execution):
             preferred.add(feature)
 
     if flash_fp8:
