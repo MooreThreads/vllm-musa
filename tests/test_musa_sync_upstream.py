@@ -659,7 +659,7 @@ def test_shipped_upstream_entries():
     series = [
         e for e in manifest.ENTRIES if e.category in manifest.BUILD_APPLIED_CATEGORIES
     ]
-    upstream = [e for e in series if e.id.startswith("upstream/")]
+    upstream = [e for e in series if e.id.startswith(("upstream/", "99-upstream/"))]
     musa = series[: len(series) - len(upstream)]
     assert series[len(musa) :] == upstream  # applied last
     if upstream:

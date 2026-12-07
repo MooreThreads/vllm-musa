@@ -389,7 +389,7 @@ def test_ar_unavailable_comm_is_fail_closed_and_pass_config_is_preserved(
     source = (
         __import__("pathlib").Path(__file__).parents[1]
         / "vllm_musa/patches/series"
-        / "0003-MUSA-vllm.compilation.passes.pass_manager.patch"
+        / "00-foundation/vllm/compilation/passes/pass_manager.py.patch"
     ).read_text()
     assert (
         "if current_platform.is_musa() and self.pass_config.fuse_allreduce_rms"

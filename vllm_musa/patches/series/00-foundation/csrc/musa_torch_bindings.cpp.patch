@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/musa_torch_bindings.cpp
+
+Musa-Series: 00-foundation/csrc/musa_torch_bindings.cpp.patch
+---
+ csrc/musa_torch_bindings.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+ create mode 100644 csrc/musa_torch_bindings.cpp
+
+diff --git a/csrc/musa_torch_bindings.cpp b/csrc/musa_torch_bindings.cpp
+new file mode 100644
+index 0000000000..f7fa7c561e
+--- /dev/null
++++ b/csrc/musa_torch_bindings.cpp
+@@ -0,0 +1,15 @@
++#include "core/registration.h"
++
++#include <torch/all.h>
++#include <torch/library.h>
++
++// MUSA: vllm._C carries only the regular-ABI CPU-to-device view op; the other
++// _C ops are registered by _C_stable_libtorch.
++torch::Tensor get_cuda_view_from_cpu_tensor(torch::Tensor& cpu_tensor);
++
++TORCH_LIBRARY_FRAGMENT(TORCH_EXTENSION_NAME, mcv) {
++  mcv.impl("get_cuda_view_from_cpu_tensor", torch::kCPU,
++           &get_cuda_view_from_cpu_tensor);
++}
++
++REGISTER_EXTENSION(TORCH_EXTENSION_NAME)

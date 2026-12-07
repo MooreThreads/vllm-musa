@@ -19,8 +19,8 @@ def _read_patch(path: Path) -> str:
 
 def test_modelopt_fp8_uses_musa_capability_floor() -> None:
     patch_path = (
-        Path(__file__).parent.parent / "vllm_musa/patches/series/"
-        "0090-MUSA-allow-ModelOpt-FP8-on-MUSA-capability.patch"
+        SERIES
+        / "01-components/vllm/model_executor/layers/quantization/modelopt.py.patch"
     )
     section = _patch_section(
         patch_path.read_text(),
@@ -33,7 +33,9 @@ def test_modelopt_fp8_uses_musa_capability_floor() -> None:
 
 def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
     series = _patch_section(
-        _read_patch(SERIES / "0075-MUSA-allow-Gemma-RMSNorm-residual-donation.patch"),
+        _read_patch(
+            SERIES / "01-components/vllm/model_executor/layers/layernorm.py.patch"
+        ),
         "vllm/model_executor/layers/layernorm.py",
     )
 
@@ -42,9 +44,11 @@ def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
 
 
 def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
-    base = _read_patch(SERIES / "0076-MUSA-add-gated-QKV-RMSNorm-MRoPE-IR.patch")
+    base = _read_patch(SERIES / "01-components/vllm/ir/ops/gated_qkv.py.patch")
     op = _patch_section(base, "vllm/ir/ops/gated_qkv.py")
-    caller = _read_patch(SERIES / "0102-MUSA-fuse-Qwen3.5-QK-mRoPE-cache-update.patch")
+    caller = _read_patch(
+        SERIES / "02-models/vllm/model_executor/models/qwen3_next.py.patch"
+    )
     section = _patch_section(caller, "vllm/model_executor/models/qwen3_next.py")
 
     assert '@register_op(activations=["packed_qkv"])' in op
@@ -59,9 +63,7 @@ def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
 
 def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
     series = _patch_section(
-        _read_patch(
-            SERIES / "0035-MUSA-support-full-graph-drafts-and-pinned-metadata.patch"
-        ),
+        _read_patch(SERIES / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"),
         "vllm/v1/worker/gpu_model_runner.py",
     )
 
@@ -77,7 +79,9 @@ def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
     )
     assert "current_platform.is_musa()" in series
     assert "copy_to_gpu(num_sampled_total)" in series
-    musa_branch = series.split("MUSA-3406: copy through", 1)[1].split("else:", 1)[0]
+    musa_branch = series.split("copy through persistent pinned CPU buffers", 1)[
+        1
+    ].split("else:", 1)[0]
     assert "torch.from_numpy(cu_num_draft_tokens).to" not in musa_branch
     assert "torch.from_numpy(cu_num_sampled_tokens).to" not in musa_branch
     assert "torch.from_numpy(logits_indices).to" not in musa_branch
@@ -88,7 +92,8 @@ def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
 def test_deepseek_v4_materialized_indexer_series_patch_present() -> None:
     series = _patch_section(
         _read_patch(
-            SERIES / "0013-MUSA-vllm.model_executor.layers.sparse_attn_indexer.patch"
+            SERIES
+            / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
         ),
         "vllm/model_executor/layers/sparse_attn_indexer.py",
     )

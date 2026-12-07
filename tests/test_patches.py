@@ -11,7 +11,11 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-import torch
+
+try:
+    import torch
+except ImportError:  # pragma: no cover - offline CI runs TestBuildApply without torch
+    torch = None  # type: ignore[assignment]
 
 
 class TestPatchFileNaming:
@@ -1244,13 +1248,20 @@ class TestMUSAFp8MoEPadding:
             "current_platform",
             SimpleNamespace(is_musa=lambda: True),
         )
+
+        def _orig_roundup(
+            _self,
+            hidden_size,
+            intermediate_size_per_partition,
+            _act_dtype,
+            _moe_parallel_config,
+        ):
+            return hidden_size, intermediate_size_per_partition
+
         monkeypatch.setattr(
             musa_fp8,
             "_ORIGINAL_FP8_MOE_MAYBE_ROUNDUP_SIZES",
-            lambda self, hidden_size, intermediate_size_per_partition, act_dtype, moe_parallel_config: (  # noqa: E501
-                hidden_size,
-                intermediate_size_per_partition,
-            ),
+            _orig_roundup,
         )
 
         method = SimpleNamespace(block_quant=True, weight_block_size=(128, 128))
@@ -1510,6 +1521,8 @@ class TestPatchManifest:
         # sees the object patches (side-effect) plus anomaly states.
         allowed_status = {
             "side-effect",
+            "applied",
+            "skipped",
             "load-failed",
             "misplaced-source-patch",
             "error",
@@ -1552,7 +1565,6 @@ class TestObjectPatchPhase:
         # torch/vLLM config compat shims migrated from vllm_musa/__init__.py
         "torch._functorch.config",
         "torch._inductor.config",
-        "torch._inductor.aot_cache_safelist",
         "vllm.compilation.backends",
         "vllm.compilation.compiler_interface",
         "vllm._custom_ops",
@@ -1675,11 +1687,13 @@ class TestBuildTimeSeries:
         return mod
 
     def test_series_dir_present_and_nonempty(self):
+        ba = self._load_build_apply()
         assert self._SERIES_DIR.is_dir(), "build-time series/ dir is missing"
-        assert sorted(self._SERIES_DIR.glob("*.patch")), "no .patch files in series/"
+        assert ba.series_files(self._SERIES_DIR), "no .patch files in series/"
 
     def test_series_files_are_wellformed_format_patches(self):
-        for p in sorted(self._SERIES_DIR.glob("*.patch")):
+        ba = self._load_build_apply()
+        for p in ba.series_files(self._SERIES_DIR):
             text = self._read_patch(p)
             assert text.startswith("From "), f"{p.name}: not a git format-patch"
             assert "Subject:" in text, f"{p.name}: missing Subject line"
@@ -1694,10 +1708,76 @@ class TestBuildTimeSeries:
         ba = self._load_build_apply()
         got = ba.series_files(self._SERIES_DIR)
         assert got, "series_files returned nothing"
-        # With no quilt manifest: the MUSA entries, then upstream/, each sorted.
-        assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
-            (self._SERIES_DIR / "upstream").glob("*.patch")
+        assert got == ba.series_files(self._SERIES_DIR)
+        manifest = self._SERIES_DIR / "series"
+        if manifest.is_file():
+            listed = [
+                line.strip()
+                for line in manifest.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            assert [p.relative_to(self._SERIES_DIR).as_posix() for p in got] == listed
+            assert set(got) == set(self._SERIES_DIR.rglob("*.patch"))
+        else:
+            assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
+                (self._SERIES_DIR / "upstream").glob("*.patch")
+            )
+
+    def test_all_shipped_object_patches_are_required_under_strict_mode(
+        self, monkeypatch
+    ):
+        import ast
+
+        spec = importlib.util.spec_from_file_location(
+            "musa_patches_under_test", self._PATCHES_DIR / "__init__.py"
         )
+        assert spec is not None and spec.loader is not None
+        mp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mp)
+
+        files = mp._get_patch_files()
+        assert files, "expected shipped .patch.py modules"
+        for module_name, patch_file in files:
+            tree = ast.parse(patch_file.read_text(encoding="utf-8"))
+            overrides: dict[str, object] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name) and target.id.startswith(
+                            "PATCH_"
+                        ):
+                            overrides[target.id] = ast.literal_eval(node.value)
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                    and node.target.id.startswith("PATCH_")
+                    and node.value is not None
+                ):
+                    overrides[node.target.id] = ast.literal_eval(node.value)
+            patch_spec = mp._load_patch_spec(
+                module_name, patch_file, SimpleNamespace(**overrides)
+            )
+            assert patch_spec.required is True, (
+                f"{patch_file.name} opted out of PATCH_REQUIRED; "
+                "VLLM_MUSA_STRICT_PATCHES=1 would silently ignore failures"
+            )
+
+        target_name, target_file = next(
+            (m, f) for m, f in files if f.name == "vllm___custom_ops.patch.py"
+        )
+        broken_mod = SimpleNamespace(
+            PATCHES=[],
+            apply=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        monkeypatch.setenv("VLLM_MUSA_STRICT_PATCHES", "1")
+        monkeypatch.setattr(
+            mp, "_get_patch_files", lambda: [(target_name, target_file)]
+        )
+        monkeypatch.setattr(mp, "_load_patch_module", lambda _f: broken_mod)
+        monkeypatch.setattr(mp, "_runtime_results", {})
+        monkeypatch.setattr(mp, "_object_patches_applied", False)
+        with pytest.raises(RuntimeError, match="Required MUSA object-patch"):
+            mp.apply_object_patches(force=True)
 
     def test_apply_patch_series_missing_dir_is_noop(self, tmp_path):
         ba = self._load_build_apply()

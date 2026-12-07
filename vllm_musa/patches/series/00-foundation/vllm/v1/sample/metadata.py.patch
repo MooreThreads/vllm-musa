@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/sample/metadata.py
+
+Musa-Series: 00-foundation/vllm/v1/sample/metadata.py.patch
+---
+ vllm/v1/sample/metadata.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/vllm/v1/sample/metadata.py b/vllm/v1/sample/metadata.py
+index fa4ceac8e7..98fc48d095 100644
+--- a/vllm/v1/sample/metadata.py
++++ b/vllm/v1/sample/metadata.py
+@@ -53,3 +53,6 @@ class SamplingMetadata:
+     # When non-None, use ``holder.has_tracked_requests()`` to see if this batch applies
+     # thinking-token-budget logits (holder may exist with an empty tracking set).
+     thinking_budget_state_holder: ThinkingBudgetStateHolder | None = None
++    # CPU-side hints for exact-gated platform sampler specializations.
++    uniform_top_k: int | None = None
++    uniform_temperature: float | None = None

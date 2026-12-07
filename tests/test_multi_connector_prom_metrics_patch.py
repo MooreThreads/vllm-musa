@@ -2,16 +2,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._series_test_utils import patch_section
+
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = next(
-    (ROOT / "vllm_musa" / "patches" / "series").glob(
-        "*-MUSA-skip-Prometheus-observe-for-connectors-without-.patch"
-    )
+PATCH = (
+    ROOT
+    / "vllm_musa"
+    / "patches"
+    / "series"
+    / "01-components/vllm/distributed/kv_transfer/kv_connector/v1"
+    / "multi_connector.py.patch"
 )
 
 
 def _text() -> str:
-    return PATCH.read_text(encoding="utf-8")
+    return patch_section(
+        PATCH.read_text(encoding="utf-8"),
+        "vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py",
+    )
 
 
 def _changed_files(text: str) -> set[str]:

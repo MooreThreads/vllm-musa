@@ -30,7 +30,7 @@ PATCH_0157_PATH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0157-MUSA-select-MUSA-owned-graph-capture-streams.patch"
+    / "00-foundation/vllm/v1/worker/encoder_cudagraph.py.patch"
 )
 
 
@@ -54,10 +54,10 @@ def test_mm_encoder_attention_source_contract() -> None:
     assert "torch.zeros(shape, dtype=dtype, device=device)" in source
 
 
-def test_patch_0157_includes_encoder_cudagraph_stream_guard() -> None:
+def test_patch_0157_includes_encoder_cudagraph_sdpa_eager_guard() -> None:
     patch_text = PATCH_0157_PATH.read_text(encoding="utf-8")
     assert "vllm/v1/worker/encoder_cudagraph.py" in patch_text
-    assert 'if current_platform.device_type == "musa"' in patch_text
+    assert 'current_platform.device_type == "musa"' not in patch_text
     assert "AttentionBackendEnum.TORCH_SDPA" in patch_text
     assert "self._force_eager" in patch_text
 

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/attention/ops/triton_attention_helpers.py
+
+Musa-Series: 01-components/vllm/v1/attention/ops/triton_attention_helpers.py.patch
+---
+ vllm/v1/attention/ops/triton_attention_helpers.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/v1/attention/ops/triton_attention_helpers.py b/vllm/v1/attention/ops/triton_attention_helpers.py
+index 7804b01317..4c1be12f62 100644
+--- a/vllm/v1/attention/ops/triton_attention_helpers.py
++++ b/vllm/v1/attention/ops/triton_attention_helpers.py
+@@ -95,7 +95,7 @@ def find_seq_idx(
+     we search the plain cumulative-length prefix (used by
+     ``reduce_segments`` which iterates over raw query tokens).
+     """
+-    left: tl.int32 = 0
++    left = 0
+     right = num_seqs
+     while left < right:
+         mid = (left + right) // 2
+@@ -193,7 +193,7 @@ def compute_tile_loop_bounds(
+         + (BLOCK_M - 1) // num_queries_per_kv
+         + 1
+     )
+-    if USE_MM_PREFIX or USE_R_SWA or USE_PER_SEQ_CAUSAL or (not USE_CAUSAL):
++    if USE_MM_PREFIX or (USE_R_SWA or (USE_PER_SEQ_CAUSAL or (not USE_CAUSAL))):
+         # Read the full sequence but never past seq_len: the causal-style
+         # formula above can overshoot for non-causal sequences, and slots
+         # >= seq_len are unwritten KV (last-block tail) that may hold NaN

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/dspark.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch
+---
+ vllm/models/deepseek_v4/nvidia/dspark.py | 25 +++++++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/nvidia/dspark.py b/vllm/models/deepseek_v4/nvidia/dspark.py
+index 2a40412e93..a032e8ed7e 100644
+--- a/vllm/models/deepseek_v4/nvidia/dspark.py
++++ b/vllm/models/deepseek_v4/nvidia/dspark.py
+@@ -24,6 +24,7 @@ from vllm.distributed import (
+ )
+ from vllm.forward_context import get_forward_context, is_forward_context_available
+ from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.model_executor.kernels.mhc.tilelang import (
+     hc_head_fused_kernel_tilelang,
+     mhc_post_tilelang,
+@@ -298,6 +299,19 @@ def _insert_context_kv(
+     block_size = attn.swa_cache_layer.block_size
+     cos_sin_cache = attn.rotary_emb.cos_sin_cache
+     cache_dtype = swa_cache.dtype
++    if current_platform.is_musa():
++        from vllm_musa import _custom_ops as _musa_custom_ops
++
++        _musa_custom_ops.deepseek_v4_kv_rope_insert(
++            kv,
++            swa_cache,
++            slot_mapping.contiguous(),
++            positions.contiguous(),
++            cos_sin_cache,
++            attn.eps,
++            block_size,
++        )
++        return
+     n_ctx = kv.shape[0]
+     dummy_q = torch.zeros(
+         (n_ctx, attn.n_local_heads, attn.head_dim),
+@@ -466,10 +480,15 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
+                 num_experts=self.config.n_routed_experts,
+                 num_redundant_experts=first_layer.ffn.n_redundant_experts,
+             )
++        expert_dtype = getattr(self.config, "expert_dtype", None)
++        resolved_quant_dtype = getattr(self.quant_config, "expert_dtype", None)
++        if resolved_quant_dtype in ("fp4", "fp8") and (
++            expert_dtype is None
++            or (expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
++        ):
++            expert_dtype = resolved_quant_dtype
+         expert_scale_suffix = (
+-            ".weight_scale"
+-            if getattr(self.config, "expert_dtype", "fp4") == "fp4"
+-            else ".weight_scale_inv"
++            ".weight_scale" if expert_dtype == "fp4" else ".weight_scale_inv"
+         )
+ 
+         # (param_name, ckpt_shard_name, shard_id) for non-expert stacked params.

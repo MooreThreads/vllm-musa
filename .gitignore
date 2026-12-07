@@ -214,10 +214,21 @@ __marimo__/
 # can re-include a file under the otherwise-ignored directory.
 third_party/*
 !third_party/PINS
-vllm/
+/vllm/
+!vllm_musa/patches/series/
+!vllm_musa/patches/series/**
 # Written by setup.py when the native extensions are built.
 vllm_musa/_build_info.py
 
 # Cookbook site build output (tools/cookbook-site).
 /_site/
 /tools/cookbook-site/_site/
+
+# Ephemeral local agent state (tracked skills live in .claude/skills/ and .agents/skills/).
+/.claude/*
+!/.claude/skills/
+!/.claude/skills/**
+!/.agents/
+!/.agents/skills/
+!/.agents/skills/**
+/.codex/

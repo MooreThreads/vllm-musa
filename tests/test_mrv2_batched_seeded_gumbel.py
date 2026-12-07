@@ -18,14 +18,17 @@ PATCH_0082_PATH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0082-MUSA-perf-musa-unify-Qwen-runtime-fast-paths.patch"
+    / "00-foundation/vllm/v1/worker/gpu_input_batch.py.patch"
 )
+POLICY_PATH = REPO_ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 
 
 def test_patch_0082_includes_qwen25_152064_vocab_in_cpu_hints() -> None:
     patch_text = PATCH_0082_PATH.read_text(encoding="utf-8")
-    assert patch_text.count("self.vocab_size in (151936, 152064, 248320)") == 2
-    assert "self.vocab_size in (151936, 248320)" not in patch_text
+    policy_text = POLICY_PATH.read_text(encoding="utf-8")
+    assert "uniform_sampling_metadata_hints(" in patch_text
+    assert "vocab_size not in (151936, 152064, 248320)" in policy_text
+    assert "vocab_size in (151936, 248320)" not in policy_text
 
 
 def test_worker_sample_routes_seeded_batches_to_batched_gumbel_before_multinomial() -> (

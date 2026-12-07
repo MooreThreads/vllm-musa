@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/platforms/rocm.py
+
+Musa-Series: 00-foundation/vllm/platforms/rocm.py.patch
+---
+ vllm/platforms/rocm.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/platforms/rocm.py b/vllm/platforms/rocm.py
+index 807e571002..9653ec175a 100644
+--- a/vllm/platforms/rocm.py
++++ b/vllm/platforms/rocm.py
+@@ -1360,7 +1360,7 @@ class RocmPlatform(Platform):
+             default,
+             rms_norm=rms_norm,
+             fused_add_rms_norm=rms_norm,
+-            gelu_and_mul_sparse=["native"],
++            gated_qkv_rms_norm_rope=["native"],
+         )
+ 
+     @classmethod

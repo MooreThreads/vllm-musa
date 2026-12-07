@@ -39,7 +39,6 @@ The MUSA-converted FP8 checkpoint is available from
 
 ## Prerequisites
 
-- vLLM-MUSA from the `v0.32.0-dev` branch.
 - Eight S5000 GPUs available to one TP8 server.
 - The FP8 checkpoint mounted at `/models/DeepSeek-V4.1-Flash-1017-FP8`, or an
   equivalent path substituted in both commands.

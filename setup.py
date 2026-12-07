@@ -258,8 +258,7 @@ VLLM_MUSA_CSRC_SOURCES = [
 ]
 
 VLLM_MOE_CSRC_SOURCES = [
-    # The series patches these kernels, moe_ops.h and the bindings to the ATen
-    # API, so they build as a regular extension and not a libtorch-stable one.
+    # Upstream MoE kernels and libtorch-stable bindings built into vllm._moe_C.
     str(_VLLM_REPO.source_dir / "csrc/moe/moe_align_sum_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softmax_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softplus_sqrt_kernels.cu"),
@@ -419,9 +418,9 @@ EXT_MODULES = [
     CUDAExtension(
         name="vllm._moe_C",
         sources=VLLM_MOE_CSRC_SOURCES,
-        include_dirs=INCLUDE_DIRS,
-        extra_compile_args=COMPILE_ARGS,
-        libraries=LINK_LIBRARIES,
+        include_dirs=STABLE_INCLUDE_DIRS,
+        extra_compile_args=STABLE_COMPILE_ARGS,
+        libraries=STABLE_LINK_LIBRARIES,
         extra_link_args=EXTRA_LINK_ARGS,
         py_limited_api=False,
     ),
@@ -442,6 +441,7 @@ class _CustomBuildExt(BuildExtension):
 
     _SLOW_CONNECT_FAIL_S = 120
     _third_party_prepared = False
+    _owned_patched_vllm_tree = False
 
     def build_extensions(self):
         if os.environ.get("VLLM_MUSA_REUSE_PREBUILT") == "1":
@@ -552,6 +552,50 @@ class _CustomBuildExt(BuildExtension):
         _CustomBuildExt._retry_git_call(candidates[-1], cwd, attempts, delay_s)
 
     @staticmethod
+    def _load_build_apply():
+        import importlib.util as _ilu
+
+        repo_root = Path(globals().get("root") or Path(__file__).resolve().parent)
+        ba_path = repo_root / "vllm_musa" / "patches" / "build_apply.py"
+        spec = _ilu.spec_from_file_location("_musa_build_apply", ba_path)
+        ba = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(ba)
+        return ba
+
+    @staticmethod
+    def _ensure_clean_checkout(repo_path: Path, git_tag: str) -> None:
+        """Refuse to wipe local edits unless explicitly forced."""
+        if os.environ.get("VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY", "0") == "1":
+            return
+        if _CustomBuildExt._load_build_apply().stamp_describes_worktree(repo_path):
+            return
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head_sha = head.stdout.strip() if head.returncode == 0 else ""
+        is_dirty = bool(status.stdout.strip())
+        head_drifted = bool(head_sha and head_sha != git_tag)
+        if is_dirty or head_drifted:
+            raise RuntimeError(
+                f"{repo_path} has local modifications or commits "
+                f"(HEAD={head_sha[:12] or 'none'}, expected={git_tag[:12]}). "
+                "Refusing to overwrite; build with SKIP_THIRD_PARTY=1 to keep "
+                "your tree or set VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY=1 to "
+                "discard changes."
+            )
+
+    @staticmethod
     def _clone_and_checkout(repo_path, repo_url, git_tag):
         """Materialize a repository at exactly ``git_tag``, without its history.
 
@@ -574,6 +618,8 @@ class _CustomBuildExt(BuildExtension):
             subprocess.check_call(
                 ["git", "remote", "add", "origin", repo_url], cwd=repo_path
             )
+        else:
+            _CustomBuildExt._ensure_clean_checkout(Path(repo_path), git_tag)
         # Skip the network entirely when the pin is already in the object store.
         if subprocess.call(
             ["git", "cat-file", "-e", f"{git_tag}^{{commit}}"],
@@ -590,6 +636,7 @@ class _CustomBuildExt(BuildExtension):
         )
         subprocess.check_call(["git", "reset", "--hard", git_tag], cwd=repo_path)
         subprocess.check_call(["git", "clean", "-fdx"], cwd=repo_path)
+        _CustomBuildExt._load_build_apply().unlink_stamp(Path(repo_path))
 
     @staticmethod
     def _install_vllm(repo_path):
@@ -642,26 +689,35 @@ class _CustomBuildExt(BuildExtension):
             ]
         )
         subprocess.check_call(vllm_install_cmd, env=env)
+        ba = _CustomBuildExt._load_build_apply()
+        if _CustomBuildExt._owned_patched_vllm_tree:
+            series = Path(root) / "vllm_musa" / "patches" / "series"
+            ba.refresh_stamp(source_dir, series)
+        elif (
+            os.environ.get("SKIP_THIRD_PARTY") == "1"
+            or os.environ.get("VLLM_MUSA_NO_BUILD_PATCH", "0") == "1"
+        ):
+            ba.unlink_stamp(source_dir)
 
     @staticmethod
-    def _apply_musa_patch_series(repo_path):
+    def _apply_musa_patch_series(repo_path, *, write_stamp: bool = True) -> bool:
         """Apply the vLLM-MUSA diff series to the clone at build time (the only
         source-patch mechanism). ``strict`` fails loudly on drift -- regenerate
         via ``make -f Makefile.sync``."""
-        if os.environ.get("VLLM_MUSA_NO_BUILD_PATCH", "0") == "1":
-            return
         repo = Path(repo_path)
-        series = Path(root) / "vllm_musa" / "patches" / "series"
+        ba = _CustomBuildExt._load_build_apply()
+        if os.environ.get("VLLM_MUSA_NO_BUILD_PATCH", "0") == "1":
+            ba.unlink_stamp(repo)
+            return False
+        repo_root = Path(globals().get("root") or Path(__file__).resolve().parent)
+        series = repo_root / "vllm_musa" / "patches" / "series"
         if not repo.is_dir() or not series.is_dir():
-            return
-        import importlib.util as _ilu
-
-        ba_path = Path(root) / "vllm_musa" / "patches" / "build_apply.py"
-        spec = _ilu.spec_from_file_location("_musa_build_apply", ba_path)
-        ba = _ilu.module_from_spec(spec)
-        spec.loader.exec_module(ba)
-        for name, status in ba.apply_patch_series(repo, series, strict=True):
+            return False
+        for name, status in ba.apply_patch_series(
+            repo, series, strict=True, write_stamp=write_stamp
+        ):
             print(f"MUSA build patch: {status:16} {name}")
+        return True
 
     @staticmethod
     def _init_deepselect_mutlass():
@@ -702,6 +758,7 @@ class _CustomBuildExt(BuildExtension):
         """Materialize the exact patched sources consumed by every build path."""
         if cls._third_party_prepared:
             return
+        cls._owned_patched_vllm_tree = False
 
         if os.environ.get("VLLM_MUSA_REUSE_PREBUILT") == "1":
             # This tree was already patched and compiled by the source stage.
@@ -710,7 +767,8 @@ class _CustomBuildExt(BuildExtension):
             cls._require_prepared_trees()
             cls._third_party_prepared = True
             return
-        if os.environ.get("SKIP_THIRD_PARTY") == "1":
+        skip_third_party = os.environ.get("SKIP_THIRD_PARTY") == "1"
+        if skip_third_party:
             print("Using prepared third-party source trees")
             cls._require_prepared_trees()
         else:
@@ -725,8 +783,16 @@ class _CustomBuildExt(BuildExtension):
             print("Third-party repositories ready.")
 
         # Patch the clone before either copying it into a wheel or exposing it
-        # through the existing editable development install.
-        cls._apply_musa_patch_series(_VLLM_REPO.source_dir)
+        # through the existing editable development install. Never stamp a
+        # caller-supplied SKIP_THIRD_PARTY tree, so a later ordinary build still
+        # refuses to wipe uncommitted developer edits.
+        patched = cls._apply_musa_patch_series(
+            _VLLM_REPO.source_dir, write_stamp=not skip_third_party
+        )
+        if skip_third_party:
+            cls._load_build_apply().unlink_stamp(Path(_VLLM_REPO.source_dir))
+        else:
+            cls._owned_patched_vllm_tree = patched
         cls._third_party_prepared = True
 
     def run(self):

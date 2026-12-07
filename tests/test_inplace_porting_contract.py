@@ -4,6 +4,8 @@
 import re
 from pathlib import Path
 
+from tests._series_test_utils import series_patch_files
+
 ROOT = Path(__file__).resolve().parent.parent
 
 SUPPORTED_MUSA_STACKS = {
@@ -14,7 +16,7 @@ SUPPORTED_MUSA_STACKS = {
             "torchaudio==2.9.1+musa5.2.0",
             "deep_ep==1.1.0+musa5.2.0torch2.9.1.post1s5000",
         ),
-        "torchada": "torchada==0.1.115",
+        "torchada": "torchada==0.1.117",
     },
     "torch==2.11.0.post2+musa5.2.0": {
         "private": (
@@ -23,7 +25,7 @@ SUPPORTED_MUSA_STACKS = {
             "torchaudio==2.11.0.post2+musa5.2.0",
             "deep_ep==1.1.0+musa5.2.0torch2.11.0.post2",
         ),
-        "torchada": "torchada==0.1.115",
+        "torchada": "torchada==0.1.117",
     },
     "torch==2.13.0.post1+musa5.2.0": {
         "private": (
@@ -32,7 +34,7 @@ SUPPORTED_MUSA_STACKS = {
             "torchaudio==2.11.0.post2+musa5.2.0",
             "deep_ep==1.1.0+musa5.2.0torch2.13.0.post1",
         ),
-        "torchada": "torchada==0.1.115",
+        "torchada": "torchada==0.1.117",
     },
 }
 
@@ -69,11 +71,11 @@ def test_supported_musa_stack_contract_cases_are_explicit():
     }
     assert (
         SUPPORTED_MUSA_STACKS["torch==2.9.1.post1+musa5.2.0"]["torchada"]
-        == "torchada==0.1.115"
+        == "torchada==0.1.117"
     )
     assert (
         SUPPORTED_MUSA_STACKS["torch==2.11.0.post2+musa5.2.0"]["torchada"]
-        == "torchada==0.1.115"
+        == "torchada==0.1.117"
     )
     assert (
         "torchvision==0.24.1.post1+musa5.2.0"
@@ -85,7 +87,7 @@ def test_supported_musa_stack_contract_cases_are_explicit():
     )
     assert (
         SUPPORTED_MUSA_STACKS["torch==2.13.0.post1+musa5.2.0"]["torchada"]
-        == "torchada==0.1.115"
+        == "torchada==0.1.117"
     )
     assert (
         "torchvision==0.28.0.post1+musa5.2.0"
@@ -102,7 +104,7 @@ def test_torchada_floor_is_consistent():
     assert expected["torchada"] in common_requirements
     for readme_name in ("README.md", "README_CN.md"):
         readme = (ROOT / readme_name).read_text()
-        assert "torchada 0.1.115" in readme
+        assert "torchada 0.1.117" in readme
 
 
 def _dockerfile_run_commands(dockerfile: str) -> list[str]:
@@ -484,7 +486,7 @@ def test_no_legacy_mirror_contract_remains():
     gitignore = ROOT / ".gitignore"
     if gitignore.exists():
         paths.append(gitignore)
-    paths.extend(sorted((ROOT / "vllm_musa" / "patches" / "series").glob("*.patch")))
+    paths.extend(series_patch_files(ROOT / "vllm_musa" / "patches" / "series"))
 
     offenders = []
     for path in paths:

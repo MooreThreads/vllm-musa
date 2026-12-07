@@ -16,7 +16,7 @@ PATCH_0051_PATH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0051-MUSA-vllm.model_executor.kernels.linear.patch"
+    / "01-components/vllm/model_executor/kernels/linear/__init__.py.patch"
 )
 CUSTOM_OPS_PATCH_PATH = (
     REPO_ROOT / "vllm_musa" / "patches" / "vllm___custom_ops.patch.py"

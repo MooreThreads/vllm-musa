@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py
+
+Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py.patch
+---
+ vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py b/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py
+index 2495d8c09f..ebf481aaa4 100644
+--- a/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py
++++ b/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py
+@@ -209,6 +209,13 @@ def request_hc_down_silu_warmup(
+         k: Input feature size.
+ 
+     """
++    if current_platform.is_musa():
++        from vllm_musa.kernels.hc_down_silu import (
++            request_hc_down_silu_warmup as _musa_request_warmup,
++        )
++
++        _musa_request_warmup(m_values, rank, hc, k)
++        return
+     if not current_platform.has_device_capability(90) or k % 8 != 0:
+         return
+     m_set = {int(m) for m in m_values if 1 <= m <= MAX_FUSED_M}

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/moe/topk_softplus_sqrt_kernels.cu
+
+Musa-Series: 00-foundation/csrc/moe/topk_softplus_sqrt_kernels.cu.patch
+---
+ csrc/moe/topk_softplus_sqrt_kernels.cu | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/csrc/moe/topk_softplus_sqrt_kernels.cu b/csrc/moe/topk_softplus_sqrt_kernels.cu
+index 237f76334a..e935c7d3ad 100644
+--- a/csrc/moe/topk_softplus_sqrt_kernels.cu
++++ b/csrc/moe/topk_softplus_sqrt_kernels.cu
+@@ -352,6 +352,20 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
+     for (int ii = 0; ii < VPT; ++ii) {
+       row_chunk[ii] = 0.f;
+     }
++#ifdef USE_MUSA
++  } else {
++    // MUSA: mcc miscompiles the vectorized row loads below for 320/384/448
++    // experts, so load the row element by element.
++  #pragma unroll
++    for (int ii = 0; ii < LDG_PER_THREAD; ++ii) {
++  #pragma unroll
++      for (int jj = 0; jj < ELTS_PER_LDG; ++jj) {
++        row_chunk[ii * ELTS_PER_LDG + jj] = toFloat(
++            thread_read_ptr[ii * THREADS_PER_ROW * ELTS_PER_LDG + jj]);
++      }
++    }
++  }
++#else
+   } else if constexpr (std::is_same_v<InputType, float>) {
+     using VecType = AlignedArray<float, ELTS_PER_LDG>;
+     VecType* row_chunk_vec_ptr = reinterpret_cast<VecType*>(&row_chunk);
+@@ -409,6 +423,7 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
+       }
+     }
+   }
++#endif
+   constexpr float threshold = 20.0f;
+   constexpr float beta = 1.0f;
+ 

@@ -4,12 +4,19 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = (
+V1_PATCH = (
     ROOT
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0082-MUSA-perf-musa-unify-Qwen-runtime-fast-paths.patch"
+    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
+)
+V2_PATCH = (
+    ROOT
+    / "vllm_musa"
+    / "patches"
+    / "series"
+    / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
 )
 AUTO_FAST_PATH_SOURCES = (
     ROOT / "vllm_musa/v1/sample/topk_topp_sampler.py",
@@ -21,26 +28,30 @@ AUTO_FAST_PATH_SOURCES = (
 
 
 def test_sampler_traits_are_resolved_by_the_contract() -> None:
-    source = PATCH.read_text()
+    v1_source = V1_PATCH.read_text()
+    v2_source = V2_PATCH.read_text()
+    sampler_source = AUTO_FAST_PATH_SOURCES[0].read_text()
 
-    assert "VLLM_MUSA_QWEN" not in source
-    assert "resolve_optimization_contract" in source
-    assert "_musa_optimization_contract" in source
-    assert "QWEN_LEGACY_SAMPLING" in source
-    assert "_musa_qwen_family" not in source
+    assert "VLLM_MUSA_QWEN" not in v1_source
+    assert "VLLM_MUSA_QWEN" not in v2_source
+    assert "configure_v1_runner_sampler" in v1_source
+    assert "resolve_optimization_contract" in v2_source
+    assert "_musa_optimization_contract" in v2_source
+    assert "resolve_optimization_contract" in sampler_source
+    assert "_musa_optimization_contract" in sampler_source
+    assert "QWEN_LEGACY_SAMPLING" in sampler_source
+    assert "_musa_qwen_family" not in sampler_source
 
 
 def test_both_runner_generations_propagate_qwen_traits() -> None:
-    source = PATCH.read_text()
-
     assert (
         "diff --git a/vllm/v1/worker/gpu_model_runner.py "
         "b/vllm/v1/worker/gpu_model_runner.py"
-    ) in source
+    ) in V1_PATCH.read_text()
     assert (
         "diff --git a/vllm/v1/worker/gpu/model_runner.py "
         "b/vllm/v1/worker/gpu/model_runner.py"
-    ) in source
+    ) in V2_PATCH.read_text()
 
 
 def test_followup_qwen_fast_paths_use_model_traits_without_env_flags() -> None:

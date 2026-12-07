@@ -121,7 +121,7 @@ def test_deepseek_model_patch_uses_optional_hook_before_activation() -> None:
         / "vllm_musa"
         / "patches"
         / "series"
-        / "0084-MUSA-DeepSeek-V4-fuse-clamp-SwiGLU-FP8-down-projecti.patch"
+        / "02-models/vllm/models/deepseek_v4/nvidia/model.py.patch"
     ).read_text()
 
     assert "isinstance(self.act_fn, SiluAndMulWithClamp)" in patch

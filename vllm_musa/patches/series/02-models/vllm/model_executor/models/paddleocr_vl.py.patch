@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/models/paddleocr_vl.py
+
+Musa-Series: 02-models/vllm/model_executor/models/paddleocr_vl.py.patch
+---
+ vllm/model_executor/models/paddleocr_vl.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/vllm/model_executor/models/paddleocr_vl.py b/vllm/model_executor/models/paddleocr_vl.py
+index 1c165c08ef..f305115a89 100644
+--- a/vllm/model_executor/models/paddleocr_vl.py
++++ b/vllm/model_executor/models/paddleocr_vl.py
+@@ -978,6 +978,9 @@ class PaddleOCRVLForConditionalGeneration(nn.Module, SupportsMultiModal, Support
+                 if not isinstance(layer, PPMissingLayer):
+                     layer.self_attn.rotary_emb.is_neox_style = True
+ 
++        from vllm_musa.optimization_contract.rotary import install_model_rotary
++        install_model_rotary(self, vllm_config)
++
+         self.make_empty_intermediate_tensors = (
+             self.language_model.make_empty_intermediate_tensors
+         )

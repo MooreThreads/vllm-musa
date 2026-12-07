@@ -24,8 +24,6 @@ BF16 small-model recipe for a single S5000 GPU with MTP1 speculative decoding.
 | Item | Value |
 |---|---|
 | Checkpoint | [`Qwen/Qwen3.5-2B`](https://modelscope.cn/models/Qwen/Qwen3.5-2B) (ModelScope) @ c00cc5fd7803c60b7788e053dcce33d0d26b11ef |
-| vLLM-MUSA | vLLM 0.28.0 @ 2cf0a69, vllm-musa 0.1.28 |
-| MUSA driver | 5.2.0 |
 | Hardware | 1x S5000 |
 | Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 

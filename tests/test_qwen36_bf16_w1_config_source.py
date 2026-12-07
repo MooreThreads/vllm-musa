@@ -3,17 +3,21 @@
 
 from pathlib import Path
 
+from tests._series_test_utils import patch_section
+
 PATCH = (
     Path(__file__).resolve().parent.parent
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0095-perf-specialize-Qwen3.6-BF16-W1-tile-at-C25.patch"
+    / "01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch"
 )
 
 
 def test_qwen36_bf16_c25_specializes_only_w1_config():
-    source = PATCH.read_text()
+    source = patch_section(
+        PATCH.read_text(), "vllm/model_executor/layers/fused_moe/fused_moe.py"
+    )
 
     assert "current_platform.is_musa()" in source
     assert "hidden_states.dtype == torch.bfloat16" in source

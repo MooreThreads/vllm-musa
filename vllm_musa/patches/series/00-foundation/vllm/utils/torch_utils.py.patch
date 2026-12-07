@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/utils/torch_utils.py
+
+Musa-Series: 00-foundation/vllm/utils/torch_utils.py.patch
+---
+ vllm/utils/torch_utils.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/utils/torch_utils.py b/vllm/utils/torch_utils.py
+index 4bf2e3397c..b4770a2a1d 100644
+--- a/vllm/utils/torch_utils.py
++++ b/vllm/utils/torch_utils.py
+@@ -837,7 +837,7 @@ def current_stream() -> torch.cuda.Stream:
+         # stream cannot be used for cudagraph capture, see
+         # https://github.com/pytorch/pytorch/blob/42ad9edfb754743fdae3276ade43de000beb4f60/aten/src/ATen/cuda/CUDAGraph.cpp#L77
+         # for more details. Therefore, we create a dedicated stream per process.
+-        if current_platform.is_rocm() or current_platform.is_cuda():
++        if current_platform.is_cuda_alike():
+             # Ensure new stream is ordered w.r.t. replaced stream's work.
+             new_stream = torch.cuda.Stream()
+             new_stream.wait_stream(torch.cuda.current_stream())
+@@ -885,6 +885,12 @@ def weak_ref_tensor(tensor: Any) -> Any:
+     This ignores 0-size tensors as those don't allocate any memory.
+     """
+     if isinstance(tensor, torch.Tensor) and tensor.numel() > 0:
++        if not hasattr(torch.ops._C, "weak_ref_tensor"):
++            from vllm.platforms import current_platform
++
++            if current_platform.is_musa():
++                current_platform.import_kernels()
++
+         return torch.ops._C.weak_ref_tensor(tensor)
+     else:
+         return tensor

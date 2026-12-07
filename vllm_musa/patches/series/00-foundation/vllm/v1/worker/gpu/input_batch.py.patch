@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/input_batch.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/gpu/input_batch.py.patch
+---
+ vllm/v1/worker/gpu/input_batch.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
+index bd55a43f64..4b42df1bdf 100644
+--- a/vllm/v1/worker/gpu/input_batch.py
++++ b/vllm/v1/worker/gpu/input_batch.py
+@@ -568,6 +568,8 @@ def _post_update_kernel(
+     all_token_ids_ptr,
+     all_token_ids_stride,
+     total_len_ptr,
++    next_input_ids_ptr,
++    WRITE_NEXT_INPUT_IDS: tl.constexpr,
+ ):
+     req_id = tl.program_id(0)
+     req_state_idx = tl.load(idx_mapping_ptr + req_id)
+@@ -583,6 +585,8 @@ def _post_update_kernel(
+         )
+         tl.store(last_sampled_tokens_ptr + req_state_idx, token_id)
+         tl.store(total_len_ptr + req_state_idx, total_len + num_sampled)
++        if WRITE_NEXT_INPUT_IDS:
++            tl.store(next_input_ids_ptr + req_id, token_id)
+ 
+     for i in range(num_sampled):
+         token_id = tl.load(sampled_tokens_ptr + req_id * sampled_tokens_stride + i)
+@@ -635,6 +639,7 @@ def post_update(
+     all_token_ids: torch.Tensor,
+     # [max_num_reqs]
+     total_len: torch.Tensor,
++    next_input_ids: torch.Tensor | None = None,
+ ) -> None:
+     num_reqs = idx_mapping.shape[0]
+     _post_update_kernel[(num_reqs,)](
+@@ -651,6 +656,8 @@ def post_update(
+         all_token_ids,
+         all_token_ids.stride(0),
+         total_len,
++        next_input_ids if next_input_ids is not None else last_sampled_tokens,
++        WRITE_NEXT_INPUT_IDS=next_input_ids is not None,
+         num_warps=1,
+     )
+ 

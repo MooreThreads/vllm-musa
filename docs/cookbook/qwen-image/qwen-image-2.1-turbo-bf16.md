@@ -29,10 +29,6 @@ unchanged.
 | Item | Value |
 |---|---|
 | Checkpoint | [`Qwen/Qwen-Image-2.1-Turbo`](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) (BF16, 8-entry `sample_sigmas`) |
-| vLLM-MUSA | vLLM 0.32.0, vllm-musa 0.1.32 |
-| vLLM-Omni | main @ `31c8986250d` |
-| Torch | `torch` / `torch_musa` 2.13.0.post1+musa5.2.0, torchada 0.1.111, Python 3.12 |
-| MUSA driver | 5.2.0 |
 | Hardware | 1x S5000, TP1 |
 | Served request | 1024x1024, batch 1, seed 42, `true_cfg_scale` 1.0, 8 steps |
 | Step source | an explicit `num_inference_steps: 8` and omitting the field produced a byte-identical PNG |

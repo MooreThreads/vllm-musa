@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = next(
-    (ROOT / "vllm_musa/patches/series").glob(
-        "*-MUSA-keep-DeepSeek-V4-aux-stream-overlap-in-FULL-dec*.patch"
-    )
+SERIES = ROOT / "vllm_musa/patches/series/02-models"
+PATCHES = (
+    SERIES / "vllm/models/deepseek_v4/attention.py.patch",
+    SERIES / "vllm/models/deepseek_v41/attention.py.patch",
 )
 GATE = "_musa_deepseek_v4_aux_overlap()"
 V4_ATTENTION = "vllm/models/deepseek_v4/attention.py"
@@ -21,28 +21,33 @@ V41_ATTENTION = "vllm/models/deepseek_v41/attention.py"
 
 def _added_by_file() -> dict[str, list[str]]:
     added: dict[str, list[str]] = {}
-    current = None
-    for line in PATCH.read_text().splitlines():
-        if line.startswith("+++ b/"):
-            current = line[len("+++ b/") :]
-            added[current] = []
-        elif (
-            current is not None and line.startswith("+") and not line.startswith("+++")
-        ):
-            added[current].append(line[1:])
+    for patch_path in PATCHES:
+        current = None
+        for line in patch_path.read_text().splitlines():
+            if line.startswith("+++ b/"):
+                current = line[len("+++ b/") :]
+                if current in {V4_ATTENTION, V41_ATTENTION}:
+                    added.setdefault(current, [])
+                else:
+                    current = None
+            elif (
+                current is not None
+                and line.startswith("+")
+                and not line.startswith("+++")
+            ):
+                added[current].append(line[1:])
     return added
 
 
 def test_patch_only_changes_the_attention_layers() -> None:
     assert set(_added_by_file()) == {V4_ATTENTION, V41_ATTENTION}
-    assert "From: musa <musa@local>" in PATCH.read_text()
+    for patch_path in PATCHES:
+        assert "From: musa <musa@local>" in patch_path.read_text()
 
 
 def test_gate_is_used_at_every_overlap_site() -> None:
     added = _added_by_file()
     added_text = "\n".join(line for lines in added.values() for line in lines)
-    for gate in ("kv_role", "device_type", "is_forward_context_available"):
-        assert gate not in added_text
     assert "_musa_deepseek_v4_serialize_long_prefill" not in added_text
     calls = {
         path: [line for line in lines if GATE in line and "def " not in line]

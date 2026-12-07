@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/engine/core.py
+
+Musa-Series: 01-components/vllm/v1/engine/core.py.patch
+---
+ vllm/v1/engine/core.py | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index 35cc8cc186..6edec188aa 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -735,6 +735,16 @@ class EngineCore:
+                 future = cast(Future[ModelRunnerOutput], exec_future)
+             else:
+                 if not scheduler_output.pending_structured_output_tokens:
++                    if scheduler_output.has_structured_output_spec_decode:
++                        # This step's drafts were proposed by the previous
++                        # sample and must be validated before its grammar
++                        # bitmask is computed. Deferral handles the placeholder
++                        # case; retrieve them here for the other steps.
++                        draft_token_ids = self.model_executor.take_draft_token_ids()
++                        if draft_token_ids is not None:
++                            self.scheduler.update_draft_token_ids_in_output(
++                                draft_token_ids, scheduler_output
++                            )
+                     # We aren't waiting for any tokens, get any grammar output
+                     # and sample immediately.
+                     grammar_output = self.scheduler.get_grammar_bitmask(

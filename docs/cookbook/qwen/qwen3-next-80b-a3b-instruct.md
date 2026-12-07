@@ -28,8 +28,6 @@ CUDA graphs.
 | Item | Value |
 |---|---|
 | Checkpoint | [`Qwen/Qwen3-Next-80B-A3B-Instruct`](https://modelscope.cn/models/Qwen/Qwen3-Next-80B-A3B-Instruct) (ModelScope) @ 02ac308d71328bf7c19dc77a3db266903894f84d |
-| vLLM-MUSA | vLLM 0.28.0 @ 2cf0a69, vllm-musa 0.1.28 |
-| MUSA driver | 5.2.0 |
 | Hardware | 8x S5000 |
 | Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 

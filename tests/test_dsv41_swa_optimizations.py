@@ -329,20 +329,46 @@ def test_rope_kv_insert_eager_prefill_writes_only_real_heads_into_zero_buffer(
 
 
 def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() -> None:
-    (prefill_patch,) = SERIES.glob(
-        "[0-9][0-9][0-9][0-9]-MUSA-DSV4.1-SWA-MATE-direct.patch"
+    prefill_text = (
+        (
+            SERIES / "02-models/vllm/models/deepseek_v41/nvidia/flashmla.py.patch"
+        ).read_text(encoding="utf-8")
+        + "\n"
+        + (SERIES / "02-models/vllm/models/deepseek_v41/attention.py.patch").read_text(
+            encoding="utf-8"
+        )
+        + "\n"
+        + (
+            SERIES
+            / "01-components/vllm/v1/attention/backends/mla/flashmla_sparse.py.patch"
+        ).read_text(encoding="utf-8")
+        + "\n"
+        + (
+            SERIES
+            / "01-components/vllm/v1/attention/backends/mla"
+            / "sparse_swa.py.patch"
+        ).read_text(encoding="utf-8")
+        + "\n"
+        + (
+            SERIES
+            / "02-models/vllm/models/deepseek_v41/common/ops"
+            / "cache_utils.py.patch"
+        ).read_text(encoding="utf-8")
     )
-    prefill_text = prefill_patch.read_text(encoding="utf-8")
     assert "allow_sparse_direct_out=self._allow_sparse_direct_out" in prefill_text
     assert "shared_prefill_compressed_kv_gather(" in prefill_text
     assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
     assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
     assert "if current_platform.is_rocm() or current_platform.is_musa()" in prefill_text
 
-    (kv_patch,) = SERIES.glob("[0-9][0-9][0-9][0-9]-MUSA-DSV4-SWA-KV-only-insert.patch")
-    kv_text = kv_patch.read_text(encoding="utf-8")
+    kv_text = (
+        SERIES / "02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch"
+    ).read_text(encoding="utf-8")
     assert "_musa_custom_ops.deepseek_v4_kv_rope_insert(" in kv_text
-    assert "-    dummy_q = torch.zeros(" in kv_text
+    assert "+    dummy_q = torch.zeros(" not in kv_text
+    assert kv_text.index(
+        "_musa_custom_ops.deepseek_v4_kv_rope_insert("
+    ) < kv_text.index("dummy_q = torch.zeros(")
 
 
 _REQUIRES_MP31 = pytest.mark.skipif(

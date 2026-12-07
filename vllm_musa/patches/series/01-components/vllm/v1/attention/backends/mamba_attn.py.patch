@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mamba_attn.py
+
+Musa-Series: 01-components/vllm/v1/attention/backends/mamba_attn.py.patch
+---
+ vllm/v1/attention/backends/mamba_attn.py | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/v1/attention/backends/mamba_attn.py b/vllm/v1/attention/backends/mamba_attn.py
+index 3e7ae905a3..50e045e40b 100644
+--- a/vllm/v1/attention/backends/mamba_attn.py
++++ b/vllm/v1/attention/backends/mamba_attn.py
+@@ -81,6 +81,7 @@ class BaseMambaAttentionMetadata:
+ 
+ 
+ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
++    supports_dynamic_cudagraph_metadata = True
+     kv_cache_spec: MambaSpec
+     metadata_cls: type[M]
+     reorder_batch_threshold: int = 1
+@@ -191,7 +192,11 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
+             self.supports_update_block_table = False
+ 
+     def build_for_cudagraph_capture(
+-        self, common_attn_metadata: CommonAttentionMetadata
++        self,
++        common_attn_metadata: CommonAttentionMetadata,
++        *,
++        num_accepted_tokens: torch.Tensor | None = None,
++        num_decode_draft_tokens_cpu: torch.Tensor | None = None,
+     ) -> M:
+         """This method builds the metadata for full cudagraph capture.
+         Currently, only decode is supported for full cudagraphs with Mamba.
+@@ -208,11 +213,15 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
+ 
+         assert m.max_query_len == 1 + self.num_spec_tokens  # decode-only
+ 
+-        num_accepted_tokens = None
+-        if self.num_spec_tokens > 0:
++        if num_accepted_tokens is None and self.num_spec_tokens > 0:
+             num_accepted_tokens = torch.diff(m.query_start_loc)
+ 
+-        return self.build(0, m, num_accepted_tokens=num_accepted_tokens)
++        return self.build(
++            0,
++            m,
++            num_accepted_tokens=num_accepted_tokens,
++            num_decode_draft_tokens_cpu=num_decode_draft_tokens_cpu,
++        )
+ 
+     def build(
+         self,

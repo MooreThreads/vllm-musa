@@ -6,13 +6,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._series_test_utils import patch_section
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERIES_DIR = REPO_ROOT / "vllm_musa" / "patches" / "series"
-PATCH_0026 = SERIES_DIR / "0026-MUSA-vllm.v1.cudagraph_dispatcher.patch"
-PATCH_0028 = SERIES_DIR / "0028-MUSA-apply-rejection-sampling-constraints.patch"
-PATCH_0030 = SERIES_DIR / "0030-MUSA-vllm.v1.spec_decode.llm_base_proposer.patch"
+PATCH_0026 = SERIES_DIR / "00-foundation/vllm/v1/cudagraph_dispatcher.py.patch"
+PATCH_0028 = SERIES_DIR / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
+PATCH_0030 = SERIES_DIR / "01-components/vllm/v1/spec_decode/llm_base_proposer.py.patch"
 PATCH_0035 = (
-    SERIES_DIR / "0035-MUSA-support-full-graph-drafts-and-pinned-metadata.patch"
+    SERIES_DIR / "00-foundation/vllm/v1/worker/gpu/model_states/default.py.patch"
 )
 
 
@@ -21,7 +23,10 @@ def test_eagle3_draft_full_cudagraph_patch_contracts() -> None:
     assert "if self.for_draft_model and cudagraph_mode.has_full_cudagraphs():" in p26
     assert "for key_set in self.cudagraph_keys.values():" in p26
 
-    p28 = PATCH_0028.read_text(encoding="utf-8")
+    p28 = patch_section(
+        PATCH_0028.read_text(encoding="utf-8"),
+        "vllm/v1/sample/rejection_sampler.py",
+    )
     assert "if synthetic_conditional_rates is None:" not in p28
 
     p30 = PATCH_0030.read_text(encoding="utf-8")

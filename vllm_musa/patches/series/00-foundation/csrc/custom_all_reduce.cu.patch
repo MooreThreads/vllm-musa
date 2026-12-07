@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/custom_all_reduce.cu
+
+Musa-Series: 00-foundation/csrc/custom_all_reduce.cu.patch
+---
+ csrc/custom_all_reduce.cu | 66 ++++++++++++++++++++++++++++++---------
+ 1 file changed, 52 insertions(+), 14 deletions(-)
+
+diff --git a/csrc/custom_all_reduce.cu b/csrc/custom_all_reduce.cu
+index 07fca99ddd..02ede8d7fb 100644
+--- a/csrc/custom_all_reduce.cu
++++ b/csrc/custom_all_reduce.cu
+@@ -80,32 +80,60 @@ void all_reduce(fptr_t _fa, torch::stable::Tensor& inp,
+   STD_TORCH_CHECK(_is_weak_contiguous(out));
+   STD_TORCH_CHECK(_is_weak_contiguous(inp));
+   auto input_size = inp.numel() * inp.element_size();
++  int64_t d_T = 16 / inp.element_size();
++  int64_t orig_numel = out.numel();
++  int64_t aligned_numel = ((orig_numel + d_T - 1) / d_T) * d_T;
++  int64_t pad_count = aligned_numel - orig_numel;
++  int64_t aligned_bytes = aligned_numel * inp.element_size();
++
+   auto reg_buffer = reinterpret_cast<void*>(_reg_buffer);
+-  if (reg_buffer) {
+-    STD_TORCH_CHECK((input_size) <= (reg_buffer_sz_bytes));
+-    STD_CUDA_CHECK(cudaMemcpyAsync(reg_buffer, inp.const_data_ptr(), input_size,
+-                                   cudaMemcpyDeviceToDevice, stream));
++  void* kernel_in;
++  void* kernel_out;
++  int64_t kernel_size;
++
++  if (pad_count == 0) {
++    if (reg_buffer) {
++      STD_TORCH_CHECK((input_size) <= (reg_buffer_sz_bytes));
++      STD_CUDA_CHECK(cudaMemcpyAsync(reg_buffer, inp.const_data_ptr(), input_size,
++                                     cudaMemcpyDeviceToDevice, stream));
++      kernel_in = reg_buffer;
++    } else {
++      kernel_in = inp.mutable_data_ptr();
++    }
++    kernel_out = out.mutable_data_ptr();
++    kernel_size = orig_numel;
+   } else {
+-    reg_buffer = inp.mutable_data_ptr();
++    STD_TORCH_CHECK(reg_buffer != nullptr,
++                    "non-aligned custom_all_reduce numel requires a non-null reg_buffer");
++    int64_t needed_bytes = 2 * aligned_bytes;
++    STD_TORCH_CHECK(needed_bytes <= reg_buffer_sz_bytes,
++                    "reg_buffer too small for tail-padded custom_all_reduce");
++    void* in_buf = reg_buffer;
++    void* out_buf = static_cast<char*>(reg_buffer) + aligned_bytes;
++    STD_CUDA_CHECK(cudaMemcpyAsync(in_buf, inp.const_data_ptr(), input_size,
++                                   cudaMemcpyDeviceToDevice, stream));
++    STD_CUDA_CHECK(cudaMemsetAsync(static_cast<char*>(in_buf) + input_size, 0,
++                                   pad_count * inp.element_size(), stream));
++    kernel_in = in_buf;
++    kernel_out = out_buf;
++    kernel_size = aligned_numel;
+   }
++
+   switch (out.scalar_type()) {
+     case torch::headeronly::ScalarType::Float: {
+-      fa->allreduce<float>(stream, reinterpret_cast<float*>(reg_buffer),
+-                           reinterpret_cast<float*>(out.mutable_data_ptr()),
+-                           out.numel());
++      fa->allreduce<float>(stream, reinterpret_cast<float*>(kernel_in),
++                           reinterpret_cast<float*>(kernel_out), kernel_size);
+       break;
+     }
+     case torch::headeronly::ScalarType::Half: {
+-      fa->allreduce<half>(stream, reinterpret_cast<half*>(reg_buffer),
+-                          reinterpret_cast<half*>(out.mutable_data_ptr()),
+-                          out.numel());
++      fa->allreduce<half>(stream, reinterpret_cast<half*>(kernel_in),
++                          reinterpret_cast<half*>(kernel_out), kernel_size);
+       break;
+     }
+ #if (__CUDA_ARCH__ >= 800 || !defined(__CUDA_ARCH__))
+     case torch::headeronly::ScalarType::BFloat16: {
+-      fa->allreduce<nv_bfloat16>(
+-          stream, reinterpret_cast<nv_bfloat16*>(reg_buffer),
+-          reinterpret_cast<nv_bfloat16*>(out.mutable_data_ptr()), out.numel());
++      fa->allreduce<nv_bfloat16>(stream, reinterpret_cast<nv_bfloat16*>(kernel_in),
++                                 reinterpret_cast<nv_bfloat16*>(kernel_out), kernel_size);
+       break;
+     }
+ #endif
+@@ -113,6 +141,12 @@ void all_reduce(fptr_t _fa, torch::stable::Tensor& inp,
+       throw std::runtime_error(
+           "custom allreduce only supports float32, float16 and bfloat16");
+   }
++
++  if (pad_count > 0) {
++    int64_t orig_bytes = orig_numel * out.element_size();
++    STD_CUDA_CHECK(cudaMemcpyAsync(out.mutable_data_ptr(), kernel_out, orig_bytes,
++                                   cudaMemcpyDeviceToDevice, stream));
++  }
+ }
+ 
+ void dispose(fptr_t _fa) {
+@@ -162,7 +196,9 @@ std::tuple<fptr_t, torch::stable::Tensor> allocate_shared_buffer_and_handle(
+   void* buffer;
+   cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+   const cudaStream_t stream = get_current_cuda_stream(device_index);
++#ifndef USE_MUSA
+   STD_CUDA_CHECK(cudaThreadExchangeStreamCaptureMode(&mode));
++#endif
+ 
+   // Allocate buffer
+ #if defined(USE_ROCM)
+@@ -174,7 +210,9 @@ std::tuple<fptr_t, torch::stable::Tensor> allocate_shared_buffer_and_handle(
+ #endif
+   STD_CUDA_CHECK(cudaMemsetAsync(buffer, 0, size, stream));
+   STD_CUDA_CHECK(cudaStreamSynchronize(stream));
++#ifndef USE_MUSA
+   STD_CUDA_CHECK(cudaThreadExchangeStreamCaptureMode(&mode));
++#endif
+ 
+   // Create IPC memhandle for the allocated buffer.
+   // Will use it in open_mem_handle.

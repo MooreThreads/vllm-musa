@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/config/profiler.py
+
+Musa-Series: 00-foundation/vllm/config/profiler.py.patch
+---
+ vllm/config/profiler.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/config/profiler.py b/vllm/config/profiler.py
+index 0ad920e21e..ce8c536017 100644
+--- a/vllm/config/profiler.py
++++ b/vllm/config/profiler.py
+@@ -13,7 +13,7 @@ from vllm.utils.hashing import safe_hash
+ logger = init_logger(__name__)
+ 
+ ProfilerKind = Literal["torch", "cuda", "proton"]
+-TorchProfilerActivity = Literal["CPU", "CUDA", "PrivateUse1", "XPU"]
++TorchProfilerActivity = Literal["CPU", "CUDA", "PrivateUse1", "MUSA", "XPU"]
+ ProtonBackend = Literal["cupti"]
+ ProtonContext = Literal["shadow", "python"]
+ ProtonData = Literal["tree", "trace"]

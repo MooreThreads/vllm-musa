@@ -37,7 +37,6 @@ tokens. This recipe covers two deployment shapes:
 
 ## Prerequisites
 
-- vLLM-MUSA v0.28.0-dev with its patched vLLM installed.
 - Eight S5000 GPUs per node: one node for the single-node profile, two nodes
   for 1P1D.
 - The checkpoint at the same path on every node. The commands read it from
@@ -61,8 +60,6 @@ export MODEL_PATH=/models/DeepSeek-V4-Flash-0731-FP8-mt
 | Item | Value |
 |---|---|
 | Checkpoint | [`MooreThreads/DeepSeek-V4-Flash-0731-FP8-mt`](https://modelscope.cn/models/MooreThreads/DeepSeek-V4-Flash-0731-FP8-mt) (ModelScope) @ 28667fb3a4acf15baf1084051ac157b8f234ba7a |
-| vLLM-MUSA | vLLM 0.28.0 @ 2cf0a69, vllm-musa 0.1.28 |
-| MUSA driver | 5.2.0 |
 | Hardware | 8x S5000 per node |
 | Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 

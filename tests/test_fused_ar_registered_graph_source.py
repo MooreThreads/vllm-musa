@@ -15,7 +15,7 @@ ENVIRON = ROOT / "vllm_musa/utils/environ.py"
 FUSED_OPS = ROOT / "vllm_musa/fused_allreduce_rmsnorm_ops.py"
 FUSION_PASS = ROOT / "vllm_musa/_inductor/musa_allreduce_rms_fusion.py"
 PASS_MANAGER_PATCH = ROOT / (
-    "vllm_musa/patches/series/0003-MUSA-vllm.compilation.passes.pass_manager.patch"
+    "vllm_musa/patches/series/00-foundation/vllm/compilation/passes/pass_manager.py.patch"
 )
 
 

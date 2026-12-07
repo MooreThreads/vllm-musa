@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/model.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
+---
+ vllm/models/deepseek_v41/nvidia/model.py | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
+index 8ec0155f73..5f863a2b3f 100644
+--- a/vllm/models/deepseek_v41/nvidia/model.py
++++ b/vllm/models/deepseek_v41/nvidia/model.py
+@@ -1426,6 +1426,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+                 layer.hc_attn_fn_broadcast.copy_(broadcast)
+ 
+ 
++def _resolve_expert_dtype(config, quant_config) -> str:
++    """Expert dtype for the weight mapper. Converted FP8 checkpoints omit
++    ``expert_dtype`` from their config; the DeepSeek quant config resolves it
++    from hf_overrides, which do not reach nested text or draft configs."""
++    if quant_config is not None and quant_config.get_name() == "w4afp8":
++        return "int4"
++    expert_dtype = getattr(config, "expert_dtype", None)
++    resolved = getattr(quant_config, "expert_dtype", None)
++    if resolved in ("fp4", "fp8") and (
++        expert_dtype is None or (expert_dtype == "fp4" and resolved == "fp8")
++    ):
++        expert_dtype = resolved
++    return expert_dtype or "fp4"
++
++
+ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
+     """Parameter name the linear quant method registers for weight scales.
+ 
+@@ -1561,7 +1576,7 @@ class DeepseekV41LLMForCausalLM(
+ 
+         config = vllm_config.model_config.hf_config
+         self.config = config
+-        expert_dtype = getattr(config, "expert_dtype", "fp4")
++        expert_dtype = _resolve_expert_dtype(config, vllm_config.quant_config)
+         self.hf_to_vllm_mapper = _make_deepseek_v4_weights_mapper(
+             expert_dtype, _linear_scale_param_name(vllm_config, expert_dtype)
+         )

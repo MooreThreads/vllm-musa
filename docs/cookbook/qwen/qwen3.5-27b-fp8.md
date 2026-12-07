@@ -23,8 +23,6 @@ FP8 dense-model recipe for two S5000 GPUs.
 | Item | Value |
 |---|---|
 | Checkpoint | [`Qwen/Qwen3.5-27B-FP8`](https://modelscope.cn/models/Qwen/Qwen3.5-27B-FP8) (ModelScope) @ 1752d5f39dd0d42a54cf81b74f8f46f2c3e69d0b |
-| vLLM-MUSA | vLLM 0.28.0 @ 2cf0a69, vllm-musa 0.1.28 |
-| MUSA driver | 5.2.0 |
 | Hardware | 2x S5000 |
 | Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 

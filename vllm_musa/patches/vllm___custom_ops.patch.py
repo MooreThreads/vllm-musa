@@ -268,11 +268,11 @@ def _make_musa_scaled_fp8_quant(
     return musa_scaled_fp8_quant
 
 
-def apply() -> None:
+def apply() -> bool | None:
     try:
         from vllm import _custom_ops as vllm_custom_ops
-    except Exception:
-        return
+    except ImportError:
+        return False
 
     current = getattr(vllm_custom_ops, "rms_norm", None)
     if not getattr(current, "_musa_safe_rms_norm", False):

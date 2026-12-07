@@ -1,108 +1,81 @@
 # vLLM MUSA Platform Patches
 
-vLLM-MUSA carries two distinct kinds of change to upstream vLLM. Source edits
-(the vast majority) are applied to a **cloned, pinned vLLM at build time** as a
-`git format-patch` series. A tiny set of live-object monkey-patches that have no
-source-diff form run at **import time**. There is no runtime source-patching and
-no fallback path.
+vLLM-MUSA carries two distinct kinds of change to upstream vLLM:
 
-## 1. Source patches — build-time `git` series (the primary mechanism)
+1. **Build-time source patches (`series/`)** — applied to a cloned, pinned
+   `third_party/vllm@<commit>` at build time via `build_apply.py`.
+2. **Import-time object patches (`*.patch.py`)** — explicit in-process monkey
+   patches for live Python objects with no source-diff form.
 
-`setup.py` clones the pinned upstream vLLM into `third_party/vllm@<tag>` and
-applies the diff series in `series/` to it before installing, so the installed
-vLLM is already patched.
+There is no runtime source-file rewriting and no silent fallback path.
 
-```
-series/0001-MUSA-….patch …  the source-of-truth diff series (git format-patch)
-series/upstream/0001-….patch upstream vLLM commits the pin predates, applied after series/
-build_apply.py               stdlib-only build-time applier (idempotent git apply)
-metadata/                    legacy omissions and functional validation requirements
-Makefile.sync                cross-version regeneration (git am -3 + format-patch)
-setup.py::_apply_musa_patch_series   wires build_apply into the build
-```
+## 1. Source patches — layered build-time `git` series
 
-- **Idempotency**: a patch that already
-  `git apply --reverse --check`-es is skipped; otherwise it is applied forward;
-  a forward failure is a **loud conflict** (the pinned vLLM moved — regenerate).
-- Set `VLLM_MUSA_NO_BUILD_PATCH=1` to skip the build-time apply (e.g. when
-  installing against an already-patched tree).
+`setup.py` materializes the pinned upstream vLLM into `third_party/vllm` and
+applies `vllm_musa/patches/series/` before building/installing, writing an
+idempotency stamp at `third_party/vllm/.git/.musa-series-applied`.
 
-### Adding or changing a source patch
-
-Edit the cloned vLLM and regenerate the series — do **not** hand-write a
-`.patch` file:
-
-```bash
-make -f Makefile.sync checkout          # clone/reset third_party/vllm@<tag>
-make -f Makefile.sync apply-patches      # git am -3 the current series
-#   … edit third_party/vllm, git commit inside the clone …
-make -f Makefile.sync format-patches     # regenerate series/ from the commits
-git add vllm_musa/patches/series
+```text
+series/
+├── series                   # explicit Quilt-style apply-order manifest
+├── 00-foundation/           # 1:1 <vllm-path>.patch: csrc, platform, dist, compile, worker hooks
+├── 01-components/           # 1:1 <vllm-path>.patch: attention, moe, quantization, mamba, spec_decode
+├── 02-models/               # 1:1 <vllm-path>.patch: model-family adaptations (vllm/models/**, etc.)
+└── 99-upstream/             # multi-file upstream PR cherry-picks (auto-dropped on pin bump)
 ```
 
-To add an upstream vLLM commit the pin lacks, use
-`python3 tools/musa_sync.py backport <sha>` instead: it lands in `series/upstream/`,
-so a later pin bump drops it. See `docs/mdm-developer-guide.md` §4a.
+Tier dependency & ownership contract:
+- Unidirectional ordering (`00-foundation -> 01-components -> 02-models -> 99-upstream`).
+- Every patch in `00-foundation/`, `01-components/`, and `02-models/` modifies
+  exactly one upstream file at `<tier>/<vllm-relpath>.patch` (`manifest.musa_series_path_for_file`),
+  preventing multi-patch hunk collisions and fixup chains.
+- `00-foundation/` must not introduce specific model-family references (`qwen`, `deepseek`, etc.);
+  model-specific fast paths live in `vllm_musa/` behind generic runner hooks.
+- Run `python tools/musa_sync.py sync-files` after editing `third_party/vllm` to
+  export/refresh the 1:1 file-mapped series and `series/series` manifest.
 
-### Bumping the pinned vLLM version
-
-Plan first, so the upstream entries the new version already contains are left
-out, then replay and regenerate. `docs/mdm-developer-guide.md` §5 has the full
-procedure, including conflicts:
-
-```bash
-python3 tools/musa_sync.py upgrade-plan <new ref> --history <full vLLM clone>
-python3 tools/musa_sync.py rebase <new ref> --drop-upstreamed --history <full vLLM clone>
-#   … set VLLM_TAG and VLLM_COMMIT in third_party/PINS to <new ref> …
-make -f Makefile.sync format-patches         # regenerate the series on the new base
-git add third_party/PINS vllm_musa/patches/series   # commit pin + series
-```
-
-To inspect the source series' machine-checked ancestry and functional groups,
-run `python3.10 tools/musa_sync.py report --metadata`. The JSON sidecars
-contain required checks, not permanent pass flags; `.github/workflows/patch-series.yml`
-runs offline replay/round-trip/source gates, not MUSA device or model tests.
-See `series/README.md` for the 24 legacy dispositions and evidence limits.
+Useful environment controls:
+- `VLLM_MUSA_NO_BUILD_PATCH=1` — skip build-time patch application.
+- `SKIP_THIRD_PARTY=1` — reuse an already staged `third_party/` checkout.
+- `VLLM_MUSA_FORCE_CLEAN_THIRD_PARTY=1` — allow `setup.py` to overwrite dirty
+  untracked/modified developer edits in `third_party/`.
 
 ## 2. Object patches — import-time `apply()` (live objects, not source)
 
-A few MUSA changes patch **live Python objects** (monkey-patch a method, prime a
-Triton kernel) rather than editing a source file, so they have no diff form and
-must run in-process. They are the **only** runtime patches:
+Live-object monkey patches run in deterministic filename order via
+`vllm_musa.patches.apply_object_patches()` during general plugin registration:
 
-| File | What it does |
+| File | Purpose |
 |---|---|
-| `vllm__v1__spec_decode__eagle.patch.py` | Primes the Eagle3 draft kernel. |
-| `vllm__distributed__parallel_state.patch.py` | Wires draft-TP=1 (`VLLM_MUSA_DRAFT_TP1=1`). |
+| `torch___functorch__config.patch.py` | Filters unknown `torch._functorch.config` keys in compile contexts. |
+| `torch___inductor__config.patch.py` | Filters unknown `torch._inductor.config` keys in compile contexts. |
+| `vllm___custom_ops.patch.py` | Routes `vllm._custom_ops` RMSNorm/RoPE/FP8 calls to MUSA-safe implementations. |
+| `vllm__compilation__backends.patch.py` | Filters unsupported `torch.compile` kwargs and installs Qwen2 pre-split FX pass. |
+| `vllm__compilation__compiler_interface.patch.py` | Filters functorch config overrides for `torch_musa`. |
+| `vllm__distributed__parallel_state.patch.py` | Wires opt-in Eagle3 draft-at-TP=1 (`VLLM_MUSA_DRAFT_TP1=1`). |
+| `vllm__v1__spec_decode__eagle.patch.py` | Primes the MUSA-adapted Eagle3 draft Triton kernel before proposer binding. |
 
 Convention for an object patch file:
 
 ```python
-# vllm__some__module.patch.py  — name maps to vllm.some.module (`__` -> `.`)
-PATCHES: list = []            # empty: this file does NOT transform source
+PATCHES: list = []            # must remain empty (source edits belong in series/)
+PATCH_REQUIRED: bool = True   # default True; return False from apply() if target module is absent
 
-def apply() -> None:          # idempotent; called by apply_object_patches()
-    ...                       # install the monkey-patch / prime the kernel
+def apply() -> bool | None:   # idempotent; called by apply_object_patches()
+    ...
 ```
 
-`vllm_musa.patches.apply_object_patches()` loads each `*.patch.py` in
-deterministic name order and calls `apply()` where present. It is wired from
-`vllm_musa.__init__._register_patches()` at import time and is idempotent.
+Set `VLLM_MUSA_STRICT_PATCHES=1` to fail fast on any required object-patch error.
 
-> A `*.patch.py` with a **non-empty** `PATCHES` list is now a mistake — source
-> edits belong in `series/`. `patch_report()` flags such a file as
-> `misplaced-source-patch`.
+## 3. Patch report & Torchada flags
 
-## 3. Patch report
-
-`vllm_musa.patches.patch_report()` (also `vllm_musa.patch_report()`, surfaced by
-`vllm_collect_env`) is a read-only audit of the object patches: their `apply()`
-presence, status, and metadata. It never modifies anything. Build-time source
-patches are not audited here — the installed vLLM is already patched.
-
-## Notes
-
-- `import torchada` must precede any `torch.cuda.*` / FlashAttention import; the
-  package `__init__` does this first.
-- Object-patch `apply()` functions must be idempotent (spawn workers re-import
-  `vllm_musa`).
+- `vllm_musa.patch_report()` (surfaced by `vllm_collect_env`) reports both static
+  metadata and real runtime execution status (`not-run`, `applied`, `skipped`,
+  `load-failed`, `error`, `misplaced-source-patch`).
+- `vllm_musa/__init__.py` sets `TORCHADA_DYNAMO_TENSOR_IS_CUDA=1` by default
+  before `import torchada` (`torchada>=0.1.117`) so `Tensor.is_cuda` reports
+  `True` inside `torch.compile` on MUSA (matching eager). Set
+  `TORCHADA_DYNAMO_TENSOR_IS_CUDA=0` before importing `vllm_musa` to disable.
+- `torch.cuda.is_available()` intentionally remains `False` by default so
+  platform-disambiguating code (`current_platform`, `collect_env`, `tilelang`)
+  stays accurate.

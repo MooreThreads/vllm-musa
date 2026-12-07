@@ -39,12 +39,12 @@ def test_attention_dispatch_keeps_learned_indexer_only() -> None:
 
 def test_graph_decode_uses_learned_indexer_not_recent_window() -> None:
     patch = (
-        SERIES / "0167-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch"
+        SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
     ).read_text()
     source = INDEXER.read_text()
 
-    assert "-    def uses_musa_recent_indices(self) -> bool:" in patch
-    assert "-    def forward_musa_recent(self, hidden_states: torch.Tensor)" in patch
+    assert "uses_musa_recent_indices" not in patch
+    assert "forward_musa_recent" not in patch
     assert "def _musa_fill_exact_sparse_indexer_indices_capture(" in source
     assert "_musa_try_fill_decode_topk_from_indexer_cache_native(" in source
     assert "MUSA learned-indexer capture supports the FP8 path only" in source
@@ -53,7 +53,7 @@ def test_graph_decode_uses_learned_indexer_not_recent_window() -> None:
 
 def test_graph_decode_length_gate_never_host_syncs() -> None:
     additions = _additions(
-        SERIES / "0167-MUSA-carry-the-DeepSeek-V4-MUSA-paths-onto-the-atten.patch"
+        SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
     )
 
     assert "def _musa_decode_seq_len_fits_native_contract(" in additions

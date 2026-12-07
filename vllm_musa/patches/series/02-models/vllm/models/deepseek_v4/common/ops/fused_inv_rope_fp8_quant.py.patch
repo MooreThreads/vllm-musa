@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py.patch
+---
+ .../common/ops/fused_inv_rope_fp8_quant.py    | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py b/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
+index dd25c73af7..fb5b73352c 100644
+--- a/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
++++ b/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
+@@ -22,6 +22,14 @@ from vllm.triton_utils import tl, triton
+ from vllm.utils.torch_utils import direct_register_custom_op
+ 
+ 
++def _musa_deepseek_v4_is_musa_tensor(tensor: torch.Tensor) -> bool:
++    return (
++        current_platform.is_musa()
++        or getattr(torch.version, "musa", None) is not None
++        or getattr(tensor.device, "type", None) == "musa"
++    )
++
++
+ class FusedInvRopeFP8QuantKernel(
+     VllmTritonJitKernel["FusedInvRopeFP8QuantKernel.CompileKey"]
+ ):
+@@ -381,6 +389,21 @@ def fused_inv_rope_fp8_quant(
+         empty when quantization is disabled.
+ 
+     """
++    if _musa_deepseek_v4_is_musa_tensor(o):
++        from vllm_musa import _custom_ops as _musa_custom_ops
++
++        return _musa_custom_ops.deepseek_v4_fused_inv_rope_fp8_quant(
++            o,
++            positions,
++            cos_sin_cache,
++            n_groups,
++            heads_per_group,
++            nope_dim,
++            rope_dim,
++            quant_group_size,
++            tma_aligned_scales,
++        )
++
+     from vllm.utils.deep_gemm import get_tma_aligned_size
+ 
+     num_tokens, num_heads, head_dim = o.shape

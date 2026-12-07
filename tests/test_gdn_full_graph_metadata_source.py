@@ -9,7 +9,7 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "0091-perf-reuse-common-GDN-full-decode-metadata.patch"
+    / "01-components/vllm/v1/attention/backends/gdn_attn.py.patch"
 )
 
 

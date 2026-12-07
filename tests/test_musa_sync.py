@@ -8,7 +8,6 @@ verify row-builder against synthetic checkouts.
 """
 
 import importlib.util
-import json
 import os
 import re
 import shutil
@@ -75,11 +74,17 @@ SERIES_LENGTH = 227
 
 
 def test_report_metadata_and_gate_rejects_stale_metadata(ms, capsys, monkeypatch):
-    assert len(list(ms.SERIES_DIR.glob("*.patch"))) == SERIES_LENGTH
+    if ms._is_layered_series():
+        expected_len = sum(
+            1 for p in ms._series_dir_paths()[0] if not ms._is_upstream_entry(p)
+        )
+    else:
+        assert len(list(ms.SERIES_DIR.glob("*.patch"))) == SERIES_LENGTH
+        expected_len = SERIES_LENGTH
     assert ms.main(["report", "--metadata"]) == 0
     output = capsys.readouterr().out
-    assert f"{SERIES_LENGTH} patches" in output
-    assert "26 legacy omissions" in output
+    assert f"{expected_len} patches" in output
+    assert "functional groups" in output
     assert "not pass claims" in output
 
     actual = ms._metadata_result()
@@ -125,8 +130,17 @@ def test_default_target_prefers_exact_commit(ms, monkeypatch):
 
 def test_series_readme_count_matches_directory():
     series_dir = ROOT / "vllm_musa" / "patches" / "series"
-    patch_count = len(list(series_dir.glob("*.patch")))
-    upstream_count = len(list((series_dir / "upstream").glob("*.patch")))
+    if (series_dir / "series").is_file():
+        entries = [
+            line.strip()
+            for line in (series_dir / "series").read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        patch_count = sum(1 for e in entries if not e.startswith("99-upstream/"))
+        upstream_count = sum(1 for e in entries if e.startswith("99-upstream/"))
+    else:
+        patch_count = len(list(series_dir.glob("*.patch")))
+        upstream_count = len(list((series_dir / "upstream").glob("*.patch")))
     readme = (series_dir / "README.md").read_text()
     assert f"Currently **{patch_count} patches**" in readme
     assert f"**{upstream_count} upstream entries**" in readme
@@ -134,22 +148,267 @@ def test_series_readme_count_matches_directory():
 
 def test_series_uses_documented_prefixes_and_canonical_metadata():
     series_dir = ROOT / "vllm_musa" / "patches" / "series"
-    patches = sorted(series_dir.glob("*.patch"))
-    prefixes = [p.name.split("-", 1)[0] for p in patches]
-    assert all(len(prefix) == 4 and prefix.isdigit() for prefix in prefixes)
-    assert [int(prefix) for prefix in prefixes] == sorted(
-        int(prefix) for prefix in prefixes
-    )
-    duplicate_prefixes = {
-        prefix for prefix, count in Counter(prefixes).items() if count > 1
-    }
-    assert duplicate_prefixes == set()
-    headers = [p.read_bytes().splitlines()[:2] for p in patches]
     zero_commit_header = (
         b"From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001"
     )
+    if (series_dir / "series").is_file():
+        assert list(series_dir.glob("*.patch")) == []
+        rel_paths = [
+            line.strip()
+            for line in (series_dir / "series").read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        assert rel_paths
+        assert len(rel_paths) == len(set(rel_paths))
+        tiers = ("00-foundation", "01-components", "02-models", "99-upstream")
+        tier_indices = [tiers.index(rel.split("/", 1)[0]) for rel in rel_paths]
+        assert tier_indices == sorted(tier_indices)
+        patches = [series_dir / rel for rel in rel_paths]
+        for rel, p in zip(rel_paths, patches):
+            assert p.is_file(), rel
+            assert f"Musa-Series: {rel}".encode() in p.read_bytes()
+    else:
+        patches = sorted(series_dir.glob("*.patch"))
+        prefixes = [p.name.split("-", 1)[0] for p in patches]
+        assert all(len(prefix) == 4 and prefix.isdigit() for prefix in prefixes)
+        assert [int(prefix) for prefix in prefixes] == sorted(
+            int(prefix) for prefix in prefixes
+        )
+        duplicate_prefixes = {
+            prefix for prefix, count in Counter(prefixes).items() if count > 1
+        }
+        assert duplicate_prefixes == set()
+    headers = [p.read_bytes().splitlines()[:2] for p in patches]
     assert all(lines[0] == zero_commit_header for lines in headers)
     assert {lines[1] for lines in headers} == {b"From: musa <musa@local>"}
+
+
+def test_foundation_tier_has_zero_model_family_references():
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    foundation_dir = series_dir / "00-foundation"
+    if not foundation_dir.is_dir():
+        pytest.skip("series is not using 00-foundation tier layout")
+    forbidden = re.compile(
+        r"(?i)(deepseek|qwen|glm|minimax|llama|gemma|mimo|hunyuan|baichuan|"
+        r"\byi\b|internlm|mistral|mixtral|phi3|nemotron|falcon|paddleocr|dsv4|dsv3)"
+    )
+    # Pre-existing upstream SM90 op schema relocated in csrc/moe/torch_bindings.cpp.
+    upstream_relocated_allowlist = {
+        (
+            "00-foundation/csrc/moe/torch_bindings.cpp.patch",
+            "+  // DeepSeek V3 optimized router GEMM for SM90+",
+        ),
+        (
+            "00-foundation/csrc/moe/torch_bindings.cpp.patch",
+            (
+                '+  m.def("dsv3_router_gemm(Tensor! output, '
+                'Tensor mat_a, Tensor mat_b) -> ()");'
+            ),
+        ),
+    }
+    leaks: list[str] = []
+    for patch_file in sorted(foundation_dir.rglob("*.patch")):
+        rel = patch_file.relative_to(series_dir).as_posix()
+        for lineno, line in enumerate(
+            patch_file.read_text(encoding="utf-8").splitlines(), 1
+        ):
+            if (rel, line) in upstream_relocated_allowlist:
+                continue
+            if line.startswith("Subject:") or (
+                line.startswith("+") and not line.startswith("+++")
+            ):
+                m = forbidden.search(line)
+                if m:
+                    leaks.append(f"{rel}:{lineno}: {m.group(0)!r} in {line[:100]}")
+    assert leaks == [], "model-specific names leaked into 00-foundation:\n" + "\n".join(
+        leaks
+    )
+
+
+def test_musa_tiers_enforce_one_to_one_file_bijection(ms):
+    """Every patch in 00-foundation/, 01-components/, and 02-models/ must map 1:1
+    to its single target upstream file (<tier>/<vllm-relpath>.patch), with zero
+    duplicate file ownership across MUSA tiers."""
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    if not (series_dir / "series").is_file():
+        pytest.skip("series is not using layered manifest layout")
+    rel_paths = [
+        line.strip()
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    seen_targets: dict[str, str] = {}
+    problems: list[str] = []
+    for rel in rel_paths:
+        tier = rel.split("/", 1)[0]
+        if tier == "99-upstream":
+            continue
+        targets = ms.manifest.patch_targets(series_dir / rel)
+        if len(targets) != 1:
+            problems.append(f"{rel}: expected 1 target file, got {targets}")
+            continue
+        target = targets[0]
+        expected_rel = ms.manifest.musa_series_path_for_file(target)
+        if rel != expected_rel:
+            problems.append(f"{rel}: expected canonical path {expected_rel}")
+        if target in seen_targets:
+            problems.append(
+                f"{target}: modified by multiple MUSA patches "
+                f"({seen_targets[target]}, {rel})"
+            )
+        else:
+            seen_targets[target] = rel
+    assert problems == [], "1:1 file-patch bijection violations:\n" + "\n".join(
+        problems
+    )
+    if (ROOT / ".git").exists() and shutil.which("git") is not None:
+        ign = subprocess.run(
+            ["git", "-C", str(ROOT), "check-ignore", "--stdin"],
+            input="\n".join(f"vllm_musa/patches/series/{r}" for r in rel_paths),
+            capture_output=True,
+            text=True,
+        )
+        assert ign.stdout.strip() == "", (
+            f".gitignore must not ignore series patches:\n{ign.stdout}"
+        )
+
+
+def test_foundation_hook_imports_resolve_to_vllm_musa_callables():
+    """Every `from vllm_musa.<mod> import <sym>` added in 00-foundation/ Python
+    patches must resolve to an actual module file and exported symbol in vllm_musa/."""
+    import ast
+
+    series_dir = ROOT / "vllm_musa" / "patches" / "series" / "00-foundation"
+    if not series_dir.is_dir():
+        pytest.skip("00-foundation directory not present")
+    import_re = re.compile(
+        r"^\+\s*from\s+(vllm_musa(?:\.[A-Za-z0-9_]+)+)\s+import\s*\(?([^)]*)\)?"
+    )
+    checked = 0
+    missing: list[str] = []
+    for patch_file in sorted(series_dir.rglob("*.py.patch")):
+        added_code = "\n".join(
+            line[1:]
+            for line in patch_file.read_text(encoding="utf-8").splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        # Join multiline `from vllm_musa... import (\n a,\n)`
+        for m in re.finditer(
+            r"from\s+(vllm_musa(?:\.[A-Za-z0-9_]+)+)\s+import\s+(?:\(([^)]+)\)|([^\n#]+))",
+            added_code,
+        ):
+            mod_name = m.group(1)
+            raw_syms = m.group(2) or m.group(3)
+            mod_rel = Path(*mod_name.split("."))
+            mod_file = ROOT / f"{mod_rel}.py"
+            if not mod_file.is_file():
+                mod_file = ROOT / mod_rel / "__init__.py"
+            if not mod_file.is_file():
+                missing.append(f"{patch_file.name}: missing module file for {mod_name}")
+                continue
+            tree = ast.parse(mod_file.read_text(encoding="utf-8"))
+            defined = {
+                node.name
+                for node in tree.body
+                if isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                )
+            } | {
+                t.id
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                for t in node.targets
+                if isinstance(t, ast.Name)
+            }
+            for part in raw_syms.split(","):
+                sym = part.strip().split(" as ")[0].strip()
+                if not sym:
+                    continue
+                checked += 1
+                if sym not in defined and "__all__" not in defined:
+                    missing.append(
+                        f"{patch_file.name}: {sym!r} not found in {mod_file}"
+                    )
+    assert checked >= 8
+    assert missing == [], "\n".join(missing)
+    _ = import_re
+
+
+def test_applied_tree_syntax_undefined_names_and_reverse_idempotency(ms, tmp_path):
+    """When a pinned vLLM checkout (PIN_REPO or third_party/vllm) is available,
+    apply the full series and verify:
+      1. 100% py_compile across every modified .py file;
+      2. ruff --select E9,F821,F823 across every modified .py file (if ruff exists);
+      3. 100% git apply --reverse --check across every patch in series/series."""
+    import os
+    import py_compile
+
+    pin_line = [
+        line.split("=", 1)[1].strip()
+        for line in (ROOT / "third_party" / "PINS")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.startswith("VLLM_COMMIT=")
+    ]
+    if not pin_line:
+        pytest.skip("VLLM_COMMIT not found in third_party/PINS")
+    pin_sha = pin_line[0]
+    src_repo = (
+        Path(os.environ["PIN_REPO"])
+        if os.environ.get("PIN_REPO")
+        else (ROOT / "third_party" / "vllm")
+    )
+    if not (src_repo / ".git").exists():
+        pytest.skip("neither PIN_REPO nor third_party/vllm is available")
+    if (
+        subprocess.run(
+            ["git", "-C", str(src_repo), "cat-file", "-e", f"{pin_sha}^{{commit}}"],
+            capture_output=True,
+        ).returncode
+        != 0
+    ):
+        pytest.skip(f"pin {pin_sha} not present in {src_repo}")
+
+    clone = tmp_path / "applied-vllm"
+    subprocess.check_call(["git", "clone", "-q", "--shared", str(src_repo), str(clone)])
+    subprocess.check_call(
+        ["git", "-C", str(clone), "checkout", "-q", "-f", "--detach", pin_sha]
+    )
+    subprocess.check_call(["git", "-C", str(clone), "clean", "-q", "-fdx"])
+
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    results = ms.build_apply.apply_patch_series(clone, series_dir)
+    assert all(status == "applied" for _, status in results)
+
+    # Verify reverse-check idempotency without the stamp.
+    stamp = clone / ".git" / ms.build_apply.STAMP_FILENAME
+    if stamp.exists():
+        stamp.unlink()
+    results_rev = ms.build_apply.apply_patch_series(clone, series_dir)
+    assert all(status == "already-applied" for _, status in results_rev)
+
+    touched_py = sorted(
+        {
+            str(clone / target)
+            for p in ms.build_apply.series_files(series_dir)
+            for target in ms.manifest.patch_targets(p)
+            if target.endswith(".py") and (clone / target).is_file()
+        }
+    )
+    assert touched_py
+    for py_path in touched_py:
+        py_compile.compile(py_path, doraise=True)
+
+    ruff_bin = shutil.which("ruff")
+    if ruff_bin is not None:
+        r = subprocess.run(
+            [ruff_bin, "check", "--no-cache", "--select", "E9,F821,F823", *touched_py],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, (
+            f"ruff E9/F821/F823 failed on applied vLLM tree:\n{r.stdout}\n{r.stderr}"
+        )
 
 
 def test_normalize_patch_author_preserves_non_utf8_bytes(ms, tmp_path):
@@ -367,15 +626,23 @@ def _series_fixture(tmp_path: Path, *names: str) -> Path:
     """A series dir holding copies of one real entry under the given names."""
     series = tmp_path / "series"
     series.mkdir()
-    donor = sorted((ROOT / "vllm_musa" / "patches" / "series").glob("*.patch"))[0]
+    donor = _donor_patch()
     for name in names:
-        shutil.copyfile(donor, series / name)
+        dest = series / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(donor, dest)
     return series
 
 
 def _donor_patch() -> Path:
     """A real series entry, used as the template for synthetic fixtures."""
-    return sorted((ROOT / "vllm_musa" / "patches" / "series").glob("*.patch"))[0]
+    series_dir = ROOT / "vllm_musa" / "patches" / "series"
+    if (series_dir / "series").is_file():
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines():
+            rel = line.strip()
+            if rel and not rel.startswith("#"):
+                return series_dir / rel
+    return sorted(series_dir.glob("*.patch"))[0]
 
 
 def _write_series(series: Path, name: str, text: bytes) -> Path:
@@ -473,28 +740,6 @@ def _cli_tree(tmp_path: Path, files: dict) -> Path:
     )
     shutil.copyfile(
         ROOT / "tools" / "patch_metadata.py", tmp_path / "tools" / "patch_metadata.py"
-    )
-    metadata = tmp_path / "vllm_musa" / "patches" / "metadata"
-    metadata.mkdir()
-    (metadata / "legacy-lineage.json").write_text(
-        '{"schema_version": 1, "omissions": []}'
-    )
-    numbers = sorted({name[:4] for name in files if re.match(r"[0-9]{4}-", name)})
-    groups = (
-        [
-            {
-                "id": "fixture",
-                "purpose": "Synthetic series",
-                "patches": numbers,
-                "depends_on": [],
-                "required_checks": ["series"],
-            }
-        ]
-        if numbers
-        else []
-    )
-    (metadata / "patch-groups.json").write_text(
-        json.dumps({"schema_version": 1, "groups": groups})
     )
     (tmp_path / "vllm_musa" / "patches" / "series" / "README.md").write_text(
         "".join(f"| `{name}` | Fixture patch. |\n" for name in sorted(files))
@@ -834,16 +1079,24 @@ def test_repo_half_only_asks_for_blobs_the_series_cannot_produce(
     rows = ms._series_format_rows(repo)
 
     assert [r[1] for r in rows if r[1] != "clean"] == []
+    declared_pre = {
+        pre
+        for patch in ms._series_dir_paths()[0]
+        for pre, _ in ms._declared_blobs(patch.read_bytes())
+    }
     produced = {
         post
-        for patch in ms.SERIES_DIR.glob("*.patch")
+        for patch in ms._series_dir_paths()[0]
         for _, post in ms._declared_blobs(patch.read_bytes())
     }
     assert queried, "the blob half must still consult the repo"
-    # Produced ids are *asked about* — their object type decides whether an
-    # exemption holds — but never reported: a clone that cannot resolve them
-    # leaves the series clean.
-    assert set(queried) & produced
+    # Produced ids are *asked about* when an earlier patch's postimage is a
+    # later patch's preimage; in a 100% disjoint 1:1 file-mapped series,
+    # preimages and postimages never overlap.
+    if declared_pre & produced:
+        assert set(queried) & produced
+    else:
+        assert not (set(queried) & produced)
     assert not [r for r in rows if r[1] != "clean"]
     assert not [b for b in queried if ms._ZERO_BLOB.match(b.encode())]
 
@@ -1116,9 +1369,7 @@ def test_shipped_series_passes_the_format_gate(ms, capsys):
     # adding a patch to the series (which regeneration does) does not redden this
     # test.
     series_dir = ROOT / "vllm_musa" / "patches" / "series"
-    expected = len(list(series_dir.glob("*.patch"))) + len(
-        list((series_dir / "upstream").glob("*.patch"))
-    )
+    expected = len(ms.build_apply.series_files(series_dir))
     assert f"--- {expected} clean / {expected} total / 0 need attention ---" in out
     assert out.splitlines()[-1] == "=== musa_sync check-series: PASS ==="
 
@@ -2603,6 +2854,8 @@ def test_developer_guide_documents_the_gate_truthfully():
     assert "../.github/workflows/patch-series.yml" in guide
     assert "`offline-series`" in guide
     assert "runs on every PR" not in guide
+    assert "series/upstream/" not in guide
+    assert "NNNN-" not in guide
 
 
 # --- round 4: a bare diff, a false FAIL, order-blindness, other states, tree ids
@@ -3262,3 +3515,218 @@ def test_regen_and_rebase_report_a_verdict_on_the_paths_that_fail(
     monkeypatch.setattr(ms.manifest, "series_apply_order", lambda: [bogus])
     assert ms.main(["rebase"]) == 1
     assert "=== musa_sync rebase: FAIL (conflict) ===" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_layered_series_regen_and_round_trip(ms, tmp_path, monkeypatch, capsys):
+    workdir = tmp_path / "workdir"
+    base = _init_repo(workdir)
+    (workdir / "value.txt").write_text("alpha\nfoundation\n")
+    _git(workdir, "add", "value.txt")
+    _git(
+        workdir,
+        "commit",
+        "--quiet",
+        "-m",
+        "MUSA: foundation hook\n\nMusa-Series: 00-foundation/foundation-hook.patch",
+    )
+    (workdir / "value.txt").write_text("alpha\nfoundation\ncomponent\n")
+    _git(workdir, "add", "value.txt")
+    _git(
+        workdir,
+        "commit",
+        "--quiet",
+        "-m",
+        "MUSA: component op\n\nMusa-Series: 01-components/attention/component-op.patch",
+    )
+    series_dir = tmp_path / "series"
+    series_dir.mkdir()
+    (series_dir / "series").write_text("", encoding="utf-8")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
+    monkeypatch.setattr(ms, "_default_target", lambda: base)
+    monkeypatch.setattr(ms, "_metadata_errors", lambda metadata: [])
+
+    assert ms.main(["regen"]) == 0
+    capsys.readouterr()
+    assert [
+        line.strip()
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ] == [
+        "00-foundation/foundation-hook.patch",
+        "01-components/attention/component-op.patch",
+    ]
+    assert ms.main(["check-series", "--repo", str(workdir), "--round-trip"]) == 0
+    out = capsys.readouterr().out
+    assert "2 clean / 2 total / 0 need attention" in out
+    assert "00-foundation: 1, 01-components: 1" in out
+
+
+def test_layered_series_rejects_tier_order_inversion(ms):
+    rows = [
+        ("02-models/qwen/model-hook.patch", "clean", ""),
+        ("01-components/attention/component-op.patch", "clean", ""),
+    ]
+    number_rows = ms._numbering_rows(rows, layered=True)
+    assert len(number_rows) == 1
+    assert number_rows[0][1] == "tier-order"
+    assert "01-components appears after 02-models" in number_rows[0][2]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_layered_series_regen_fails_fast_when_commit_lacks_trailer(
+    ms, tmp_path, monkeypatch, capsys
+):
+    workdir = tmp_path / "workdir"
+    base = _init_repo(workdir)
+    (workdir / "value.txt").write_text("alpha\nmissing trailer\n")
+    _git(workdir, "add", "value.txt")
+    _git(workdir, "commit", "--quiet", "-m", "MUSA: forgot trailer")
+    head_sha12 = _git(workdir, "rev-parse", "HEAD").stdout.strip()[:12]
+
+    series_dir = tmp_path / "series"
+    series_dir.mkdir()
+    (series_dir / "series").write_text("", encoding="utf-8")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
+    monkeypatch.setattr(ms, "_default_target", lambda: base)
+
+    assert ms.main(["regen"]) == 1
+    out = capsys.readouterr().out
+    assert "missing `Musa-Series: <tier>/<path>.patch` trailer" in out
+    assert head_sha12 in out
+    assert "MUSA: forgot trailer" in out
+    assert "=== musa_sync regen: FAIL (format-patch) ===" in out
+
+
+def test_cross_agent_config_and_skills_stay_in_sync():
+    agents_md = ROOT / "AGENTS.md"
+    claude_md = ROOT / "CLAUDE.md"
+    assert agents_md.is_file(), "missing root AGENTS.md"
+    assert claude_md.is_file(), "missing root CLAUDE.md"
+    assert "@AGENTS.md" in claude_md.read_text(encoding="utf-8")
+
+    claude_skills = ROOT / ".claude" / "skills"
+    agy_codex_skills = ROOT / ".agents" / "skills"
+    assert claude_skills.is_dir(), "missing .claude/skills"
+    assert agy_codex_skills.is_dir(), "missing .agents/skills"
+
+    canonical_dirs = sorted(p for p in claude_skills.iterdir() if p.is_dir())
+    assert canonical_dirs, "expected at least one skill under .claude/skills"
+    mirror_entries = sorted(agy_codex_skills.iterdir())
+    assert [p.name for p in mirror_entries] == [p.name for p in canonical_dirs]
+
+    for skill_dir, mirror in zip(canonical_dirs, mirror_entries):
+        skill_md = skill_dir / "SKILL.md"
+        assert skill_md.is_file(), f"missing {skill_md}"
+        text = skill_md.read_text(encoding="utf-8")
+        assert text.startswith("---\n"), f"{skill_md}: missing YAML frontmatter"
+        assert f"\nname: {skill_dir.name}\n" in text, f"{skill_md}: mismatched name"
+        assert "\ndescription: " in text, f"{skill_md}: missing description"
+        assert mirror.is_symlink(), f"{mirror} must be a relative symlink"
+        assert not Path(os.readlink(mirror)).is_absolute(), f"{mirror} must be relative"
+        assert mirror.resolve() == skill_dir.resolve()
+
+    if shutil.which("git") and (ROOT / ".git").exists():
+        paths = [
+            "AGENTS.md",
+            "CLAUDE.md",
+            *[str(p.relative_to(ROOT)) for p in claude_skills.rglob("SKILL.md")],
+            *[str(p.relative_to(ROOT)) for p in mirror_entries],
+        ]
+        ignored = subprocess.run(
+            ["git", "-C", str(ROOT), "check-ignore", "--", *paths],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert not ignored.stdout.strip(), (
+            f"agent config/skill paths matched .gitignore: {ignored.stdout}"
+        )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_sync_files_ignores_editable_build_artifacts_and_refuses_upstream_owned_edits(
+    ms, tmp_path, monkeypatch, capsys
+):
+    upstream = tmp_path / "upstream"
+    _init_repo(upstream)
+    (upstream / "pyproject.toml").write_text("[project]\nname = 'vllm'\n")
+    (upstream / "requirements").mkdir()
+    (upstream / "requirements" / "common.txt").write_text("torch==2.13.0\n")
+    (upstream / "vllm" / "model_executor" / "models").mkdir(parents=True)
+    (upstream / "vllm" / "model_executor" / "models" / "utils.py").write_text(
+        "UPSTREAM = 1\n"
+    )
+    (upstream / "vllm" / "v1" / "worker").mkdir(parents=True)
+    (upstream / "vllm" / "v1" / "worker" / "gpu_worker.py").write_text("WORKER = 1\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "--quiet", "-m", "seed tree")
+    pin = _git(upstream, "rev-parse", "HEAD").stdout.strip()
+
+    # Create a real upstream commit after `pin` to cherry-pick into 99-upstream/.
+    (upstream / "vllm" / "model_executor" / "models" / "utils.py").write_text(
+        "UPSTREAM = 2\n"
+    )
+    _git(upstream, "add", "vllm/model_executor/models/utils.py")
+    _git(upstream, "commit", "--quiet", "-m", "Upstream util fix (#999)")
+    up_sha = _git(upstream, "rev-parse", "HEAD").stdout.strip()
+
+    workdir = tmp_path / "workdir"
+    subprocess.run(["git", "clone", "--quiet", str(upstream), str(workdir)], check=True)
+    _git(workdir, "config", "user.email", "t@t")
+    _git(workdir, "config", "user.name", "t")
+    _git(workdir, "checkout", "--quiet", "--detach", pin)
+    _git(workdir, "cherry-pick", "-x", up_sha)
+    pick_body = _git(workdir, "log", "-1", "--format=%B", "HEAD").stdout.rstrip("\n")
+    _git(
+        workdir,
+        "commit",
+        "--quiet",
+        "--amend",
+        "-m",
+        f"{pick_body}\nMusa-Series: 99-upstream/upstream-util-fix-999.patch",
+    )
+
+    series_dir = tmp_path / "series"
+    series_dir.mkdir()
+    (series_dir / "series").write_text("", encoding="utf-8")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series_dir)
+    monkeypatch.setattr(ms, "_default_target", lambda: pin)
+    monkeypatch.setattr(ms, "_metadata_errors", lambda _m: False)
+
+    assert ms.main(["regen"]) == 0
+    capsys.readouterr()
+
+    # 1. Editable install dirties pyproject.toml + requirements/common.txt, while
+    #    developer edits gpu_worker.py: sync-files must export ONLY gpu_worker.py.
+    (workdir / "pyproject.toml").write_text("# dirtied by use_existing_torch\n")
+    (workdir / "requirements" / "common.txt").write_text("# dirtied by setup.py\n")
+    (workdir / "vllm" / "v1" / "worker" / "gpu_worker.py").write_text("WORKER = 2\n")
+
+    assert ms.main(["sync-files"]) == 0
+    capsys.readouterr()
+    entries = [
+        line.strip()
+        for line in (series_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert entries == [
+        "00-foundation/vllm/v1/worker/gpu_worker.py.patch",
+        "99-upstream/upstream-util-fix-999.patch",
+    ]
+
+    # 2. Editing a 99-upstream/-owned file must fail closed without wiping workdir.
+    (workdir / "vllm" / "model_executor" / "models" / "utils.py").write_text(
+        "UPSTREAM = 2\nMUSA_EXTRA = True\n"
+    )
+    assert ms.main(["sync-files"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL (upstream-owned)" in out
+    assert "vllm/model_executor/models/utils.py" in out
+    assert (
+        "MUSA_EXTRA = True"
+        in (workdir / "vllm" / "model_executor" / "models" / "utils.py").read_text()
+    )

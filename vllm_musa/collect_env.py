@@ -372,11 +372,11 @@ def get_patch_report():
     except Exception:
         return None
     n = len(report)
-    side = sum(1 for e in report if e.get("status") == "side-effect")
+    active = sum(1 for e in report if e.get("status") in {"side-effect", "applied"})
     failures = sum(1 for e in report if e.get("is_failure"))
-    lines = [f"{n} object patches: {side} active / {failures} failures"]
+    lines = [f"{n} object patches: {active} active / {failures} failures"]
     for e in report:
-        if e.get("status") != "side-effect":
+        if e.get("status") not in {"side-effect", "applied"}:
             req = "required" if e.get("required", True) else "optional"
             lines.append(
                 f"  {e.get('id', e.get('file', '?')):<52} "

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/tilelang_utils/__init__.py
+
+Musa-Series: 00-foundation/vllm/tilelang_utils/__init__.py.patch
+---
+ vllm/tilelang_utils/__init__.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/tilelang_utils/__init__.py b/vllm/tilelang_utils/__init__.py
+index 5ac03c858e..a0d190880b 100644
+--- a/vllm/tilelang_utils/__init__.py
++++ b/vllm/tilelang_utils/__init__.py
+@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any
+ from vllm.platforms import current_platform
+ from vllm.utils.import_utils import has_tilelang
+ 
+-if TYPE_CHECKING or current_platform.is_cuda():
++if (
++    TYPE_CHECKING
++    or current_platform.is_cuda()
++    or current_platform.is_musa()
++):
+     if not has_tilelang():
+         raise ImportError(
+             "tilelang is required for mhc but is not installed. Install it with "

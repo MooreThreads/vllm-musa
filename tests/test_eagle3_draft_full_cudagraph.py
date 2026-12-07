@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests._series_test_utils import patch_section
+
 try:
     import torch
 except ModuleNotFoundError:  # Host-side CI without PyTorch installed
@@ -89,10 +91,11 @@ except ModuleNotFoundError:  # Host-side CI without PyTorch installed
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERIES_DIR = REPO_ROOT / "vllm_musa" / "patches" / "series"
-PATCH_0026 = SERIES_DIR / "0026-MUSA-vllm.v1.cudagraph_dispatcher.patch"
-PATCH_0030 = SERIES_DIR / "0030-MUSA-vllm.v1.spec_decode.llm_base_proposer.patch"
-PATCH_0035 = (
-    SERIES_DIR / "0035-MUSA-support-full-graph-drafts-and-pinned-metadata.patch"
+PATCH_0026 = SERIES_DIR / "00-foundation/vllm/v1/cudagraph_dispatcher.py.patch"
+PATCH_0030 = SERIES_DIR / "01-components/vllm/v1/spec_decode/llm_base_proposer.py.patch"
+PATCH_V1_RUNNER = SERIES_DIR / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
+PATCH_V2_RUNNER = (
+    SERIES_DIR / "00-foundation/vllm/v1/worker/gpu/model_states/default.py.patch"
 )
 
 
@@ -276,12 +279,12 @@ def _bind_0026_init_keys() -> None:
 
 
 def test_patch_files_exist_and_expose_draft_full_cudagraph_wiring() -> None:
-    for p in (PATCH_0026, PATCH_0030, PATCH_0035):
+    for p in (PATCH_0026, PATCH_0030, PATCH_V1_RUNNER, PATCH_V2_RUNNER):
         assert p.is_file(), f"Missing patch file: {p}"
 
     p26 = PATCH_0026.read_text(encoding="utf-8")
     p30 = PATCH_0030.read_text(encoding="utf-8")
-    p35 = PATCH_0035.read_text(encoding="utf-8")
+    p35 = PATCH_V1_RUNNER.read_text(encoding="utf-8")
 
     assert "for key_set in self.cudagraph_keys.values():" in p26
     assert "target_qdl = 1 + self.vllm_config.num_speculative_tokens" in p26
@@ -541,7 +544,7 @@ def test_prepare_decode_step_attn_metadata_pads_and_preserves_static_ptrs() -> N
 
 def test_mrv2_padded_is_prefilling_for_full_cudagraph_spec_decode() -> None:
     """Verify MRV2 DefaultModelState and FA3 pad is_prefilling on FULL."""
-    patch_txt = PATCH_0035.read_text(encoding="utf-8")
+    patch_txt = PATCH_V2_RUNNER.read_text(encoding="utf-8")
     assert "vllm/v1/worker/gpu/model_states/default.py" in patch_txt
     assert "input_batch.prefill_runs_as_decode_np is not None" in patch_txt
     assert "input_batch.num_reqs < num_reqs" in patch_txt
@@ -570,8 +573,11 @@ def test_mrv2_padded_is_prefilling_for_full_cudagraph_spec_decode() -> None:
 
 def test_patch_0028_does_not_force_synthetic_mode_in_rejection_sampler() -> None:
     """Ensure patch 0028 keeps synthetic_conditional_rates=None by default."""
-    patch_0028 = SERIES_DIR / "0028-MUSA-apply-rejection-sampling-constraints.patch"
-    txt = patch_0028.read_text(encoding="utf-8")
+    patch_0028 = SERIES_DIR / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
+    txt = patch_section(
+        patch_0028.read_text(encoding="utf-8"),
+        "vllm/v1/sample/rejection_sampler.py",
+    )
     assert "if synthetic_conditional_rates is None:" not in txt, (
         "Patch 0028 must not overwrite synthetic_conditional_rates=None with a dummy "
         "tensor, because upstream _rejection_greedy_sample/_rejection_random_sample "
