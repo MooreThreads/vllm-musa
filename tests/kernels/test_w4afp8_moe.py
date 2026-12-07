@@ -48,7 +48,6 @@ def _reference_group_sizes(routes, experts, hidden_k, intermediate_k):
     [(None, (None, 128)), ("0", (None, None)), ("1", (128, 128))],
 )
 def test_ep8_reference_scale_granularity(monkeypatch, override, masked_groups):
-    monkeypatch.setattr(policy.metadata, "version", lambda _: "0.2.8.post1")
     if override is None:
         monkeypatch.delenv("VLLM_MUSA_W4AFP8_GROUPWISE_A", raising=False)
     else:
