@@ -28,14 +28,19 @@ def _fused_topk_remap_available() -> bool:
 
 
 @cache
-def _mate_paged_mqa_logits():
+def _mate_deep_gemm():
     try:
         from mate import deep_gemm
 
-        return deep_gemm.fp8_paged_mqa_logits
+        return deep_gemm
     except (ImportError, AttributeError) as exc:
         logger.warning_once("MATE paged MQA unavailable; using Triton: %s", str(exc))
         return None
+
+
+def _mate_paged_mqa_logits():
+    provider = _mate_deep_gemm()
+    return None if provider is None else getattr(provider, "fp8_paged_mqa_logits", None)
 
 
 @triton.jit
@@ -548,12 +553,93 @@ def _try_deepgemm_dense_logits(
     schedule_metadata: torch.Tensor | None,
 ) -> torch.Tensor | None:
     rows = query.shape[0]
+    if width <= 0 or rows <= 0 or cache.shape[1] != 64:
+        return None
+    if requests is not None:
+        if block_table.shape[0] != 1 or request_repeat != 1:
+            return None
+        device_module = torch.get_device_module(query.device)
+        is_capturing = getattr(device_module, "is_current_stream_capturing", None)
+        if is_capturing is not None and is_capturing():
+            return None
+        provider = _mate_deep_gemm()
+        paged_mqa = (
+            None
+            if provider is None
+            else getattr(provider, "fp8_paged_mqa_logits", None)
+        )
+        get_meta = (
+            None
+            if provider is None
+            else getattr(provider, "get_paged_mqa_logits_metadata", None)
+        )
+        if paged_mqa is None or get_meta is None:
+            return None
+        needed_pages = max(1, triton.cdiv(width, 64))
+        paged_table = block_table[:, :needed_pages].contiguous()
+        get_mps = getattr(
+            provider, "get_num_mps", getattr(provider, "get_num_sms", None)
+        )
+        try:
+            num_mps = int(get_mps()) if get_mps is not None else 0
+        except Exception:
+            num_mps = 0
+        out = _allocate_mqa_logits(query, rows, width)
+        chunk_rows = 512
+        try:
+            for start in range(0, rows, chunk_rows):
+                stop = min(start + chunk_rows, rows)
+                sub_rows = stop - start
+                ctx = (
+                    lengths[start:stop]
+                    .reshape(sub_rows, 1)
+                    .to(torch.int32)
+                    .contiguous()
+                )
+                meta = get_meta(ctx, 64, num_mps)
+                sub_q = (
+                    query[start:stop]
+                    .reshape(sub_rows, 1, *query.shape[1:])
+                    .contiguous()
+                )
+                sub_logits = paged_mqa(
+                    sub_q,
+                    cache.unsqueeze(-2),
+                    weights[start:stop].contiguous(),
+                    ctx,
+                    paged_table.expand(sub_rows, -1).contiguous(),
+                    meta,
+                    width,
+                    False,
+                    logits_dtype=torch.bfloat16,
+                )
+                if (
+                    sub_logits.ndim != 2
+                    or sub_logits.shape[0] < sub_rows
+                    or sub_logits.shape[1] < width
+                ):
+                    logger.warning_once(
+                        "MATE paged MQA logits shape %s, expected at least %s; "
+                        "using Triton.",
+                        tuple(sub_logits.shape),
+                        (sub_rows, width),
+                    )
+                    return None
+                if rows <= chunk_rows and sub_logits.shape == (rows, width):
+                    return sub_logits
+                if rows <= chunk_rows:
+                    return sub_logits[:rows, :width]
+                out[start:stop].copy_(sub_logits[:sub_rows, :width])
+        except (TypeError, ValueError, NotImplementedError) as exc:
+            logger.warning_once(
+                "MATE paged MQA call unsupported; using Triton: %s", str(exc)
+            )
+            return None
+        return out
+
     if (
-        requests is not None
-        or schedule_metadata is None
+        schedule_metadata is None
         or cache.shape[1] != 64
-        or width <= 0
-        or rows <= 0
         or request_row_offset != 0
         or request_repeat <= 0
         or rows % request_repeat != 0
@@ -818,7 +904,12 @@ def _score_and_select_rows(
     if candidate_write:
         _topk(logits, lengths, output, output.shape[1], topk_backend)
         return
-    if topk_backend != "deep_select" and _try_fused_topk_remap(
+    deep_select_eligible = use_deep_select(
+        topk_backend,
+        logits.shape[1],
+        output.dtype == torch.int32,
+    ) and can_select_into(logits, output, output.shape[1])
+    if not deep_select_eligible and _try_fused_topk_remap(
         logits,
         ends,
         blocks if sparse else None,
@@ -907,6 +998,7 @@ def try_candidate_indexer(
     use_fp4_cache: bool,
     candidate_write: bool,
     topk_backend: str = "auto",
+    row_shard=None,
 ) -> bool:
     """Run the FP8 two-level indexer without gathering the full paged K cache."""
     if (
@@ -943,15 +1035,26 @@ def try_candidate_indexer(
     ):
         return False
     if metadata.num_prefills > 0 and metadata.prefill is not None:
+        if candidate_write and not metadata.prefill.chunks:
+            prefill_start = metadata.num_decode_tokens
+            prefill_stop = prefill_start + metadata.num_prefill_tokens
+            candidates[prefill_start:prefill_stop].fill_(-1)
         for chunk in metadata.prefill.chunks:
-            start, stop = chunk.token_start, chunk.token_end
+            if row_shard is not None:
+                narrowed = row_shard.narrow(chunk)
+                if narrowed is None:
+                    continue
+                start, stop, row_ks, row_ke = narrowed
+            else:
+                start, stop = chunk.token_start, chunk.token_end
+                row_ks, row_ke = chunk.cu_seqlen_ks, chunk.cu_seqlen_ke
             cumulative = getattr(chunk, "local_cu_seq_lens", None)
             if cumulative is None:
                 cumulative = chunk.cu_seq_lens
             requests = torch.searchsorted(
-                cumulative[1:], chunk.cu_seqlen_ks.contiguous(), right=True
+                cumulative[1:], row_ks.contiguous(), right=True
             ).to(torch.int32)
-            lengths = (chunk.cu_seqlen_ke - chunk.cu_seqlen_ks).contiguous()
+            lengths = (row_ke - row_ks).contiguous()
             _score_and_select(
                 query[start:stop],
                 cache,
@@ -970,6 +1073,10 @@ def try_candidate_indexer(
                 candidates_sorted_unique=True,
                 topk_backend=topk_backend,
             )
+        if row_shard is not None:
+            if candidate_write:
+                row_shard.exchange_topk(candidates, candidates.shape[1])
+            row_shard.exchange_topk(output, output.shape[1])
     if metadata.num_decodes > 0 and metadata.decode is not None:
         rows = metadata.num_decode_tokens
         decode = metadata.decode

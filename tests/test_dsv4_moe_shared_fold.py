@@ -70,7 +70,20 @@ def test_router_override_keeps_hash_routing_upstream() -> None:
     assert "self.global_num_experts if self.num_fused_shared_experts else -1" in body
     assert "_get_padding_mask" in body
     assert "image_sentinel_lo=self.image_sentinel_lo" in body
+    assert "use_route_map" in body
+    assert "x=hidden_states if use_route_map else None" in body
     assert "topk_ids.musa_route_map = route_map" in body
+
+
+def test_router_route_map_is_gated_to_folded_fp8_experts() -> None:
+    fold_fn = _function(FOLD, "fold_shared_expert")
+    assert "experts.router._musa_use_route_map = True" in fold_fn
+    body = _function(ROUTER, "_compute_routing")
+    assert (
+        'getattr(self, "_musa_use_route_map", self.num_fused_shared_experts > 0)'
+        in body
+    )
+    assert "with_route_map=use_route_map" in body
 
 
 def test_biased_dsv4_gates_keep_bf16_logits_on_musa() -> None:
@@ -189,6 +202,12 @@ def test_shared_fold_eligibility() -> None:
     )
     assert not fold.deepseek_v4_shared_expert_foldable(
         _config(tensor_parallel_size=4), _moe(), hf, quant
+    )
+    assert not fold.deepseek_v4_shared_expert_foldable(
+        _config(tensor_parallel_size=4, prefill_context_parallel_size=2),
+        _moe(),
+        hf,
+        quant,
     )
     # The contract keeps DeepSeek-V4-Flash off the fold even when its layers fit.
     dsv4 = _flash_base_config(

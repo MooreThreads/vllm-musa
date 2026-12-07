@@ -4,9 +4,15 @@ from dataclasses import replace
 from enum import Enum
 from typing import Any
 
-from transformers.integrations.heterogeneity import (
-    AmbiguousGlobalPerLayerAttributeError,
-)
+try:
+    from transformers.integrations.heterogeneity import (
+        AmbiguousGlobalPerLayerAttributeError,
+    )
+except ImportError:
+
+    class AmbiguousGlobalPerLayerAttributeError(Exception):  # type: ignore[no-redef]
+        pass
+
 
 from .providers import CONTRACT_PROVIDERS
 from .types import (
@@ -288,6 +294,7 @@ def _execution_signature(
         ),
         enable_eplb=bool(getattr(parallel_config, "enable_eplb", False)),
         enable_dbo=bool(getattr(parallel_config, "enable_dbo", False)),
+        prefill_context_parallel_size=size("prefill_context_parallel_size"),
     )
 
 

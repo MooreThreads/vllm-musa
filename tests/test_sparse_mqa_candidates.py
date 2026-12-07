@@ -145,6 +145,10 @@ class _FakeTensor:
         assert self.ndim == 1 and self._values is not None
         return list(self._values)
 
+    def fill_(self, value: int) -> _FakeTensor:
+        self.filled_value = value
+        return self
+
     def __sub__(self, other: _FakeTensor) -> _FakeTensor:
         assert self.shape == other.shape and self.device == other.device
         return _FakeTensor(
@@ -217,6 +221,7 @@ def _host_functions() -> dict:
         "_sparse_width",
         "_try_deepgemm_dense_logits",
         "_fused_topk_remap_available",
+        "_mate_deep_gemm",
         "_mate_paged_mqa_logits",
         "try_grouped_decode_logits",
         "_try_fused_topk_remap",
@@ -232,11 +237,19 @@ def _host_functions() -> dict:
         or (isinstance(node, ast.Assign) and node.targets[0].id.startswith("_LOGITS_"))
     ]
 
+    spec = importlib.util.spec_from_file_location(
+        "sparse_mqa_dispatch", MODULE.with_name("sparse_mqa_dispatch.py")
+    )
+    dispatch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dispatch)
+
     namespace = {
         "os": os,
         "musa_ops": SimpleNamespace(),
         "cache": cache,
         "logger": Mock(),
+        "use_deep_select": dispatch.use_deep_select,
+        "can_select_into": dispatch.can_select_into,
         "torch": SimpleNamespace(
             ops=SimpleNamespace(_C_musa_ops=SimpleNamespace()),
             float8_e4m3fn="fp8",
@@ -301,6 +314,14 @@ def scoring_calls(monkeypatch):
         sys.modules,
         "vllm.model_executor.kernels.attention.dsa.candidate_blocks",
         SimpleNamespace(apply_candidate_mask=mask),
+    )
+    monkeypatch.setitem(sys.modules, "torch", namespace["torch"])
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.model_executor.layers.indexer_topk",
+        SimpleNamespace(
+            is_deep_select_supported=lambda logits, topk: logits.shape[1] % 16 == 0
+        ),
     )
     inputs = dict(
         query=_tensor((2, 32, 128), "fp8"),
@@ -930,6 +951,102 @@ def test_candidate_indexer_forwards_the_topk_backend(candidate_call) -> None:
     assert candidate_call.score.call_args.kwargs["topk_backend"] == "deep_select"
 
 
+def test_consumer_layer_uses_fused_topk_remap_when_deep_select_exceeds_width_limit(
+    scoring_calls: SimpleNamespace,
+) -> None:
+    fused = Mock(return_value=True)
+    scoring_calls.namespace["_try_fused_topk_remap"] = fused
+    # Dense width >= DEEP_SELECT_WIDTH_LIMIT (65536) with candidate_write=False
+    # and sparse_width >= dense_width forces DeepSelect ineligible.
+    scoring_calls.inputs["candidate_write"] = False
+    scoring_calls.inputs["topk_backend"] = "deep_select"
+    scoring_calls.inputs["candidates"] = _tensor((2, 8192), "int32")
+    scoring_calls.inputs["candidate_block_size"] = 8
+    scoring_calls.inputs["dense_width"] = 65536
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    fused.assert_called_once()
+    scoring_calls.namespace["_topk"].assert_not_called()
+
+
+def test_consumer_layer_honors_eligible_deep_select_over_fused_topk_remap(
+    scoring_calls: SimpleNamespace,
+) -> None:
+    fused = Mock(return_value=True)
+    scoring_calls.namespace["_try_fused_topk_remap"] = fused
+    scoring_calls.inputs["candidate_write"] = False
+    scoring_calls.inputs["topk_backend"] = "deep_select"
+    scoring_calls.inputs["candidates"] = _tensor((2, 16), "int32")
+    scoring_calls.inputs["dense_width"] = 1024
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    fused.assert_not_called()
+    scoring_calls.namespace["_topk"].assert_called_once()
+
+
+def test_candidate_indexer_supports_prefill_row_shard(
+    candidate_call: SimpleNamespace,
+) -> None:
+    chunk = _prefill_chunk(0, 4, (0, 8), (0, 0, 0, 0), (2, 4, 6, 8))
+    metadata = candidate_call.inputs["metadata"]
+    metadata.num_prefills = 1
+    metadata.num_prefill_tokens = 4
+    metadata.prefill = SimpleNamespace(chunks=[chunk])
+    metadata.num_decodes = 0
+    metadata.num_decode_tokens = 0
+    metadata.decode = None
+    row_shard = SimpleNamespace(
+        narrow=Mock(
+            return_value=(
+                1,
+                3,
+                _tensor((2,), "int32", values=(0, 0)),
+                _tensor((2,), "int32", values=(4, 6)),
+            )
+        ),
+        exchange_topk=Mock(),
+    )
+    candidate_call.inputs["candidate_write"] = True
+    assert candidate_call.run(**candidate_call.inputs, row_shard=row_shard) is True
+    row_shard.narrow.assert_called_once_with(chunk)
+    assert row_shard.exchange_topk.call_count == 2
+
+
+def test_candidate_source_clears_prefill_candidates_when_chunks_are_empty(
+    candidate_call: SimpleNamespace,
+) -> None:
+    filled_slices: list[tuple[int, int, int]] = []
+    orig_getitem = _FakeTensor.__getitem__
+
+    def _recording_getitem(self: _FakeTensor, index):
+        view = orig_getitem(self, index)
+        if self is candidate_call.inputs["candidates"] and isinstance(index, slice):
+            start, stop, _ = index.indices(self.shape[0])
+
+            def _record_fill(value: int):
+                filled_slices.append((start, stop, value))
+                return view
+
+            view.fill_ = _record_fill  # type: ignore[method-assign]
+        return view
+
+    metadata = candidate_call.inputs["metadata"]
+    metadata.num_decodes = 2
+    metadata.num_decode_tokens = 2
+    metadata.decode.seq_lens = _tensor((2,), "int32", values=(41, 77))
+    metadata.num_prefills = 1
+    metadata.num_prefill_tokens = 1
+    metadata.prefill = SimpleNamespace(chunks=[])
+    candidate_call.inputs["candidate_write"] = True
+
+    _FakeTensor.__getitem__ = _recording_getitem  # type: ignore[method-assign]
+    try:
+        assert candidate_call.run(**candidate_call.inputs) is True
+    finally:
+        _FakeTensor.__getitem__ = orig_getitem  # type: ignore[method-assign]
+
+    assert filled_slices == [(2, 3, -1)]
+    assert candidate_call.score.call_count == 1
+
+
 @pytest.mark.parametrize("cache_block", [64, 128])
 def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
     scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cache_block: int
@@ -1456,10 +1573,11 @@ def test_decode_request_mapping_matches_explicit_rows(
 ):
     torch, module = musa
     _, _, query, weights, table, cache = _paged_inputs(torch, 64)
-    query, weights, table = (
-        query.to("musa"),
-        weights.to("musa"),
-        table.repeat(2, 1).to("musa"),
+    query, weights = query.to("musa"), weights.to("musa")
+    table = (
+        table.repeat_interleave(2, dim=0).to("musa")
+        if request_repeat == 1
+        else table.to("musa")
     )
     lengths = torch.tensor([0, 1, 79, 129], dtype=torch.int32, device="musa")
     candidates = torch.tensor(

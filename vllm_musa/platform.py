@@ -660,10 +660,9 @@ class MUSAPlatformBase(Platform):
             or model_config.is_hybrid
         ):
             return
-        if resolve_optimization_contract(
-            vllm_config
-        ).model.family is ModelFamily.DEEPSEEK_V4 or "DeepseekV41ForCausalLM" in (
-            model_config.architectures or ()
+        if resolve_optimization_contract(vllm_config).model.family in (
+            ModelFamily.DEEPSEEK_V4,
+            ModelFamily.DEEPSEEK_V41,
         ):
             return
         backend_classes = cls._find_non_ssm_backends(vllm_config)

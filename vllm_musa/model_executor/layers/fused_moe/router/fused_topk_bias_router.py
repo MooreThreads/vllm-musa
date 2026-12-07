@@ -3,11 +3,11 @@
 
 The kernel computes the same weights and ids as ``topk_hash_softplus_sqrt`` bit for
 bit and also writes the constant column of a shared expert folded into the routed
-expert stack, which upstream appends with separate fill and concat kernels. For
-small batches it also writes the expert route map and the FP8-quantized input of
-the FP8 MoE (``kernels/fp8_moe_mma.py``), which ride on the returned ids tensor.
-The kernel reads FP32 logits or the BF16 gate output. Hash routing and other scoring
-functions keep the upstream path, on FP32 logits.
+expert stack, which upstream appends with separate fill and concat kernels. When
+the layer folds an FP8 shared expert (``_musa_use_route_map``), small batches also
+write the expert route map and block-32 FP8 activation consumed by
+``kernels/fp8_moe_mma.py``. The kernel reads FP32 logits or the BF16 gate output.
+Hash routing and other scoring functions keep the upstream path, on FP32 logits.
 """
 
 from __future__ import annotations
@@ -87,6 +87,9 @@ def _compute_routing(
 
     # Fused shared experts take the ids right after the routed ones.
     shared_id = self.global_num_experts if self.num_fused_shared_experts else -1
+    use_route_map = _ROUTE_MAP and bool(
+        getattr(self, "_musa_use_route_map", self.num_fused_shared_experts > 0)
+    )
     topk_weights, topk_ids, route_map, x_quant = sqrtsoftplus_topk(
         router_logits,
         self.e_score_correction_bias.data,
@@ -96,11 +99,11 @@ def _compute_routing(
         is_padding=_get_padding_mask(router_logits.shape[0]),
         shared_id=shared_id,
         shared_weight=self.shared_expert_weight,
-        with_route_map=_ROUTE_MAP,
+        with_route_map=use_route_map,
         bias_vl=self.bias_vl.data if self.bias_vl is not None else None,
         input_ids=input_ids,
         image_sentinel_lo=self.image_sentinel_lo,
-        x=hidden_states,
+        x=hidden_states if use_route_map else None,
     )
     if route_map is not None:
         topk_ids.musa_route_map = route_map
