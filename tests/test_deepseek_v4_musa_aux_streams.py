@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SERIES = ROOT / "vllm_musa/patches/series/02-models"
+SERIES = ROOT / "vllm_musa/patches/series"
 PATCHES = (
-    SERIES / "vllm/models/deepseek_v4/attention.py.patch",
-    SERIES / "vllm/models/deepseek_v41/attention.py.patch",
+    SERIES / "99-upstream/index-cache-dsv4.patch",
+    SERIES / "02-models/vllm/models/deepseek_v41/attention.py.patch",
 )
 GATE = "_musa_deepseek_v4_aux_overlap()"
 V4_ATTENTION = "vllm/models/deepseek_v4/attention.py"

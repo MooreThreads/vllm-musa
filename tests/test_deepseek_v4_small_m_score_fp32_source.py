@@ -4,10 +4,7 @@
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PATCH = (
-    REPO_ROOT
-    / "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
-)
+PATCH = REPO_ROOT / "vllm_musa/patches/series/99-upstream/index-cache-dsv4.patch"
 
 
 def test_patch_uses_fixed_small_m_policy_without_ab_env_controls():

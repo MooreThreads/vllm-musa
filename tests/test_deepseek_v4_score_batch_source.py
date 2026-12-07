@@ -1,10 +1,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = (
-    ROOT
-    / "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
-)
+PATCH = ROOT / "vllm_musa/patches/series/99-upstream/index-cache-dsv4.patch"
 
 
 def test_dsv4_score_deepgemm_covers_every_dspark4_decode_batch() -> None:

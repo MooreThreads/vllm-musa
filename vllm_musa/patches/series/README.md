@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **168 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **167 patches** (+ **4 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -22,10 +22,10 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
 - `01-components/` (62 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
-- `02-models/` (40 single-file patches): model-family adaptations mirroring
+- `02-models/` (39 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (3 PR entries): multi-file upstream vLLM cherry-picks
+- `99-upstream/` (4 PR entries): multi-file upstream vLLM cherry-picks
   predating `VLLM_COMMIT`, automatically dropped on pin bumps once present
   upstream.
 
@@ -176,7 +176,6 @@ commits directly), then verify with
 | `02-models/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py` |
 | `02-models/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py` |
 | `02-models/vllm/models/deepseek_v32/common/kernels.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/deepseek_v32/common/kernels.py` |
-| `02-models/vllm/models/deepseek_v4/attention.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/deepseek_v4/attention.py` |
 | `02-models/vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py` |
 | `02-models/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py` |
 | `02-models/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py` |
@@ -209,3 +208,4 @@ commits directly), then verify with
 | `99-upstream/pp-shared-indexer-topk.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pp-shared-indexer-topk.patch`) |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
+| `99-upstream/index-cache-dsv4.patch` | `99-upstream` | Upstream `vllm-project/vllm#51209` IndexCache port for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`) |

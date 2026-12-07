@@ -43,9 +43,7 @@ def test_shared_mlp_owner_guards_and_rmsnorm_instance_contract() -> None:
 
 
 def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
-    patch = _source(
-        "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
-    )
+    patch = _source("vllm_musa/patches/series/99-upstream/index-cache-dsv4.patch")
     indexer = _source(
         "vllm_musa/patches/series/01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
     )
