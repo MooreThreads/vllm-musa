@@ -168,33 +168,14 @@ jobs:
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
             tests/test_deepseek_ocr_tokenizer_registry.py
-      - name: Check the DeepSeek-V4 IndexCache selection and gates
+      - name: Check DeepSeek-V4 IndexCache selection on CPU
         env:
-          PYTHONPATH: third_party/vllm
+          PYTHONPATH: third_party/vllm:.
         run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
+            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
             -r third_party/vllm/requirements/common.txt
-          # The MUSA component patches call current_platform.is_musa() at module
-          # import time, and no CPU platform defines it, so stub it before the
-          # test imports the model. Tracked separately from this PR.
-          python - <<'PY'
-          import pytest
-          import vllm.platforms as platforms
-
-          def _is_musa(_self=None):
-              return False
-
-          for target in (platforms.Platform, type(platforms.current_platform)):
-              if getattr(target, "is_musa", None) is None:
-                  target.is_musa = _is_musa
-
-          raise SystemExit(
-              pytest.main(
-                  [
-                      "-q",
-                      "--confcutdir=third_party/vllm/tests/models",
-                      "third_party/vllm/tests/models/test_deepseek_v4_index_cache.py",
-                  ]
-              )
-          )
-          PY
+          python tools/run_applied_tests.py -q \
+            --confcutdir=third_party/vllm/tests/models \
+            third_party/vllm/tests/models/test_deepseek_v4_index_cache.py

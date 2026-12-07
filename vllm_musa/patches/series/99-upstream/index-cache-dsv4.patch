@@ -1,22 +1,36 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Sat, 28 Nov 2026 10:12:00 +0800
-Subject: [PATCH] [Feature] IndexCache support for DeepSeek-V4 sparse attention
- (#51209)
+Date: Mon, 7 Dec 2026 16:58:37 +0800
+Subject: [PATCH] MUSA: port DeepSeek-V4 IndexCache onto the MUSA attention
+ path (#51209)
 
-Reuse the preceding C4A layer's top-k selection instead of running the
-lightning indexer on every selected layer (arXiv:2603.12201).
+Adds the IndexCache feature of vllm-project/vllm#51209 to the MUSA DeepSeek-V4
+attention path: C4A layers selected by index_topk_freq or index_topk_pattern
+skip their lightning indexer and reuse the top-k buffer the preceding full C4A
+layer fills in the same forward pass. The public API mirrors upstream
+(use_index_cache, index_topk_freq, index_topk_pattern); the first C4A layer of
+every pipeline rank always computes its own top-k, and DBO/ubatching is
+rejected because the shared buffer is not partitioned per ubatch.
 
-Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
-(cherry picked from commit 126c99253a112e623350c98c0647e7e8ad83c52c)
-(cherry picked from commit 21fd19cf482293173539229aeabdc80199f9a20f)
-(cherry picked from commit de9a1004b1c8e892c1ace27cd35d7e40cf8d7811)
+MUSA attention.py diverges around the indexer aux-stream overlap, so the hooks
+sit in regions the existing 02-models adaptation leaves alone: the skip layer
+projects q, runs the compressor, and jumps straight to the sparse attention
+stage. The 02-models adaptation itself is untouched and stays in its own entry.
+
+Upstream author/commits:
+  DiegoCao <hangrui.cao@zoom.us>
+  (cherry picked from commit 126c99253a112e623350c98c0647e7e8ad83c52c)
+  (cherry picked from commit 21fd19cf482293173539229aeabdc80199f9a20f)
+  (cherry picked from commit de9a1004b1c8e892c1ace27cd35d7e40cf8d7811)
+
+Co-authored-by: Claude Opus 5 (1M context)
+
 Musa-Series: 99-upstream/index-cache-dsv4.patch
 ---
  docs/features/index_cache.md                 |  17 ++
- tests/models/test_deepseek_v4_index_cache.py | 176 +++++++++++++
- vllm/models/deepseek_v4/attention.py         | 264 +++++++++++++++++--
- 3 files changed, 442 insertions(+), 15 deletions(-)
+ tests/models/test_deepseek_v4_index_cache.py | 185 +++++++++++++++++++
+ vllm/models/deepseek_v4/attention.py         |  87 ++++++++-
+ 3 files changed, 288 insertions(+), 1 deletion(-)
  create mode 100644 tests/models/test_deepseek_v4_index_cache.py
 
 diff --git a/docs/features/index_cache.md b/docs/features/index_cache.md
@@ -49,10 +63,10 @@ index 7e73d09495..522c30c6b5 100644
  1. When IndexCache is enabled, layers marked with `"F"` (Full) calculate and store top-k indices
 diff --git a/tests/models/test_deepseek_v4_index_cache.py b/tests/models/test_deepseek_v4_index_cache.py
 new file mode 100644
-index 0000000000..2f5cebc68d
+index 0000000000..bdbafeb52a
 --- /dev/null
 +++ b/tests/models/test_deepseek_v4_index_cache.py
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,185 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +"""IndexCache layer selection for DeepSeek V4.
@@ -224,21 +238,25 @@ index 0000000000..2f5cebc68d
 +
 +
 +def test_applied_attention_gates_both_indexer_call_sites():
-+    """The series must actually gate the indexer, not just resolve the flag."""
++    """The series must actually gate the indexer, not just resolve the flag.
++
++    MUSA attention diverges around the indexer call site that upstream patches,
++    so the port clears the local before that block instead of extending its
++    condition, and gates the indexer's aux-stream input projections separately.
++    """
 +    source = ATTENTION_PATH.read_text()
-+    assert source.count("and not self.skip_topk") == 2
++    assert "if self.skip_topk:\n            # IndexCache:" in source
++    assert "            indexer = None\n" in source
++    assert source.count("and not self.skip_topk") == 1
++    skip = source.split("if self.skip_topk:", 2)[2]
++    assert "indexer = None" in skip.split("def ", 1)[0]
 +    assert "self.skip_topk = _resolve_skip_topk(" in source
 +    assert "_validate_index_cache_ubatching(" in source
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 4f756538fb..ee91253a23 100644
+index 8829ec2ed9..d0ffac4081 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
-@@ -36,10 +36,13 @@ if TYPE_CHECKING:
- 
- from vllm.config import (
-     CacheConfig,
-+    CUDAGraphMode,
-     VllmConfig,
+@@ -41,6 +41,8 @@ from vllm.config import (
      get_current_vllm_config,
  )
  from vllm.distributed import get_tensor_model_parallel_world_size
@@ -247,131 +265,7 @@ index 4f756538fb..ee91253a23 100644
  from vllm.forward_context import get_forward_context
  from vllm.logger import init_logger
  from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
-@@ -67,6 +70,7 @@ from vllm.v1.kv_cache_interface import (
-     MLAAttentionSpec,
-     get_kv_quant_mode,
- )
-+from vllm_musa.optimization_contract import deepseek_v4_prefill_score_deepgemm_enabled
- 
- logger = init_logger(__name__)
- 
-@@ -90,6 +94,115 @@ def _fill_short_context_topk_indices(
-     )
- 
- 
-+# MUSA: the DeepSeek-V4 attention helpers below branch on the active platform.
-+
-+
-+# MUSA: overlapping prefill or mixed steps on the aux streams can stall the
-+# compute queue until the GPU run timeout fires, so overlap only in FULL decode
-+# graphs. The V2 model runner captures them under CUDAGraphMode.NONE.
-+def _musa_deepseek_v4_aux_overlap() -> bool:
-+    mode = get_forward_context().cudagraph_runtime_mode
-+    return mode == CUDAGraphMode.FULL or (
-+        mode == CUDAGraphMode.NONE and torch.cuda.is_current_stream_capturing()
-+    )
-+
-+
-+def _musa_deepseek_v4_use_score_fp32_deepgemm(
-+    a: torch.Tensor,
-+    weight: torch.Tensor,
-+    out_dtype: torch.dtype,
-+) -> bool:
-+    is_musa = (
-+        current_platform.is_musa()
-+        or getattr(torch.version, "musa", None) is not None
-+        or getattr(a.device, "type", None) == "musa"
-+        or getattr(weight.device, "type", None) == "musa"
-+    )
-+    return (
-+        is_musa
-+        and a.ndim == 2
-+        and weight.ndim == 2
-+        and a.dtype == torch.bfloat16
-+        and weight.dtype == torch.bfloat16
-+        and out_dtype == torch.float32
-+        and (
-+            a.shape[0] <= envs.VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD
-+            # Above the multi-stream threshold the input projections run
-+            # serially; score GEMMs there use DeepGEMM, not a SIMT fp32 sgemm.
-+            or (
-+                deepseek_v4_prefill_score_deepgemm_enabled()
-+                and a.shape[0] > envs.VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD
-+            )
-+        )
-+    )
-+
-+
-+def _musa_deepseek_v4_linear_out_dtype(
-+    a: torch.Tensor,
-+    weight: torch.Tensor,
-+    out_dtype: torch.dtype,
-+) -> torch.Tensor:
-+    if _musa_deepseek_v4_use_score_fp32_deepgemm(a, weight, out_dtype):
-+        try:
-+            import deep_gemm
-+        except ImportError:
-+            from mate import deep_gemm
-+
-+        output = torch.empty(
-+            (a.shape[0], weight.shape[0]),
-+            dtype=out_dtype,
-+            device=a.device,
-+        )
-+        deep_gemm.bf16_gemm_nt(a, weight, output)
-+        return output
-+    if (
-+        current_platform.is_musa()
-+        or getattr(torch.version, "musa", None) is not None
-+        or a.device.type == "musa"
-+        or weight.device.type == "musa"
-+    ):
-+        return F.linear(a.to(out_dtype), weight.to(out_dtype))
-+    return torch.mm(a, weight.T, out_dtype=out_dtype)
-+
-+
-+def _musa_deepseek_v4_is_musa_tensor(tensor: torch.Tensor) -> bool:
-+    return (
-+        current_platform.is_musa()
-+        or getattr(torch.version, "musa", None) is not None
-+        or getattr(tensor.device, "type", None) == "musa"
-+    )
-+
-+
-+def _musa_deepseek_v4_qnorm_rope_kv_insert(
-+    q: torch.Tensor,
-+    kv: torch.Tensor,
-+    kv_cache: torch.Tensor,
-+    slot_mapping: torch.Tensor,
-+    positions: torch.Tensor,
-+    cos_sin_cache: torch.Tensor,
-+    padded_heads: int,
-+    eps: float,
-+    block_size: int,
-+) -> torch.Tensor:
-+    from vllm_musa import _custom_ops as _musa_custom_ops
-+
-+    active_slot_mapping = slot_mapping
-+    if slot_mapping.shape[0] > q.shape[0]:
-+        active_slot_mapping = slot_mapping[: q.shape[0]].contiguous()
-+
-+    return _musa_custom_ops.deepseek_v4_qnorm_rope_kv_insert(
-+        q,
-+        kv,
-+        kv_cache,
-+        active_slot_mapping,
-+        positions.contiguous(),
-+        cos_sin_cache,
-+        eps,
-+        block_size,
-+        padded_heads,
-+    )
-+
-+
- def _resolve_dsv4_kv_cache_dtype(
-     use_fp8_ds_mla_layout: bool,
-     kv_cache_dtype: str,
-@@ -128,6 +241,67 @@ def _resolve_dsv4_kv_cache_dtype(
+@@ -239,6 +241,67 @@ def _resolve_dsv4_kv_cache_dtype(
      return kv_cache_dtype, torch.bfloat16
  
  
@@ -439,7 +333,7 @@ index 4f756538fb..ee91253a23 100644
  class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
      """DeepseekV4 MLA attention layer.
  
-@@ -295,6 +469,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -406,6 +469,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          self.topk_indices_buffer = topk_indices_buffer
  
          self.indexer = None
@@ -463,78 +357,19 @@ index 4f756538fb..ee91253a23 100644
          if self.compress_ratio == 4:
              # Only C4A uses sparse attention and hence has indexer.
              # aux_stream_list[2] is free here (outer GEMMs joined) for the inner
-@@ -544,7 +735,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-         qr_scale: torch.Tensor | None,
-         kv_score: torch.Tensor,
-         indexer_kv_score: torch.Tensor,
--        indexer_weights: torch.Tensor,
-+        indexer_weights: torch.Tensor | None,
-         positions: torch.Tensor,
-         o_padded: "torch.Tensor | QuantizedActivation",
-     ) -> None:
-@@ -573,7 +764,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-         qr_scale: torch.Tensor | None,
-         kv_score: torch.Tensor,
-         indexer_kv_score: torch.Tensor,
--        indexer_weights: torch.Tensor,
-+        indexer_weights: torch.Tensor | None,
-         positions: torch.Tensor,
-         o_padded: "torch.Tensor | QuantizedActivation",
-     ) -> None:
-@@ -584,7 +775,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-         attn_metadata = get_forward_context().attn_metadata
-         indexer = self.indexer
-         compressor = self.compressor
--        aux_streams = self.aux_stream_list
-+        aux_streams = self.aux_stream_list if _musa_deepseek_v4_aux_overlap() else None
+@@ -707,6 +787,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+         index_q_scale: torch.Tensor | None = None
+         index_weights_out: torch.Tensor | None = None
  
-         def project_query_and_cache_kv() -> torch.Tensor:
-             q = self._wq_b_proj(qr, qr_scale).view(
-@@ -599,8 +790,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
++        if self.skip_topk:
++            # IndexCache: the preceding full C4A layer already filled this
++            # layer's top-k buffer, so the lightning indexer is skipped.
++            indexer = None
++
          # Keep Q projection and KV insertion on the default stream. The indexer
          # and MLA compressor use aux streams 0 and 1; aux 2 is internal to the
          # indexer.
--        if indexer is not None:
-+        if indexer is not None and not self.skip_topk:
-             assert compressor is not None
-+            assert indexer_kv_score is not None
-+            assert indexer_weights is not None
-             q, (indexer_inputs, _) = execute_in_parallel(
-                 project_query_and_cache_kv,
-                 [
-@@ -617,8 +810,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-                 ],
-                 self.ln_events[0],
-                 [self.ln_events[1], self.ln_events[2]],
--                [aux_streams[0], aux_streams[1]] if aux_streams is not None else None,
-+                [aux_streams[0], aux_streams[1]]
-+                if aux_streams is not None
-+                else None,
-                 enable=aux_streams is not None,
-+                use_stream_waits=current_platform.is_musa(),
-             )
-             index_q, index_q_scale, index_weights_out = indexer_inputs
-         elif compressor is not None:
-@@ -629,6 +825,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-                 self.ln_events[0],
-                 self.ln_events[1],
-                 aux_stream,
-+                use_stream_waits=current_platform.is_musa(),
-             )
-         else:
-             q = project_query_and_cache_kv()
-@@ -692,15 +889,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-             compressor = self.compressor
- 
-             def compressor_kv_score() -> torch.Tensor:
--                return torch.mm(
-+                return _musa_deepseek_v4_linear_out_dtype(
-                     hidden_states,
--                    compressor.fused_wkv_wgate.weight.T,
--                    out_dtype=torch.float32,
-+                    compressor.fused_wkv_wgate.weight,
-+                    torch.float32,
-                 )
+@@ -817,7 +902,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
  
              aux_fns[0] = compressor_kv_score
  
@@ -543,100 +378,3 @@ index 4f756538fb..ee91253a23 100644
              indexer = self.indexer
  
              def indexer_weights_proj() -> torch.Tensor:
-@@ -709,10 +906,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-                 return weights
- 
-             def indexer_compressor_kv_score() -> torch.Tensor:
--                return torch.mm(
-+                return _musa_deepseek_v4_linear_out_dtype(
-                     hidden_states,
--                    indexer.compressor.fused_wkv_wgate.weight.T,
--                    out_dtype=torch.float32,
-+                    indexer.compressor.fused_wkv_wgate.weight,
-+                    torch.float32,
-                 )
- 
-             aux_fns[1] = indexer_weights_proj
-@@ -724,8 +921,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-             self.ln_events[0],
-             self.ln_events[1:4],
-             aux_streams,
--            enable=hidden_states.shape[0]
--            <= envs.VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD,
-+            enable=(
-+                hidden_states.shape[0]
-+                <= envs.VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD
-+                and _musa_deepseek_v4_aux_overlap()
-+            ),
-+            use_stream_waits=current_platform.is_musa(),
-         )
- 
-         return qr_kv, kv_score, indexer_kv_score, indexer_weights
-@@ -789,6 +990,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-         cos_sin_cache = self.rotary_emb.cos_sin_cache
-         cache_dtype = swa_kv_cache.dtype
- 
-+        if _musa_deepseek_v4_is_musa_tensor(q):
-+            return _musa_deepseek_v4_qnorm_rope_kv_insert(
-+                q,
-+                kv,
-+                swa_kv_cache,
-+                swa_metadata.slot_mapping,
-+                positions.to(torch.int64),
-+                self.rotary_emb.cos_sin_cache,
-+                self.padded_heads,
-+                self.eps,
-+                swa_metadata.block_size,
-+            )
-+
-         # kv is unchanged; attention reads kv solely via swa_kv_cache.
-         if cache_dtype == torch.uint8:
-             # fp8_ds_mla UE8M0 paged path. Horizontally fused:
-@@ -1030,6 +1244,22 @@ class DeepseekV4Indexer(nn.Module):
-             use_fp4_cache=self.use_fp4_kv,
-         )
- 
-+        use_musa_native_indexer = False
-+        use_musa_materialized_prefill = False
-+        if current_platform.is_musa():
-+            from vllm_musa.optimization_contract import (
-+                OptimizationFeature,
-+                resolve_optimization_contract,
-+            )
-+
-+            optimization_contract = resolve_optimization_contract(vllm_config)
-+            use_musa_native_indexer = optimization_contract.prefers(
-+                OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER
-+            )
-+            use_musa_materialized_prefill = optimization_contract.prefers(
-+                OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER
-+            )
-+
-         self.indexer_op = SparseAttnIndexer(
-             self.k_cache,
-             self.quant_block_size,
-@@ -1042,6 +1272,8 @@ class DeepseekV4Indexer(nn.Module):
-             skip_k_cache_insert=True,
-             use_fp4_cache=self.use_fp4_kv,
-             compress_ratio=self.compress_ratio,
-+            use_musa_native_indexer=use_musa_native_indexer,
-+            use_musa_materialized_prefill=use_musa_materialized_prefill,
-         )
- 
-         # None on ROCm — maybe_execute_in_parallel falls back to sequential.
-@@ -1122,12 +1354,14 @@ class DeepseekV4Indexer(nn.Module):
-         if not skip_compressor:
-             # compressor returns None and writes K to the indexer KV cache; the
-             # join orders that write before indexer_op (skip_k_cache_insert=True).
-+            aux_stream = self.aux_stream if _musa_deepseek_v4_aux_overlap() else None
-             (q_quant, weights), _ = maybe_execute_in_parallel(
-                 wq_b_and_q_quant,
-                 lambda: compressor(compressed_kv_score, positions, rotary_emb),
-                 self.ln_events[0],
-                 self.ln_events[1],
--                self.aux_stream,
-+                aux_stream,
-+                use_stream_waits=current_platform.is_musa(),
-             )
-         else:
-             q_quant, weights = wq_b_and_q_quant()

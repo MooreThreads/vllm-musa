@@ -35,7 +35,9 @@ def test_flashmla_cache_pack_has_no_experiment_only_dispatch_gate():
 def test_flashmla_q_pad_is_written_in_the_fused_kernel():
     source = (ROOT / "csrc/musa/attention/deepseek_v4_cache_store.mu").read_text()
     patch = (
-        ROOT / "vllm_musa/patches/series" / "99-upstream/index-cache-dsv4.patch"
+        ROOT
+        / "vllm_musa/patches/series"
+        / "02-models/vllm/models/deepseek_v4/attention.py.patch"
     ).read_text()
     wrapper = (ROOT / "vllm_musa/_custom_ops.py").read_text()
 

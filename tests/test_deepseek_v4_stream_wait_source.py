@@ -7,7 +7,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STREAM_UTILS_PATCH = ROOT / (
     "vllm_musa/patches/series/00-foundation/vllm/utils/multi_stream_utils.py.patch"
 )
-ATTN_PATCH = ROOT / ("vllm_musa/patches/series/99-upstream/index-cache-dsv4.patch")
+ATTN_PATCH = ROOT / (
+    "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
+)
 
 
 def test_dsv4_musa_overlap_uses_stream_waits() -> None:

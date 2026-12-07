@@ -5,7 +5,7 @@ SERIES = ROOT / "vllm_musa" / "patches" / "series"
 INDEXER_PATCH = (
     SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
-ATTENTION_PATCH = SERIES / "99-upstream/index-cache-dsv4.patch"
+ATTENTION_PATCH = SERIES / "02-models/vllm/models/deepseek_v4/attention.py.patch"
 
 
 def test_dsv4_native_indexer_does_not_select_metadata_only_recent_path() -> None:
