@@ -94,6 +94,7 @@ def _dsv4_rope_kv_insert_kernel(
     GROUP: tl.constexpr,
     TOKEN_BYTES: tl.constexpr,
     SCALE_BYTES: tl.constexpr,
+    KV_ONLY: tl.constexpr = False,
 ):
     HEAD_DIM: tl.constexpr = NOPE_DIM + 2 * HALF_ROPE
     PAIRS: tl.constexpr = HEAD_DIM // 2
@@ -104,7 +105,7 @@ def _dsv4_rope_kv_insert_kernel(
     pair = tl.arange(0, PAIRS)
     rope_pair = pair >= NOPE_DIM // 2
 
-    if head_block == KV_BLOCK:
+    if KV_ONLY or head_block == KV_BLOCK:
         slot = tl.load(slot_ptr + t, mask=t < num_slots, other=-1).to(tl.int64)
         if (slot >= 0) & (slot < cache_slots):
             block = slot // block_size
@@ -184,6 +185,23 @@ def _dsv4_rope_kv_insert_kernel(
             tl.store(out, zeros, mask=out_mask)
 
 
+def _cache_storage_fits(kv_cache: torch.Tensor, cache_block_size: int) -> bool:
+    if cache_block_size <= 0:
+        return False
+    if kv_cache.shape[0] == 0:
+        return True
+    storage = kv_cache.untyped_storage()
+    cache_offset = kv_cache.storage_offset()
+    required_bytes = (kv_cache.shape[0] - 1) * kv_cache.stride(0) + cache_block_size * (
+        _TOKEN_BYTES + _SCALE_BYTES
+    )
+    return (
+        kv_cache.numel() > 0
+        and cache_offset >= 0
+        and required_bytes <= storage.nbytes() - cache_offset
+    )
+
+
 def rope_kv_insert_supported(
     q: torch.Tensor,
     kv: torch.Tensor,
@@ -217,6 +235,7 @@ def rope_kv_insert_supported(
         and kv.is_contiguous()
         and kv_cache.dtype == torch.uint8
         and kv_cache.dim() >= 3
+        and cache_block_size > 0
         and kv_cache.shape[1] == cache_block_size
         and kv_cache.stride(-1) == 1
         and kv_cache.stride(0) >= cache_block_size * (_TOKEN_BYTES + _SCALE_BYTES)
@@ -232,6 +251,7 @@ def rope_kv_insert_supported(
         and cos_sin_cache.dim() == 2
         and cos_sin_cache.shape[1] == _ROPE_DIM
         and cos_sin_cache.is_contiguous()
+        and _cache_storage_fits(kv_cache, cache_block_size)
     )
 
 
@@ -261,6 +281,7 @@ def kv_rope_insert_only_supported(
         and kv.is_contiguous()
         and kv_cache.dtype == torch.uint8
         and kv_cache.dim() >= 3
+        and cache_block_size > 0
         and kv_cache.shape[1] == cache_block_size
         and kv_cache.stride(-1) == 1
         and kv_cache.stride(0) >= cache_block_size * (_TOKEN_BYTES + _SCALE_BYTES)
@@ -276,6 +297,7 @@ def kv_rope_insert_only_supported(
         and cos_sin_cache.dim() == 2
         and cos_sin_cache.shape[1] == _ROPE_DIM
         and cos_sin_cache.is_contiguous()
+        and _cache_storage_fits(kv_cache, cache_block_size)
     )
 
 
@@ -307,7 +329,7 @@ def kv_rope_insert_only(
         cache_block_size,
         kv_cache.stride(0),
         cos_sin_cache.stride(0),
-        1e-6,
+        0.0,
         APPLY_NORM=False,
         IN_HEADS=0,
         OUT_HEADS=0,
@@ -318,6 +340,7 @@ def kv_rope_insert_only(
         GROUP=_QUANT_GROUP,
         TOKEN_BYTES=_TOKEN_BYTES,
         SCALE_BYTES=_SCALE_BYTES,
+        KV_ONLY=True,
         num_warps=num_warps,
     )
 

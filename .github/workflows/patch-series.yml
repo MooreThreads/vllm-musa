@@ -151,6 +151,7 @@ jobs:
       - name: Check applied-tree source, sparse-indexer, and mHC contracts
         run: |
           python -m pytest -q tests/test_*source.py \
+            tests/test_deepseek_pcp.py tests/test_request_token_staging.py \
             tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
             tests/test_deep_select_musa.py tests/test_mhc_delayed_fusion.py \
             tests/test_deepseek_v41_mhc_first_layer.py

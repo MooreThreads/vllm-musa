@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/sparse_attn_indexer.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
 ---
- .../layers/sparse_attn_indexer.py             | 2094 ++++++++++++++++-
- 1 file changed, 2038 insertions(+), 56 deletions(-)
+ .../layers/sparse_attn_indexer.py             | 2098 ++++++++++++++++-
+ 1 file changed, 2042 insertions(+), 56 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 935e4c0d2d..db493db2ac 100644
+index 935e4c0d2d..37cc0c91fb 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
 @@ -2,63 +2,1927 @@
@@ -2010,7 +2010,7 @@ index 935e4c0d2d..db493db2ac 100644
 +        current_platform.is_out_of_tree()
 +        and current_platform.is_musa()
 +        and candidate_blocks is not None
-+        and not use_pcp
++        and dcp_world_size == 1
 +    ):
 +        from vllm_musa.kernels.sparse_mqa import try_candidate_indexer
 +        from vllm_musa.kernels.sparse_mqa_dispatch import candidate_path_enabled
@@ -2087,7 +2087,7 @@ index 935e4c0d2d..db493db2ac 100644
              return self.forward_cuda(hidden_states, q_quant, k, weights)
          elif current_platform.is_rocm():
              if self.use_pcp and self.dcp_world_size > 1:
-@@ -1059,6 +2974,73 @@ class SparseAttnIndexer(CustomOp):
+@@ -1059,6 +2974,77 @@ class SparseAttnIndexer(CustomOp):
              return self.forward_hip(hidden_states, q_quant, k, weights)
          elif current_platform.is_cpu():
              return self.forward_cpu(hidden_states, q_quant, k, weights)
@@ -2112,6 +2112,10 @@ index 935e4c0d2d..db493db2ac 100644
 +                == "1"
 +            )
 +        ):
++            if getattr(self, "dcp_world_size", 1) > 1:
++                raise NotImplementedError(
++                    "The MUSA sparse-indexer native path does not support DCP."
++                )
 +            attn_metadata = get_forward_context().attn_metadata
 +            if attn_metadata is None:
 +                return self.topk_indices_buffer

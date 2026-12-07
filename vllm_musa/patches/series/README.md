@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **168 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **168 patches** (+ **11 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -25,9 +25,10 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
 - `02-models/` (40 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (3 PR entries): multi-file upstream vLLM cherry-picks
-  predating `VLLM_COMMIT`, automatically dropped on pin bumps once present
-  upstream.
+- `99-upstream/` (11 entries): multi-file upstream vLLM cherry-picks (and
+  MUSA follow-up adaptations on files owned by those cherry-picks)
+  predating `VLLM_COMMIT`, automatically dropped or reviewed on pin bumps once
+  present upstream.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
@@ -209,3 +210,11 @@ commits directly), then verify with
 | `99-upstream/pp-shared-indexer-topk.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pp-shared-indexer-topk.patch`) |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
+| `99-upstream/pcp-align-moe-routing-padding.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pcp-align-moe-routing-padding.patch`) |
+| `99-upstream/dsv41-keep-moe-routing-rows-replay.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/dsv41-keep-moe-routing-rows-replay.patch`) |
+| `99-upstream/pcp-deepseek-v41-flash.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pcp-deepseek-v41-flash.patch`) |
+| `99-upstream/pcp-dsv41-apc-encoder-swa-replay.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pcp-dsv41-apc-encoder-swa-replay.patch`) |
+| `99-upstream/dsv41-preserve-scoring-rows-replay.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/dsv41-preserve-scoring-rows-replay.patch`) |
+| `99-upstream/pcp-dsv41-decoder-swa-replay-apc.patch` | `99-upstream` | Upstream cherry-pick with MUSA pin conflict resolution (`99-upstream/pcp-dsv41-decoder-swa-replay-apc.patch`) |
+| `99-upstream/musa-pcp-deepseek-v41-kv-insert.patch` | `99-upstream` | MUSA follow-up adaptation for native DeepSeek-V4.1 PCP KV publication and replay context routing |
+| `99-upstream/musa-pcp-deepseek-v41-tests.patch` | `99-upstream` | MUSA follow-up adaptation routing native DeepSeek-V4.1 PCP regression tests to MUSA |
