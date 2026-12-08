@@ -134,8 +134,9 @@ class MusaW4AFp8MoEMethod(FusedMoEMethodBase):
                 Parameter(scales, requires_grad=False),
             )
         logger.info_once(
-            "MUSA W4AFP8: MATE S4FP8 masked/ragged MUBIN; dynamic per-token "
-            "FP8 activations, packed signed INT4 weights, BF16 group128 scales. "
+            "MUSA W4AFP8: MATE S4FP8 masked MUTLASS / ragged MUBIN "
+            "(dynamic FP8 activations, policy-gated group128 / per-token scales), "
+            "packed signed INT4 weights, BF16 group128 scales. "
             "Checkpoint input_scale placeholders are not used for dynamic quantization."
         )
 

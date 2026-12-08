@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/renderers/registry.py
+
+Musa-Series: 01-components/vllm/renderers/registry.py.patch
+---
+ vllm/renderers/registry.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/vllm/renderers/registry.py b/vllm/renderers/registry.py
+index 740c2023b2..f175235f3b 100644
+--- a/vllm/renderers/registry.py
++++ b/vllm/renderers/registry.py
+@@ -28,6 +28,7 @@ _VLLM_RENDERERS = {
+     "kimi_audio": ("hf", "HfRenderer"),
+     "kimi_k3": ("kimi_k3", "KimiK3Renderer"),
+     "mistral": ("mistral", "MistralRenderer"),
++    "qwen4": ("qwen4", "Qwen4Renderer"),
+     "terratorch": ("terratorch", "TerratorchRenderer"),
+     "inkling": ("inkling", "InklingRenderer"),
+ }

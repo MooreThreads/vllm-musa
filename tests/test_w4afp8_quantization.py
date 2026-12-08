@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -303,6 +304,8 @@ def test_model_resolves_int4_despite_checkpoint_fp4_placeholder(implementation):
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "_resolve_expert_dtype"
     ]
+    if not tree.body:
+        pytest.skip("requires the MUSA patch series applied to third_party/vllm")
     namespace = {}
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
     config_type, _ = implementation
@@ -316,12 +319,35 @@ def test_model_resolves_int4_despite_checkpoint_fp4_placeholder(implementation):
 def kernel_entrypoint():
     path = ROOT / "vllm_musa/kernels/w4afp8_moe.py"
     tree = ast.parse(path.read_text())
+    helpers = {
+        "w4afp8_moe",
+        "_scratch_specs",
+        "_masked_workspace",
+        "_scratch_views",
+        "_workspace_manager",
+    }
     tree.body = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "w4afp8_moe"
+        if isinstance(node, ast.FunctionDef) and node.name in helpers
     ]
-    namespace = {"torch": torch}
+    from math import prod
+
+    from vllm_musa.kernels.w4afp8_policy import (
+        _masked_capacity,
+        _max_masked_routes,
+        _use_group128,
+    )
+
+    namespace = {
+        "torch": torch,
+        "prod": prod,
+        "logger": logging.getLogger("vllm_musa.kernels.w4afp8_moe"),
+        "_masked_capacity": _masked_capacity,
+        "_max_masked_routes": _max_masked_routes,
+        "_use_group128": _use_group128,
+        "is_workspace_manager_initialized": lambda: False,
+    }
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
     return namespace["w4afp8_moe"]
 
@@ -342,9 +368,17 @@ def test_empty_kernel_input_does_not_require_mate_or_launch(kernel_entrypoint):
 
 @pytest.fixture
 def stubbed_kernel_entrypoint(kernel_entrypoint, monkeypatch):
-    class NoOpKernel:
+    launches = []
+
+    class RecordingKernel:
+        def __init__(self, name):
+            self.name = name
+
         def __getitem__(self, grid):
-            return lambda *args, **kwargs: None
+            def _launch(*args, **kwargs):
+                launches.append((self.name, grid, args, kwargs))
+
+            return _launch
 
     gemm = ModuleType("mate.gemm")
     calls = []
@@ -372,11 +406,15 @@ def stubbed_kernel_entrypoint(kernel_entrypoint, monkeypatch):
     for name in (
         "_initialize_ragged_indices",
         "_assign_expert_rows",
+        "_quantize_tokens_group128",
+        "_quantize_and_scatter_small",
+        "_quantize_tokens_per_row",
         "_scatter_quantized_rows",
         "_swiglu_quantized_rows",
         "_combine_expert_rows",
     ):
-        monkeypatch.setitem(kernel_entrypoint.__globals__, name, NoOpKernel())
+        monkeypatch.setitem(kernel_entrypoint.__globals__, name, RecordingKernel(name))
+    kernel_entrypoint.launches = launches
     return kernel_entrypoint, calls
 
 
@@ -403,43 +441,179 @@ def test_output_allocation_is_contiguous_for_transposed_input(
 
 
 @pytest.mark.parametrize(
-    "tokens,topk,backend,capacity",
+    "experts,tokens,topk,backend,capacity",
     [
-        (1, 6, "auto", 8),
-        (16, 2, "auto", 32),
-        (33, 1, "auto", 128),
-        (17, 2, "auto", 128),
-        (64, 2, "auto", 128),
-        (65, 2, "mubin", None),
+        (1, 1, 1, "mutlass", 4),
+        (1, 1, 6, "mutlass", 8),
+        (1, 16, 2, "mutlass", 32),
+        (1, 33, 1, "mutlass", 64),
+        (1, 17, 2, "mutlass", 64),
+        (1, 64, 2, "mutlass", 128),
+        (5, 160, 1, "mutlass", 160),
+        (5, 161, 1, "mubin", None),
+        (96, 192, 1, "mutlass", 192),
+        (96, 193, 1, "mubin", None),
+        (48, 15, 6, "mutlass", 96),
+        (48, 40, 6, "mutlass", 256),
+        (48, 64, 6, "mutlass", 384),
+        (48, 65, 6, "mubin", None),
+        (48, 128, 6, "mubin", None),
+        (1, 65, 2, "mubin", None),
+        (4, 65, 2, "mubin", None),
     ],
 )
 def test_small_masked_capacity_and_backend_preserve_large_paths(
-    stubbed_kernel_entrypoint, tokens, topk, backend, capacity
+    stubbed_kernel_entrypoint, experts, tokens, topk, backend, capacity
 ):
     kernel_entrypoint, calls = stubbed_kernel_entrypoint
+    hidden, intermediate = 256, 384
     kernel_entrypoint(
-        torch.empty(tokens, 128, dtype=torch.bfloat16),
-        torch.empty(1, 256, 64, dtype=torch.int8),
-        torch.empty(1, 128, 64, dtype=torch.int8),
-        torch.ones(1, 256, 1, dtype=torch.bfloat16),
-        torch.ones(1, 128, 1, dtype=torch.bfloat16),
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+    )
+
+    routes = tokens * topk
+    expected_per_expert = (routes + experts - 1) // experts
+    assert len(calls) == 2
+    expected_dims = (hidden, intermediate)
+    for (arguments, options), dim in zip(calls, expected_dims):
+        assert options["backend"] == backend
+        if capacity is None:
+            assert arguments[0][0].ndim == 2
+            assert options["alignment_m"] == 128
+            assert options["a_quant_recipe"] == (1, -1)
+        else:
+            scale_a = arguments[0][1]
+            assert arguments[0][0].shape[:2] == (experts, capacity)
+            assert options["expect_tokens"] == expected_per_expert
+            if dim <= 256:
+                assert options["a_quant_recipe"] == (1, 128)
+                assert scale_a.shape == (experts, capacity, dim // 128)
+                assert scale_a.stride(1) == 1
+            else:
+                assert options["a_quant_recipe"] == (1, -1)
+                assert scale_a.shape == (experts, capacity, 1)
+                assert scale_a.stride(-1) == 1
+            assert (capacity * 4) % 16 == 0
+
+
+@pytest.mark.parametrize("verify_group128", [False, True], ids=["default", "group128"])
+def test_model_dimensions_masked_gemm_scales(
+    stubbed_kernel_entrypoint, monkeypatch, verify_group128
+):
+    kernel_entrypoint, calls = stubbed_kernel_entrypoint
+    if verify_group128:
+        # Exercise the candidate recipe without changing the serving policy.
+        monkeypatch.setitem(
+            kernel_entrypoint.__globals__, "_use_group128", lambda cap, k: cap > 0
+        )
+    experts, tokens, topk, hidden, intermediate = 48, 5, 6, 5120, 2304
+    kernel_entrypoint(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
         torch.full((tokens, topk), 1.0 / topk),
         torch.zeros(tokens, topk, dtype=torch.int32),
     )
 
     assert len(calls) == 2
-    for arguments, options in calls:
-        assert options["backend"] == backend
-        if capacity is None:
-            assert arguments[0][0].ndim == 2
-            assert options["alignment_m"] == 128
-        else:
-            assert arguments[0][0].shape[:2] == (1, capacity)
-            assert options["expect_tokens"] == tokens * topk
+    for (arguments, options), k in zip(calls, (hidden, intermediate), strict=True):
+        assert options["backend"] == "mutlass"
+        assert options["a_quant_recipe"] == (1, 128 if verify_group128 else -1)
+        scales = arguments[0][1]
+        assert scales.shape == (experts, 32, k // 128 if verify_group128 else 1)
+        if verify_group128:
+            assert scales.stride() == (32 * (k // 128), 1, 32)
+
+
+def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    kernel_entrypoint, _ = stubbed_kernel_entrypoint
+    zeros_shapes = []
+    real_zeros = torch.zeros
+
+    def tracked_zeros(*args, **kwargs):
+        result = real_zeros(*args, **kwargs)
+        zeros_shapes.append(tuple(result.shape))
+        return result
+
+    monkeypatch.setattr(torch, "zeros", tracked_zeros)
+    tokens, topk, experts, hidden, intermediate = 5, 6, 48, 5120, 2304
+    routes = tokens * topk
+    kernel_entrypoint(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+    )
+
+    launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
+    assert launch_grids["_quantize_and_scatter_small"] == (routes,)
+    assert "_scatter_quantized_rows" not in launch_grids
+    assert launch_grids["_swiglu_quantized_rows"] == (routes,)
+    assert "_initialize_ragged_indices" not in launch_grids
+    assert zeros_shapes == [(tokens, topk), (experts,)]
+
+
+def test_ragged_glue_eliminates_ones_and_zero_fills(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    kernel_entrypoint, _ = stubbed_kernel_entrypoint
+    zeros_shapes = []
+    ones_shapes = []
+    real_zeros = torch.zeros
+    real_ones = torch.ones
+
+    def tracked_zeros(*args, **kwargs):
+        result = real_zeros(*args, **kwargs)
+        zeros_shapes.append(tuple(result.shape))
+        return result
+
+    def tracked_ones(*args, **kwargs):
+        result = real_ones(*args, **kwargs)
+        ones_shapes.append(tuple(result.shape))
+        return result
+
+    monkeypatch.setattr(torch, "zeros", tracked_zeros)
+    monkeypatch.setattr(torch, "ones", tracked_ones)
+    tokens, topk, experts, hidden, intermediate = 200, 6, 48, 512, 256
+    gateup_scale = real_ones(
+        experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16
+    )
+    down_scale = real_ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16)
+    topk_ids = real_zeros(tokens, topk, dtype=torch.int32)
+    kernel_entrypoint(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        gateup_scale,
+        down_scale,
+        torch.full((tokens, topk), 1.0 / topk),
+        topk_ids,
+    )
+
+    launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
+    assert "_initialize_ragged_indices" in launch_grids
+    assert launch_grids["_quantize_tokens_per_row"] == (tokens,)
+    assert launch_grids["_scatter_quantized_rows"] == (tokens * topk,)
+    assert launch_grids["_swiglu_quantized_rows"] == (tokens * topk,)
+    assert ones_shapes == []
+    assert zeros_shapes == [(experts,), (experts + 1,)]
 
 
 @pytest.mark.parametrize(
-    "experts,routes", [(256, 129), (512, 130), (2, 129), (48, 384)]
+    "experts,routes", [(256, 129), (512, 130), (2, 129), (48, 769)]
 )
 def test_ragged_capacity_bounds_only_potentially_active_experts(
     stubbed_kernel_entrypoint, experts, routes
@@ -475,8 +649,15 @@ def test_ragged_capacity_bounds_only_potentially_active_experts(
 @pytest.mark.parametrize(
     "kernel_name,index_name",
     [
+        ("_quantize_tokens_group128", "token"),
+        ("_quantize_and_scatter_small", "route"),
+        ("_quantize_and_scatter_small", "token"),
+        ("_quantize_and_scatter_small", "destination"),
+        ("_quantize_tokens_per_row", "token"),
         ("_scatter_quantized_rows", "route"),
+        ("_scatter_quantized_rows", "token"),
         ("_scatter_quantized_rows", "destination"),
+        ("_swiglu_quantized_rows", "route"),
         ("_swiglu_quantized_rows", "row"),
         ("_combine_expert_rows", "token"),
         ("_combine_expert_rows", "source"),
@@ -522,3 +703,94 @@ def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
     assert "ragged_moe_gemm_mixed_dtype" in names
     assert "masked_moe_gemm_mixed_dtype" in names
     assert "GemmMixedDType" in names
+
+
+def test_ragged_profile_reserves_masked_workspace_before_lock(
+    stubbed_kernel_entrypoint, monkeypatch, caplog
+):
+    run, calls = stubbed_kernel_entrypoint
+    resources = {}
+    locked = False
+
+    def get_persistent_resource(key, factory):
+        if key not in resources:
+            assert not locked, "late workspace allocation"
+            resources[key] = factory()
+        return resources[key]
+
+    manager = SimpleNamespace(
+        get_persistent_resource=get_persistent_resource,
+        get_simultaneous=lambda *specs: [
+            torch.empty(shape, dtype=dtype) for shape, dtype in specs
+        ],
+    )
+    monkeypatch.setitem(run.__globals__, "_workspace_manager", lambda: manager)
+    experts, hidden, intermediate, topk = 4, 384, 256, 6
+    weights = (
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+    )
+
+    def execute(tokens):
+        run(
+            torch.empty(tokens, hidden, dtype=torch.bfloat16),
+            *weights,
+            torch.ones(tokens, topk),
+            torch.zeros(tokens, topk, dtype=torch.int32),
+        )
+
+    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.w4afp8_moe")
+    execute(257)
+    assert calls[-1][1]["backend"] == "mubin"
+    assert len(resources) == 1
+    locked = True
+    ptrs = []
+    for tokens in (1, 15, 21, 1):
+        execute(tokens)
+        assert calls[-1][1]["backend"] == "mutlass"
+        gateup_x, gateup_scale = calls[-2][0][0]
+        ptrs.append(gateup_x.data_ptr())
+        assert torch.all(gateup_scale == 1)
+    assert len(set(ptrs)) == 1
+    views = next(iter(resources.values()))
+    nbytes = views[0].untyped_storage().nbytes()
+    records = [r for r in caplog.records if r.name == "vllm_musa.kernels.w4afp8_moe"]
+    assert len(records) == 1
+    assert records[0].args == (
+        nbytes,
+        nbytes / (1 << 20),
+        torch.device("cpu"),
+        4,
+        128,
+        512,
+    )
+
+
+def test_masked_workspace_handles_large_topk_exceeding_128(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    run, calls = stubbed_kernel_entrypoint
+    resources = {}
+    manager = SimpleNamespace(
+        get_persistent_resource=lambda key, factory: resources.setdefault(
+            key, factory()
+        ),
+        get_simultaneous=lambda *specs: [
+            torch.empty(shape, dtype=dtype) for shape, dtype in specs
+        ],
+    )
+    monkeypatch.setitem(run.__globals__, "_workspace_manager", lambda: manager)
+    experts, hidden, intermediate, topk = 2, 256, 256, 128
+    run(
+        torch.empty(1, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.ones(1, topk),
+        torch.zeros(1, topk, dtype=torch.int32),
+    )
+    assert calls[-1][1]["backend"] == "mutlass"
+    assert calls[-1][0][0][0].shape == (experts, 128, intermediate)

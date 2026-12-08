@@ -94,7 +94,8 @@ VENDOR_LABELS = {
 VENDOR_BLURB = {
     "qwen": "Dense, MoE and vision-language Qwen checkpoints on one to eight "
     "S5000 GPUs.",
-    "qwen-image": "Text-to-image diffusion served through vLLM-Omni on a single S5000.",
+    "qwen-image": "Text-to-image and image-editing diffusion served through "
+    "vLLM-Omni on a single S5000.",
     "deepseek": "MLA/MoE DeepSeek deployments, including multi-node and "
     "PD-disaggregated profiles.",
     "glm": "GLM serving topologies with PP2, full-decode graphs and "

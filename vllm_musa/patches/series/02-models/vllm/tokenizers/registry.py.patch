@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/tokenizers/registry.py
 
 Musa-Series: 02-models/vllm/tokenizers/registry.py.patch
 ---
- vllm/tokenizers/registry.py | 10 ++++++++++
- 1 file changed, 10 insertions(+)
+ vllm/tokenizers/registry.py | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
 
 diff --git a/vllm/tokenizers/registry.py b/vllm/tokenizers/registry.py
-index ef092239c5..17f1ae85ac 100644
+index ef092239c5..31bc15db6c 100644
 --- a/vllm/tokenizers/registry.py
 +++ b/vllm/tokenizers/registry.py
 @@ -34,6 +34,16 @@ logger = init_logger(__name__)
@@ -29,3 +29,11 @@ index ef092239c5..17f1ae85ac 100644
      "internlm2",
      "step3_vl",
      "step3p7",
+@@ -51,6 +61,7 @@ _VLLM_TOKENIZERS = {
+     "hf": ("hf", "CachedHfTokenizer"),
+     "kimi_audio": ("kimi_audio", "KimiAudioTokenizer"),
+     "kimi_k3": ("hf", "CachedHfTokenizer"),
++    "qwen4": ("hf", "CachedHfTokenizer"),
+     "mistral": ("mistral", "MistralTokenizer"),
+     # Inkling uses the plain HF tokenizer for token operations; the "inkling"
+     # mode exists to select the InklingRenderer, which renders chat to

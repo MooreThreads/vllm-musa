@@ -72,6 +72,7 @@
 01-components/tests/kernels/quantization/test_triton_w4a16.py.patch
 01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch
 01-components/vllm/config/kernel.py.patch
+01-components/vllm/config/model.py.patch
 01-components/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py.patch
 01-components/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py.patch
 01-components/vllm/ir/ops/__init__.py.patch
@@ -106,6 +107,15 @@
 01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch
 01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch
 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
+01-components/vllm/parser/engine/registered_adapters.py.patch
+01-components/vllm/parser/qwen4.py.patch
+01-components/vllm/reasoning/__init__.py.patch
+01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch
+01-components/vllm/renderers/qwen4.py.patch
+01-components/vllm/renderers/registry.py.patch
+01-components/vllm/tool_parsers/__init__.py.patch
+01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
+01-components/vllm/transformers_utils/config.py.patch
 01-components/vllm/utils/deep_gemm.py.patch
 01-components/vllm/v1/attention/backends/gdn_attn.py.patch
 01-components/vllm/v1/attention/backends/mamba_attn.py.patch
@@ -133,6 +143,7 @@
 01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch
 
 # 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)
+02-models/vllm/model_executor/models/config.py.patch
 02-models/vllm/model_executor/models/deepseek_ocr.py.patch
 02-models/vllm/model_executor/models/deepseek_v2.py.patch
 02-models/vllm/model_executor/models/paddleocr_vl.py.patch
@@ -140,6 +151,7 @@
 02-models/vllm/model_executor/models/qwen3_5.py.patch
 02-models/vllm/model_executor/models/qwen3_moe.py.patch
 02-models/vllm/model_executor/models/qwen3_next.py.patch
+02-models/vllm/model_executor/models/registry.py.patch
 02-models/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py.patch
 02-models/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py.patch
 02-models/vllm/models/deepseek_v32/common/kernels.py.patch

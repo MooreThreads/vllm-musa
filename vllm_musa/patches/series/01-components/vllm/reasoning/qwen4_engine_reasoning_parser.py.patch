@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/reasoning/qwen4_engine_reasoning_parser.py
+
+Musa-Series: 01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch
+---
+ vllm/reasoning/qwen4_engine_reasoning_parser.py | 6 ++++++
+ 1 file changed, 6 insertions(+)
+ create mode 100644 vllm/reasoning/qwen4_engine_reasoning_parser.py
+
+diff --git a/vllm/reasoning/qwen4_engine_reasoning_parser.py b/vllm/reasoning/qwen4_engine_reasoning_parser.py
+new file mode 100644
+index 0000000000..1869ec00b5
+--- /dev/null
++++ b/vllm/reasoning/qwen4_engine_reasoning_parser.py
+@@ -0,0 +1,6 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++from vllm.parser.engine.registered_adapters import Qwen4ParserReasoningAdapter
++
++__all__ = ["Qwen4ParserReasoningAdapter"]

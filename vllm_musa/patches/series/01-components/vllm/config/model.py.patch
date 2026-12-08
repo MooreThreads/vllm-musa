@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/config/model.py
+
+Musa-Series: 01-components/vllm/config/model.py.patch
+---
+ vllm/config/model.py | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/vllm/config/model.py b/vllm/config/model.py
+index 87759f4606..2cd3a7b3a6 100644
+--- a/vllm/config/model.py
++++ b/vllm/config/model.py
+@@ -740,6 +740,8 @@ class ModelConfig:
+                 self.tokenizer_mode = "kimi_audio"
+             elif arch == "KimiK3ForConditionalGeneration":
+                 self.tokenizer_mode = "kimi_k3"
++            elif arch == "Qwen4MoeForConditionalGeneration":
++                self.tokenizer_mode = "qwen4"
+             elif arch == "DeepseekV32ForCausalLM":
+                 self.tokenizer_mode = "deepseek_v32"
+             elif arch in (

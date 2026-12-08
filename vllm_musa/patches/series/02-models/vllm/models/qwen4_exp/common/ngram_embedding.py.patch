@@ -5,14 +5,39 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/common/ngram_embedding.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/common/ngram_embedding.py.patch
 ---
- vllm/models/qwen4_exp/common/ngram_embedding.py | 7 +++++--
- 1 file changed, 5 insertions(+), 2 deletions(-)
+ .../models/qwen4_exp/common/ngram_embedding.py | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/common/ngram_embedding.py b/vllm/models/qwen4_exp/common/ngram_embedding.py
-index 85a382c5ec..cdd3c40e08 100644
+index 85a382c5ec..6e665e4226 100644
 --- a/vllm/models/qwen4_exp/common/ngram_embedding.py
 +++ b/vllm/models/qwen4_exp/common/ngram_embedding.py
-@@ -376,9 +376,9 @@ class Qwen4ExpPLEDeviceEmbedding(Qwen4ExpPLEEmbedding):
+@@ -19,6 +19,7 @@ from vllm.compilation.breakable_cudagraph import eager_break_during_capture
+ from vllm.distributed import get_dp_group, get_etp_group, get_tp_group
+ from vllm.forward_context import DPMetadata, get_forward_context
+ from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.model_executor.layers.quantization.base_config import (
+     QuantizationConfig,
+     QuantizeMethodBase,
+@@ -236,7 +237,15 @@ class Qwen4ExpPLEEmbeddingMethod(QuantizeMethodBase):
+         raise NotImplementedError("PLE weights only support embedding lookup")
+ 
+     def embedding(self, layer: nn.Module, input_: torch.Tensor) -> torch.Tensor:
+-        return F.embedding(input_, layer.weight)
++        weight = layer.weight
++        if weight.dtype == torch.float8_e4m3fn and current_platform.is_musa():
++            # MUSA has no FP8 index_select kernel. Gather the table as raw
++            # bytes and reinterpret the result, which keeps the resident FP8
++            # table intact instead of materializing a BF16 copy.
++            return F.embedding(input_, weight.view(torch.uint8)).view(
++                torch.float8_e4m3fn
++            )
++        return F.embedding(input_, weight)
+ 
+     @abstractmethod
+     def dequantize(
+@@ -376,9 +385,9 @@ class Qwen4ExpPLEDeviceEmbedding(Qwen4ExpPLEEmbedding):
  
  @triton.jit
  def _lookup_ple_embedding_from_pinned_kernel(
@@ -24,7 +49,7 @@ index 85a382c5ec..cdd3c40e08 100644
      row_bytes,
      tp_vocab_start,
      tp_vocab_end,
-@@ -388,7 +388,10 @@ def _lookup_ple_embedding_from_pinned_kernel(
+@@ -388,7 +397,10 @@ def _lookup_ple_embedding_from_pinned_kernel(
  
      Byte pointers keep the storage dtype out of the kernel signature, so
      dtypes Triton cannot lower on the GPU (FP8 E4M3FN before SM89) still work.

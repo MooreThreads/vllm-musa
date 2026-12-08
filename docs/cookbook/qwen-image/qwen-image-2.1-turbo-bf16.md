@@ -2,10 +2,11 @@
 
 ## Overview
 
-Qwen-Image-2.1-Turbo is a distilled checkpoint that carries its own 8-entry
-`sample_sigmas` schedule in `model_index.json`. It reaches an image in 8
-denoising steps instead of 20. The saving is the step count: the per-step cost is
-unchanged.
+Qwen-Image-2.1-Turbo is a distilled text-to-image and image-editing checkpoint
+that carries its own 8-entry `sample_sigmas` schedule in `model_index.json`. One
+`vllm serve` instance answers both `POST /v1/images/generations` and
+`POST /v1/images/edits` in 8 denoising steps instead of 20. The saving is the
+step count: the per-step cost is unchanged.
 
 > [!TIP]
 > Treat Turbo as a different model rather than a faster setting: its output is
@@ -20,9 +21,10 @@ unchanged.
 | Precision | BF16 |
 | Tensor parallelism | TP1 |
 | Denoising steps | 8, from the checkpoint's own `sample_sigmas` |
-| Resolution | 1024x1024 |
+| Resolution | 1024x1024 (or `auto` from input on image edits) |
 | Guidance | `true_cfg_scale` 1.0 |
-| Endpoint | `POST /v1/images/generations` |
+| VAE fast path | `channels_last` decode, `lossless` encode (default) |
+| Endpoints | `POST /v1/images/generations`, `POST /v1/images/edits` |
 
 ## Validation
 
@@ -35,12 +37,18 @@ unchanged.
 
 ## Launching the server
 
+One server handles both text-to-image and image-editing traffic. Add
+`--max-num-seqs 1` (and `--vae-use-tiling` if needed) when serving requests with
+many high-resolution reference images on a single card; see
+[the BF16 recipe's configuration notes](qwen-image-2.1-bf16.md#configuration-notes).
+
 ```bash
 export TORCHINDUCTOR_COMPILE_THREADS=1
 export MUSA_VISIBLE_DEVICES=0
 
 vllm serve /models/Qwen-Image-2.1-Turbo --omni \
   --host 0.0.0.0 \
+  --vae-fast-path channels_last \
   --port 8000
 ```
 
@@ -56,6 +64,27 @@ curl -s -X POST http://localhost:8000/v1/images/generations \
     "true_cfg_scale": 1.0
   }' | python3 -c 'import base64,json,sys; open("latte.png","wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
 ```
+
+## Editing an image
+
+Send one or more reference images (up to 10; repeat `-F image=@...` for
+multi-image edits) to `POST /v1/images/edits` on the same server. As with
+text-to-image on Turbo, omit `num_inference_steps` and keep `true_cfg_scale=1.0`
+so the checkpoint's distilled 8-step `sample_sigmas` schedule runs unchanged:
+
+```bash
+curl -s -X POST http://localhost:8000/v1/images/edits \
+  -F 'image=@latte.png' \
+  -F 'prompt=place a warm croissant on a small plate beside the cup and add soft rain on a window behind it' \
+  -F 'size=1024x1024' \
+  -F 'seed=42' \
+  -F 'true_cfg_scale=1.0' \
+  | python3 -c 'import base64,json,sys; open("latte_edit.png","wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+```
+
+See [the BF16 recipe](qwen-image-2.1-bf16.md#editing-an-image) for the
+`POST /v1/chat/completions` JSON `image_url` request format (omit
+`num_inference_steps` inside `extra_body` on Turbo).
 
 ## Configuration notes
 
@@ -74,6 +103,7 @@ curl -s -X POST http://localhost:8000/v1/images/generations \
 - The checkpoint is released under the Qwen Research License. Read it before
   deploying; it is not one of the permissive licences.
 - Everything in [the BF16 recipe](qwen-image-2.1-bf16.md)'s configuration notes
-  applies, including the mandatory `TORCHINDUCTOR_COMPILE_THREADS=1`.
+  applies, including `--vae-fast-path channels_last` (omit it for bitwise
+  `lossless` decoding) and the mandatory `TORCHINDUCTOR_COMPILE_THREADS=1`.
 
 Return to the [Qwen-Image recipe index](README.md).
