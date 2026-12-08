@@ -929,8 +929,11 @@ class MtmlMUSAPlatform(MUSAPlatformBase):
     @with_mtml_context
     def get_device_capability(cls, device_id: int = 0) -> DeviceCapability | None:
         try:
-            physical_device_id = cls.device_id_to_physical_device_id(device_id)
-            handle = pynvml.nvmlDeviceGetHandleByIndex(physical_device_id)
+            # XXX (MUSA): CUDA maps the logical id to a physical one, but MTML
+            # returns (0, 0) for physical indices outside GPU 0-3 on an S5000
+            # node.  MUSA_VISIBLE_DEVICES renumbers the devices, so query the
+            # logical id instead.  All devices on one node share a capability.
+            handle = pynvml.nvmlDeviceGetHandleByIndex(device_id)
             major, minor = pynvml.nvmlDeviceGetCudaComputeCapability(handle)
             return DeviceCapability(major=major, minor=minor)
         except (RuntimeError, pynvml.NVMLError):
