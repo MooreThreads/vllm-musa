@@ -6,11 +6,11 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch
 ---
- .../layers/fused_moe/deep_gemm_utils.py          | 16 ++++++++++++----
- 1 file changed, 12 insertions(+), 4 deletions(-)
+ .../layers/fused_moe/deep_gemm_utils.py         | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py b/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
-index 1dee9bad54..809acb1bd9 100644
+index 1dee9bad54..658b14e527 100644
 --- a/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
 +++ b/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
 @@ -120,6 +120,7 @@ def _fwd_kernel_ep_scatter_1(
@@ -43,16 +43,17 @@ index 1dee9bad54..809acb1bd9 100644
  ):
      # BLOCK_E is the m_indices fill-loop tile (masked), independent of align_m.
      BLOCK_E = 128
-@@ -299,7 +304,7 @@ def ep_scatter(
+@@ -299,7 +304,8 @@ def ep_scatter(
      # grid = (triton.cdiv(hidden_size, BLOCK_D), num_experts)
      grid = num_experts
  
 -    if use_psum_layout:
++    assert not (use_psum_layout and use_expert_counts)
 +    if use_psum_layout or use_expert_counts:
          assert m_indices.shape == (num_experts,)
      else:
          assert m_indices.shape[0] % align_m == 0
-@@ -319,6 +324,7 @@ def ep_scatter(
+@@ -319,6 +325,7 @@ def ep_scatter(
          BLOCK_EXPERT_NUM=triton.next_power_of_2(num_experts),
          ALIGN_M=align_m,
          USE_PSUM_LAYOUT=use_psum_layout,
@@ -60,7 +61,7 @@ index 1dee9bad54..809acb1bd9 100644
      )
  
      grid = min(recv_topk.shape[0], 1024 * 8)
-@@ -474,6 +480,7 @@ def deepgemm_moe_permute(
+@@ -474,6 +481,7 @@ def deepgemm_moe_permute(
      aq_out: torch.Tensor | None = None,
      block_size: int | None = None,
      use_psum_layout: bool = False,
@@ -68,7 +69,7 @@ index 1dee9bad54..809acb1bd9 100644
  ):
      assert aq.ndim == 2
      assert topk_ids.dtype.is_signed, "The kernel uses -1 to represent invalid topk_ids"
-@@ -518,7 +525,7 @@ def deepgemm_moe_permute(
+@@ -518,7 +526,7 @@ def deepgemm_moe_permute(
      else:
          aq_scale_out = torch.zeros((M_sum, sf_k), device=device, dtype=torch.float32)
  
@@ -77,7 +78,7 @@ index 1dee9bad54..809acb1bd9 100644
          grouped_layout = torch.empty(
              (local_num_experts,), device=device, dtype=torch.int32
          )
-@@ -554,6 +561,7 @@ def deepgemm_moe_permute(
+@@ -554,6 +562,7 @@ def deepgemm_moe_permute(
          block_size=block_k,
          pack_ue8m0=pack_ue8m0,
          use_psum_layout=use_psum_layout,
