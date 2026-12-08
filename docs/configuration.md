@@ -56,6 +56,17 @@ scoring schedules for the same chunk and row tile by default. To rebuild the
 schedule per layer, pass
 `--attention-config '{"sparse_indexer_reuse_prefill_schedule":false}'`.
 
+## Sparse MLA query sharding (ShardQ)
+
+`sparse_mla_shard_q` defaults to `true`: eligible GLM-5.3 FP8 prefill steps
+can split query rows across tensor-parallel ranks, including the prefill rows
+of mixed batches. Pure decode does not use query-row sharding.
+
+To disable only ShardQ, run `vllm serve` with
+`--attention-config '{"sparse_mla_shard_q": false}'`. If the command already
+has `--attention-config`, add the key to that JSON object. This does not change
+the top-k backend (including DeepSelect) or prefill schedule reuse.
+
 ## Native builds and ccache
 
 The following variables are available for native extension builds:

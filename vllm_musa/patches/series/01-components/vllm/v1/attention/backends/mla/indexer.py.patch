@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mla/indexer.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/mla/indexer.py.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 107 +++++++++++++++++++---
- 1 file changed, 94 insertions(+), 13 deletions(-)
+ vllm/v1/attention/backends/mla/indexer.py | 114 +++++++++++++++++++---
+ 1 file changed, 98 insertions(+), 16 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index 2d797ae662..b9d3e600d9 100644
+index 2d797ae662..aeea0d19ad 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -1,6 +1,6 @@
@@ -111,7 +111,17 @@ index 2d797ae662..b9d3e600d9 100644
          self.pcp_rank = get_pcp_group().rank_in_group if self.use_pcp else 0
          self.cp_kv_cache_interleave_size = parallel_config.cp_kv_cache_interleave_size
          # KV compression (DeepseekV4). Default to 1 for no compression.
-@@ -1573,24 +1599,31 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1486,6 +1512,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+ 
+         prefill_metadata = None
+         if num_prefills > 0:
++            use_row_shard = tp_prefill_row_sharding_supported(
++                self.vllm_config, self.dcp_world_size, self.use_pcp, self.tp_size
++            )
+             compressed_seq_lens = (
+                 seq_lens // self.compress_ratio if self.compress_ratio > 1 else seq_lens
+             )
+@@ -1573,24 +1602,29 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  )
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
@@ -122,9 +132,10 @@ index 2d797ae662..b9d3e600d9 100644
 +                int(seq_lens_cpu[num_decodes:].max().item()) if num_prefills > 0 else 0
 +            )
              row_shard_sizes = None
-             if tp_prefill_row_sharding_supported(
-                 self.vllm_config, self.dcp_world_size, self.use_pcp, self.tp_size
-             ):
+-            if tp_prefill_row_sharding_supported(
+-                self.vllm_config, self.dcp_world_size, self.use_pcp, self.tp_size
+-            ):
++            if use_row_shard:
 +                min_rows_per_rank = (
 +                    MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK
 +                    if _is_musa_platform() and max_prefill_seq_len >= 32_768
@@ -148,7 +159,7 @@ index 2d797ae662..b9d3e600d9 100644
                  row_shard_sizes=row_shard_sizes,
              )
  
-@@ -1739,9 +1772,36 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1739,9 +1773,36 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              if seq_lens.dim() == 1:
                  seq_lens = seq_lens.unsqueeze(-1)
  
@@ -188,7 +199,7 @@ index 2d797ae662..b9d3e600d9 100644
                  metadata = get_paged_mqa_logits_metadata(
                      seq_lens,
                      self.kv_cache_spec.num_states,
-@@ -1823,7 +1883,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1823,7 +1884,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              decode.seq_lens.view(-1).copy_(metadata.seq_lens)
          decode.decode_lens.fill_(1)
  

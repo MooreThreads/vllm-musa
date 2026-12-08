@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/sparse_attn_indexer.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
 ---
- .../layers/sparse_attn_indexer.py             | 1843 ++++++++++++++++-
- 1 file changed, 1840 insertions(+), 3 deletions(-)
+ .../layers/sparse_attn_indexer.py             | 1861 ++++++++++++++++-
+ 1 file changed, 1854 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 935e4c0d2d..3be936a7c8 100644
+index 935e4c0d2d..5aecc02721 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
 @@ -2,10 +2,14 @@
@@ -43,7 +43,7 @@ index 935e4c0d2d..3be936a7c8 100644
  from vllm.forward_context import get_forward_context
  from vllm.logger import init_logger
  from vllm.model_executor.custom_op import CustomOp
-@@ -60,6 +73,1689 @@ from vllm.v1.worker.workspace import current_workspace_manager
+@@ -60,6 +73,1692 @@ from vllm.v1.worker.workspace import current_workspace_manager
  
  logger = init_logger(__name__)
  
@@ -1634,6 +1634,9 @@ index 935e4c0d2d..3be936a7c8 100644
 +        row_shard = PrefillRowShard.from_metadata(
 +            metadata.prefill, metadata.num_decode_tokens
 +        )
++        if (indices := metadata.prefill.shardq_gather_indices) is not None:
++            q_quant = q_quant.view(torch.uint8).index_select(0, indices).view(q_quant.dtype)
++            weights = weights.index_select(0, indices)
 +        chunks = list(metadata.prefill.chunks)
 +        while chunks:
 +            chunk = chunks.pop(0)
@@ -1733,7 +1736,7 @@ index 935e4c0d2d..3be936a7c8 100644
  # MXFP4 layout: 2 values packed per byte, ue8m0 (1-byte) scale per block of 32.
  MXFP4_BLOCK_SIZE = 32
  
-@@ -251,7 +1947,7 @@ def fused_indexer_q_rope_quant(
+@@ -251,7 +1950,7 @@ def fused_indexer_q_rope_quant(
      head_scale: float,
      is_neox: bool,
  ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1742,7 +1745,7 @@ index 935e4c0d2d..3be936a7c8 100644
      assert q.dtype == torch.bfloat16
      assert q.shape[-1] == 128
      assert cos_sin_cache.shape[-1] == 64
-@@ -425,6 +2121,7 @@ def sparse_attn_indexer(
+@@ -425,6 +2124,7 @@ def sparse_attn_indexer(
      candidate_block_size: int = 0,
      candidate_write: bool = False,
      topk_backend: str = "auto",
@@ -1750,7 +1753,7 @@ index 935e4c0d2d..3be936a7c8 100644
  ) -> torch.Tensor:
      # careful! this will be None in dummy run
      forward_context = get_forward_context()
-@@ -470,6 +2167,10 @@ def sparse_attn_indexer(
+@@ -470,6 +2170,10 @@ def sparse_attn_indexer(
          # The dummy run returns before exchange_topk executes, so reserve its
          # worst-case transient for the memory profile.
          _reserve_row_shard_exchange_transient(topk_indices_buffer, hidden_states.device)
@@ -1761,7 +1764,7 @@ index 935e4c0d2d..3be936a7c8 100644
  
          return sparse_attn_indexer_fake(
              hidden_states,
-@@ -494,6 +2195,7 @@ def sparse_attn_indexer(
+@@ -494,6 +2198,7 @@ def sparse_attn_indexer(
              candidate_blocks=candidate_blocks,
              candidate_block_size=candidate_block_size,
              candidate_write=candidate_write,
@@ -1769,7 +1772,7 @@ index 935e4c0d2d..3be936a7c8 100644
          )
      attn_metadata_narrowed = attn_metadata[k_cache_prefix]
      assert isinstance(attn_metadata_narrowed, DeepseekV32IndexerMetadata)
-@@ -564,6 +2266,51 @@ def sparse_attn_indexer(
+@@ -564,6 +2269,51 @@ def sparse_attn_indexer(
      # fill.
      if not skip_topk_buffer_clear:
          topk_indices_buffer[: hidden_states.shape[0]] = -1
@@ -1821,7 +1824,50 @@ index 935e4c0d2d..3be936a7c8 100644
      if has_prefill:
          prefill_metadata = attn_metadata_narrowed.prefill
          assert prefill_metadata is not None
-@@ -927,6 +2674,7 @@ def sparse_attn_indexer_fake(
+@@ -598,6 +2348,13 @@ def sparse_attn_indexer(
+             scales_spec,
+             *gather_specs,
+         )
++        # Under ShardQ the chunks index the shardq_gather_indices tokens.
++        prefill_q, prefill_q_scale, prefill_weights = q_quant, q_scale, weights
++        if (indices := prefill_metadata.shardq_gather_indices) is not None:
++            assert candidate_blocks is None
++            prefill_q, prefill_weights = q_quant[indices], weights[indices]
++            if q_scale is not None:
++                prefill_q_scale = q_scale[indices]
+         # One row window per rank; DSV4.1 candidate rows stay replicated.
+         row_shard = (
+             None
+@@ -645,8 +2402,8 @@ def sparse_attn_indexer(
+                     out_scales,
+                 )
+ 
+-            q_slice = q_quant[row_start:row_end]
+-            q_scale_slice = q_scale[row_start:row_end] if q_scale is not None else None
++            q_slice = prefill_q[row_start:row_end]
++            q_scale_slice = prefill_q_scale[row_start:row_end] if prefill_q_scale is not None else None
+             topk_indices = topk_indices_buffer[row_start:row_end, :topk_tokens]
+ 
+             if chunk.local_total_seq_lens == 0 or q_slice.shape[0] == 0:
+@@ -670,7 +2427,7 @@ def sparse_attn_indexer(
+                         q_slice_cast,
+                         k_quant_cast,
+                         k_scale_cast,
+-                        weights[row_start:row_end],
++                        prefill_weights[row_start:row_end],
+                         cu_seqlen_ks,
+                         cu_seqlen_ke,
+                     )
+@@ -678,7 +2435,7 @@ def sparse_attn_indexer(
+                     logits = fp8_fp4_mqa_logits(
+                         (q_slice_cast, q_scale_slice),
+                         (k_quant_cast, k_scale_cast),
+-                        weights[row_start:row_end],
++                        prefill_weights[row_start:row_end],
+                         cu_seqlen_ks,
+                         cu_seqlen_ke,
+                         clean_logits=False,
+@@ -927,6 +2684,7 @@ def sparse_attn_indexer_fake(
      candidate_block_size: int = 0,
      candidate_write: bool = False,
      topk_backend: str = "auto",
@@ -1829,7 +1875,7 @@ index 935e4c0d2d..3be936a7c8 100644
  ) -> torch.Tensor:
      return topk_indices_buffer
  
-@@ -969,6 +2717,8 @@ class SparseAttnIndexer(CustomOp):
+@@ -969,6 +2727,8 @@ class SparseAttnIndexer(CustomOp):
          candidate_blocks: torch.Tensor | None = None,
          candidate_block_size: int = 0,
          candidate_write: bool = False,
@@ -1838,7 +1884,7 @@ index 935e4c0d2d..3be936a7c8 100644
      ):
          super().__init__()
          self.k_cache = k_cache
-@@ -997,9 +2747,17 @@ class SparseAttnIndexer(CustomOp):
+@@ -997,9 +2757,17 @@ class SparseAttnIndexer(CustomOp):
          self._parallel_config = parallel_config
          self.dcp_world_size = parallel_config.decode_context_parallel_size
          self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
@@ -1857,7 +1903,7 @@ index 935e4c0d2d..3be936a7c8 100644
          if current_platform.is_cuda() and not has_deep_gemm():
              raise RuntimeError(
                  "Sparse Attention Indexer CUDA op requires DeepGEMM support in "
-@@ -1049,7 +2807,18 @@ class SparseAttnIndexer(CustomOp):
+@@ -1049,7 +2817,18 @@ class SparseAttnIndexer(CustomOp):
          k: torch.Tensor | None,
          weights: torch.Tensor,
      ):
@@ -1877,7 +1923,7 @@ index 935e4c0d2d..3be936a7c8 100644
              return self.forward_cuda(hidden_states, q_quant, k, weights)
          elif current_platform.is_rocm():
              if self.use_pcp and self.dcp_world_size > 1:
-@@ -1059,6 +2828,73 @@ class SparseAttnIndexer(CustomOp):
+@@ -1059,6 +2838,73 @@ class SparseAttnIndexer(CustomOp):
              return self.forward_hip(hidden_states, q_quant, k, weights)
          elif current_platform.is_cpu():
              return self.forward_cpu(hidden_states, q_quant, k, weights)
@@ -1951,7 +1997,7 @@ index 935e4c0d2d..3be936a7c8 100644
          else:
              raise NotImplementedError(
                  "SparseAttnIndexer native forward is only implemented for "
-@@ -1106,6 +2942,7 @@ class SparseAttnIndexer(CustomOp):
+@@ -1106,6 +2952,7 @@ class SparseAttnIndexer(CustomOp):
              candidate_block_size=self.candidate_block_size,
              candidate_write=self.candidate_write,
              topk_backend=self.topk_backend,

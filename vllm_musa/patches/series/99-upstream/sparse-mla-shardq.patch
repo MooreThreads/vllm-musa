@@ -1,0 +1,1169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Thu, 5 Nov 2026 17:42:32 +0800
+Subject: [PATCH] [Perf][DSA] Token-sharded sparse-MLA prefill under TP; remove
+ indexer row sharding (#63956)
+
+Backport to v0.32 of https://github.com/vllm-project/vllm/pull/63956.
+Upstream author: Jiangyun Zhu <riverclouds.zhu@qq.com>
+
+Carry the shared MLA exchange, consumer metadata and positions-aware
+indexer producer, including upstream's original reusable staging buffers.
+Keep the v0.32 TP row policy for steps without a ShardQ plan; select the prefill
+layout once per builder before allocating the ShardQ buffers.
+Omit ROCm, FlashInfer and model entry points absent from this port.
+The following authorship and sign-offs are from the original commit:
+
+Signed-off-by: zjy0516 <riverclouds.zhu@qq.com>
+Signed-off-by: Lucas Wilkinson <lwilkinson@neuralmagic.com>
+Co-authored-by: Summer Yang <girasoleyang@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: Lucas Wilkinson <lwilkinson@neuralmagic.com>
+
+(cherry picked from commit 1efcaa98ff11c4957990862593294752a5be9260)
+
+Musa-Series: 99-upstream/sparse-mla-shardq.patch
+---
+ .../test_indexer_deepseek_v4_slot_mapping.py  |   2 +
+ tests/v1/attention/test_shardq.py             | 162 ++++++++
+ .../v1/attention/test_sparse_mla_backends.py  |   1 +
+ vllm/config/attention.py                      |  15 +
+ .../layers/attention/mla_attention.py         |  41 +-
+ .../layers/attention/sparse_mla_attention.py  |  71 +++-
+ vllm/model_executor/layers/mla.py             |   2 +
+ .../attention/backends/mla/flashmla_sparse.py |  22 +-
+ vllm/v1/attention/backends/mla/indexer.py     |  85 +++-
+ vllm/v1/attention/ops/shardq.py               | 363 ++++++++++++++++++
+ 10 files changed, 757 insertions(+), 7 deletions(-)
+ create mode 100644 tests/v1/attention/test_shardq.py
+ create mode 100644 vllm/v1/attention/ops/shardq.py
+
+diff --git a/tests/v1/attention/test_indexer_deepseek_v4_slot_mapping.py b/tests/v1/attention/test_indexer_deepseek_v4_slot_mapping.py
+index 464fce66f2..99e77a3156 100644
+--- a/tests/v1/attention/test_indexer_deepseek_v4_slot_mapping.py
++++ b/tests/v1/attention/test_indexer_deepseek_v4_slot_mapping.py
+@@ -310,6 +310,7 @@ def test_indexer_preserves_deepseek_v41_mla_block_size():
+ 
+ def test_indexer_warmup_normalizes_zero_compress_ratios():
+     config = SimpleNamespace(
++        attention_config=SimpleNamespace(sparse_mla_shard_q=False),
+         scheduler_config=SimpleNamespace(max_num_batched_tokens=8),
+         model_config=SimpleNamespace(
+             hf_text_config=SimpleNamespace(
+@@ -339,6 +340,7 @@ def test_indexer_warmup_includes_pcp_normalized_dcp_key(monkeypatch):
+         lambda: SimpleNamespace(rank_in_group=2),
+     )
+     config = SimpleNamespace(
++        attention_config=SimpleNamespace(sparse_mla_shard_q=False),
+         scheduler_config=SimpleNamespace(max_num_batched_tokens=8),
+         model_config=SimpleNamespace(
+             hf_text_config=SimpleNamespace(compress_ratios=[32], index_kpool=32)
+diff --git a/tests/v1/attention/test_shardq.py b/tests/v1/attention/test_shardq.py
+new file mode 100644
+index 0000000000..150a401bf9
+--- /dev/null
++++ b/tests/v1/attention/test_shardq.py
+@@ -0,0 +1,162 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++"""ShardQ token split and exchanges (vllm/v1/attention/ops/shardq.py)."""
++
++from types import SimpleNamespace
++
++import numpy as np
++import pytest
++import torch
++import torch.multiprocessing as mp
++
++from tests.v1.attention.utils import BatchSpec, create_common_attn_metadata
++from vllm.config import VllmConfig, set_current_vllm_config
++from vllm.distributed.parallel_state import (
++    destroy_distributed_environment,
++    destroy_model_parallel,
++    ensure_model_parallel_initialized,
++    init_distributed_environment,
++)
++from vllm.utils.network_utils import get_open_port
++from vllm.v1.attention.ops import shardq
++from vllm.v1.attention.ops.shardq import (
++    ShardQMetadata,
++    allocate_shardq_buffers,
++    build_shardq_split,
++    shard_q,
++    unshard_out,
++    zigzag_split,
++)
++
++
++@pytest.mark.parametrize("world", [2, 4, 8])
++@pytest.mark.parametrize("lens", [[4096], [65, 300, 7000], [1000, 64, 64, 129]])
++def test_zigzag_split_partitions_tokens(world, lens):
++    qsl = np.r_[0, np.cumsum(lens)]
++    token_ids, num_tokens_per_rank = zigzag_split(np.array(lens), world)
++    per_rank = np.split(token_ids, np.cumsum(num_tokens_per_rank)[:-1])
++    merged = np.sort(np.concatenate(per_rank))
++    np.testing.assert_array_equal(merged, np.arange(qsl[-1]))
++    for idx in per_rank:
++        assert np.all(np.diff(idx) > 0)
++    # Each rank takes one early and one late chunk of every request, so its
++    # summed causal positions stay within a couple of tokens per request of
++    # the mean.
++    positions = [
++        sum(int((idx[(idx >= a) & (idx < b)] - a).sum()) for a, b in zip(qsl, qsl[1:]))
++        for idx in per_rank
++    ]
++    assert max(positions) - min(positions) <= sum(4 * n for n in lens)
++
++
++@pytest.mark.parametrize("num_spec", [0, 2])
++def test_build_shardq_split_after_indexer_decodes(monkeypatch, num_spec):
++    """The MLA and indexer builders derive the same split from the batch:
++    requests of at most 1 + num_spec tokens stay head-sharded, and the tokens
++    after them are split once they reach sparse_mla_shard_q_min_tokens and a
++    request is longer than the top-k."""
++    monkeypatch.setattr(
++        shardq, "get_tp_group", lambda: SimpleNamespace(world_size=4, rank_in_group=1)
++    )
++    query_lens = [1 + num_spec] * 3 + [100, 5000, 4000]
++    metadata = create_common_attn_metadata(
++        BatchSpec(seq_lens=[q + 300 for q in query_lens], query_lens=query_lens),
++        block_size=16,
++        device=torch.device("cpu"),
++    )
++    attention_config = SimpleNamespace(sparse_mla_shard_q_min_tokens=9100)
++    hf_config = SimpleNamespace(index_topk=5299)
++    vllm_config = SimpleNamespace(
++        speculative_config=(
++            SimpleNamespace(num_speculative_tokens=num_spec) if num_spec else None
++        ),
++        attention_config=attention_config,
++        model_config=SimpleNamespace(hf_text_config=hf_config),
++    )
++    split = build_shardq_split(metadata, vllm_config)
++    assert split is not None
++    assert split.num_decode_tokens == 3 * (1 + num_spec)
++    assert split.num_tokens_per_rank.sum() == 9100
++    hf_config.index_topk = 5300
++    assert build_shardq_split(metadata, vllm_config) is None
++    hf_config.index_topk = 5299
++    attention_config.sparse_mla_shard_q_min_tokens = 9101
++    assert build_shardq_split(metadata, vllm_config) is None
++    # Five tokens split into eight chunks, three of them empty, leaving rank 2
++    # without tokens.
++    attention_config.sparse_mla_shard_q_min_tokens = 1
++    short = create_common_attn_metadata(
++        BatchSpec(seq_lens=[5300], query_lens=[5]),
++        block_size=16,
++        device=torch.device("cpu"),
++    )
++    assert build_shardq_split(short, vllm_config) is None
++
++
++def _round_trip(rank, world, port, use_sm, q_dtype, num_decode_tokens):
++    torch.accelerator.set_device_index(rank)
++    vllm_config = VllmConfig()
++    with set_current_vllm_config(vllm_config):
++        init_distributed_environment(
++            world_size=world,
++            rank=rank,
++            distributed_init_method=f"tcp://127.0.0.1:{port}",
++            local_rank=rank,
++        )
++        ensure_model_parallel_initialized(world, 1)
++        torch.manual_seed(0)
++        lens = [700, 64, 3001]
++        heads, dim = 4, 576
++        num_tokens = num_decode_tokens + sum(lens)
++        vllm_config.scheduler_config.max_num_batched_tokens = num_tokens
++        if use_sm:
++            allocate_shardq_buffers(
++                vllm_config, heads, dim, 512, q_dtype, torch.bfloat16
++            )
++        all_heads = world * heads
++        full = torch.randn(num_tokens, all_heads, dim, device="cuda").to(q_dtype)
++        token_ids, num_tokens_per_rank = zigzag_split(np.array(lens), world)
++        shardq = ShardQMetadata(
++            num_decode_tokens=num_decode_tokens,
++            num_tokens_per_rank=num_tokens_per_rank.tolist(),
++            token_ids=torch.from_numpy(token_ids).cuda(),
++            rank_offsets=torch.from_numpy(
++                np.r_[0, np.cumsum(num_tokens_per_rank)]
++            ).cuda(),
++        )
++        local_heads = full[:, rank * heads : (rank + 1) * heads].contiguous()
++        for _ in range(2):  # The second pass reuses the symmetric buffers.
++            decode_q, sharded = shard_q(local_heads, shardq)
++            # Bitwise, as the exchanges only move bytes (and fp8 lacks
++            # torch.equal).
++            assert torch.equal(
++                decode_q.view(torch.uint8),
++                local_heads[:num_decode_tokens].view(torch.uint8),
++            )
++            expected = full[num_decode_tokens:][shardq.local_token_ids]
++            assert torch.equal(sharded.view(torch.uint8), expected.view(torch.uint8))
++            # Attention outputs are a head-padded slice; unshard reads its
++            # strides.
++            padded = torch.zeros(sharded.shape[0], all_heads + 8, 512, device="cuda")
++            padded[:, :all_heads] = sharded[..., :512].float()
++            out = padded.bfloat16()[:, :all_heads]
++            restored = unshard_out(out, shardq, decode_q[..., :512].bfloat16())
++            assert torch.equal(restored, local_heads[..., :512].bfloat16())
++        destroy_model_parallel()
++        destroy_distributed_environment()
++
++
++@pytest.mark.parametrize("q_dtype", [torch.bfloat16, torch.float8_e4m3fn])
++@pytest.mark.parametrize("use_sm", [False, True])
++@pytest.mark.parametrize("num_decode_tokens", [0, 33])
++def test_shard_q_round_trip(use_sm, q_dtype, num_decode_tokens):
++    """The exchanges move each rank's tokens to it with all heads and back,
++    through symmetric memory or NCCL, leaving the decode tokens head-sharded."""
++    world = 2
++    if torch.accelerator.device_count() < world:
++        pytest.skip(f"needs {world} GPUs")
++    mp.spawn(
++        _round_trip,
++        args=(world, get_open_port(), use_sm, q_dtype, num_decode_tokens),
++        nprocs=world,
++    )
+diff --git a/tests/v1/attention/test_sparse_mla_backends.py b/tests/v1/attention/test_sparse_mla_backends.py
+index c21fc15a52..4a9269478d 100644
+--- a/tests/v1/attention/test_sparse_mla_backends.py
++++ b/tests/v1/attention/test_sparse_mla_backends.py
+@@ -4017,6 +4017,7 @@ def test_flashmla_fp8_paths_accept_decode_subset(monkeypatch, use_mixed_batch: b
+         fp8_use_mixed_batch=use_mixed_batch,
+         num_actual_tokens=num_batch_tokens,
+         num_decode_tokens=num_decode_tokens,
++        topk_start=0,
+         req_id_per_token=torch.empty(
+             num_batch_tokens, dtype=torch.int32, device=DEVICE_TYPE
+         ),
+diff --git a/vllm/config/attention.py b/vllm/config/attention.py
+index 26afbc68c5..ca7f968bd2 100644
+--- a/vllm/config/attention.py
++++ b/vllm/config/attention.py
+@@ -121,6 +121,21 @@ class AttentionConfig:
+     When False (default), pure prefill batches use forward_mha when implemented.
+     Set to True to always use the MQA path."""
+ 
++    sparse_mla_shard_q: bool = True
++    """Under tensor parallelism, shard sparse-MLA (DSA) prefill by token
++    instead of by head: each TP rank runs the indexer and the sparse attention
++    for its slice of the tokens with all heads, and all-to-all exchanges move
++    the query and the attention output between the layouts. Applies to steps
++    with at least `sparse_mla_shard_q_min_tokens` prefill tokens on the
++    FlashInfer sparse MLA backend, or on FlashMLA sparse with an FP8 DeepSeek
++    KV cache, without DCP, PCP or HiSparse. A mixed step's decode tokens stay
++    sharded by head."""
++
++    sparse_mla_shard_q_min_tokens: int = Field(default=1024, ge=1)
++    """Minimum number of tokens after a step's decodes (requests of at most
++    1 + num_speculative_tokens tokens) for `sparse_mla_shard_q` to apply. Below
++    it the all-to-all exchanges can cost more than they save."""
++
+     sparse_mla_prefill_workspace_factor: int | None = Field(default=None, ge=2)
+     """Sparse MLA prefill workspace size, in multiples of `max_model_len`.
+     FlashMLA sparse gathers a prefill step's context KV into this workspace and
+diff --git a/vllm/model_executor/layers/attention/mla_attention.py b/vllm/model_executor/layers/attention/mla_attention.py
+index db9e8dbc88..a0b533b70c 100644
+--- a/vllm/model_executor/layers/attention/mla_attention.py
++++ b/vllm/model_executor/layers/attention/mla_attention.py
+@@ -299,6 +299,7 @@ from vllm.v1.attention.ops.pcp import (
+     finalize_mla_pcp_decode,
+     maybe_gather_mla_latent_cache_inputs,
+ )
++from vllm.v1.attention.ops.shardq import allocate_shardq_buffers, shard_q, unshard_out
+ from vllm.v1.attention.selector import get_attn_backend
+ from vllm.v1.kv_cache_interface import (
+     AttentionSpec,
+@@ -461,6 +462,7 @@ class MLAAttention(nn.Module, AttentionLayerBase):
+         topk_indices_buffer: torch.Tensor | None = None,
+         index_group_builder: "SparseMLAIndexGroupBuilder | None" = None,
+         non_causal_multi_token_decode: bool = False,
++        shardq_eligible: bool = False,
+         sliding_window: int | None = None,
+         prefill_backend_cls: type[MLAPrefillBackend] | None = None,
+         **extra_impl_args,
+@@ -592,6 +594,27 @@ class MLAAttention(nn.Module, AttentionLayerBase):
+             **extra_impl_args,
+         )
+         self.impl = impl  # type: ignore[assignment]
++        # ShardQ (see vllm.v1.attention.ops.shardq), if the impl supports it.
++        self.use_shardq = shardq_eligible and getattr(impl, "use_shardq", False)
++        if self.use_shardq:
++            vllm_config = get_current_vllm_config()
++            dtype = vllm_config.model_config.dtype
++            fp8_query = (
++                is_quantized_kv_cache(self.kv_cache_dtype)
++                and self.impl.supports_quant_query_input
++            )
++            allocate_shardq_buffers(
++                vllm_config,
++                self.num_heads,
++                self.kv_lora_rank + self.qk_rope_head_dim,
++                self.kv_lora_rank,
++                current_platform.fp8_dtype() if fp8_query else dtype,
++                dtype,
++            )
++            # The indexer follows the split (skip-topk layers have none).
++            indexer_op = getattr(indexer, "indexer_op", None)
++            if indexer_op is not None:
++                indexer_op.k_cache.use_shardq = True
+         index_group = getattr(impl, "index_group", None)
+         self.hisparse_cache = (
+             index_group.cache(cast(Any, impl).index_group_index)
+@@ -1096,6 +1119,8 @@ class MLAAttention(nn.Module, AttentionLayerBase):
+             else:
+                 mqa_q = (mqa_ql_nope, mqa_q_pe)
+             # concatenate nope + pe -> (B, N, L + P) (fp8 op above may have fused)
++            shardq = getattr(attn_metadata, "shardq", None)
++            mqa_metadata = attn_metadata
+             if self.impl.dcp_world_size > 1:
+                 assert self.dcp_manager is not None
+                 if self.use_pcp:
+@@ -1110,11 +1135,22 @@ class MLAAttention(nn.Module, AttentionLayerBase):
+                     if not qrep_decode:
+                         assert self.dcp_manager.query_gather is not None
+                         mqa_q = self.dcp_manager.query_gather(mqa_q)
++            if shardq is not None:
++                decode_q, mqa_q = shard_q(mqa_q, shardq)
++                decode_out = None
++                if decode_q.shape[0]:
++                    # Decode tokens attend head-sharded.
++                    decode_out, _ = self.impl.forward_mqa(  # type: ignore[attr-defined]
++                        decode_q, kv_cache, attn_metadata, self
++                    )
++                mqa_metadata = shardq.attn_metadata
+ 
+             # call decode attn
+             if not self.impl.is_sparse:
+                 assert attn_metadata.decode is not None
+-            attn_out, lse = self.impl.forward_mqa(mqa_q, kv_cache, attn_metadata, self)  # type: ignore[attr-defined]
++            attn_out, lse = self.impl.forward_mqa(mqa_q, kv_cache, mqa_metadata, self)  # type: ignore[attr-defined]
++            if shardq is not None:
++                attn_out = unshard_out(attn_out, shardq, decode_out)
+ 
+             # correct dcp attn_out with lse.
+             if self.impl.dcp_world_size > 1:
+@@ -1193,6 +1229,9 @@ class MLAAttention(nn.Module, AttentionLayerBase):
+     def _use_sparse_mha(self, attn_metadata: "MLACommonMetadata") -> bool:
+         if self.hisparse_cache is not None:
+             return False
++        # ShardQ steps' top-k are compact per rank and run through forward_mqa.
++        if getattr(attn_metadata, "shardq", None) is not None:
++            return False
+         prefill = attn_metadata.prefill
+         if prefill is None:
+             return False
+diff --git a/vllm/model_executor/layers/attention/sparse_mla_attention.py b/vllm/model_executor/layers/attention/sparse_mla_attention.py
+index 3788359342..bcb299dc08 100644
+--- a/vllm/model_executor/layers/attention/sparse_mla_attention.py
++++ b/vllm/model_executor/layers/attention/sparse_mla_attention.py
+@@ -3,7 +3,7 @@
+ """Shared MHA implementation and metadata builder for sparse MLA backends."""
+ 
+ import math
+-from dataclasses import dataclass
++from dataclasses import dataclass, replace
+ from shutil import which
+ from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
+ 
+@@ -11,7 +11,7 @@ import numpy as np
+ import torch
+ 
+ from vllm import _custom_ops as ops
+-from vllm.config import get_current_vllm_config
++from vllm.config import CUDAGraphMode, get_current_vllm_config
+ from vllm.distributed import (
+     get_dcp_group,
+     get_tensor_model_parallel_world_size,
+@@ -33,6 +33,7 @@ from vllm.triton_utils import tl, triton
+ from vllm.utils.flashinfer import has_flashinfer
+ from vllm.utils.torch_utils import (
+     PIN_MEMORY,
++    async_tensor_h2d,
+     is_quantized_kv_cache,
+     np_to_pinned_tensor,
+ )
+@@ -45,6 +46,7 @@ from vllm.v1.attention.backends.mla.index_group import (
+ from vllm.v1.attention.backends.utils import split_decodes_and_prefills
+ from vllm.v1.attention.ops.dcp import MLADCPManager
+ from vllm.v1.attention.ops.merge_attn_states import merge_attn_states
++from vllm.v1.attention.ops.shardq import ShardQMetadata, build_shardq_split
+ from vllm.v1.hisparse.runtime import (
+     HiSparsePrefillStagingPlan,
+     build_hisparse_prefill_staging_plan,
+@@ -157,11 +159,48 @@ class SparseMLACommonMetadata(MLACommonMetadata[MLACommonDecodeMetadata]):
+     prefill_max_seq_len: int = 0
+     prefill: SparseMLAPrefillMetadata | None = None
+     cp_kv_cache_interleave_size: int = 1
++    # Set on token-sharded TP prefill steps (see vllm.v1.attention.ops.shardq).
++    shardq: ShardQMetadata | None = None
++    # Index of the first query token's top-k in the top-k buffer.
++    topk_start: int = 0
+ 
+ 
+ T = TypeVar("T", bound=SparseMLACommonMetadata)
+ 
+ 
++def build_shardq_metadata(
++    common_attn_metadata: "CommonAttentionMetadata",
++    vllm_config: "VllmConfig",
++    metadata: SparseMLACommonMetadata,
++    device: torch.device,
++) -> ShardQMetadata | None:
++    """This step's ShardQ, with ``metadata`` narrowed to this rank's tokens,
++    or None."""
++    split = build_shardq_split(common_attn_metadata, vllm_config)
++    if split is None:
++        return None
++    num_decode_tokens = split.num_decode_tokens
++    shardq = ShardQMetadata(
++        num_decode_tokens=num_decode_tokens,
++        num_tokens_per_rank=split.num_tokens_per_rank.tolist(),
++        token_ids=async_tensor_h2d(split.token_ids, device=device),
++        rank_offsets=async_tensor_h2d(
++            np.r_[0, np.cumsum(split.num_tokens_per_rank)], device=device
++        ),
++    )
++    # The indexer wrote these tokens' top-k compactly after the decodes.
++    shardq.attn_metadata = replace(
++        metadata,
++        num_decodes=0,
++        num_decode_tokens=0,
++        req_id_per_token=metadata.req_id_per_token[
++            shardq.local_token_ids + num_decode_tokens
++        ],
++        topk_start=num_decode_tokens,
++    )
++    return shardq
++
++
+ class SparseMLACommonMetadataBuilder(AttentionMetadataBuilder[T]):
+     metadata_cls: type[T]
+     require_uniform_decodes: ClassVar[bool] = False
+@@ -249,6 +288,10 @@ class SparseMLACommonMetadataBuilder(AttentionMetadataBuilder[T]):
+         self._prefill_backend = (
+             layer_prefill_backend.clone() if layer_prefill_backend is not None else None
+         )
++        layers = vllm_config.compilation_config.static_forward_context
++        self.use_shardq = any(
++            getattr(layers[name], "use_shardq", False) for name in layer_names
++        )
+ 
+     def _init_reorder_batch_threshold(
+         self,
+@@ -411,7 +454,7 @@ class SparseMLACommonMetadataBuilder(AttentionMetadataBuilder[T]):
+             )
+             self._prefill_backend.prepare_metadata(prefill)
+ 
+-        return self.metadata_cls(  # type: ignore[call-arg]
++        metadata = self.metadata_cls(  # type: ignore[call-arg]
+             num_reqs=common_attn_metadata.num_reqs,
+             max_query_len=common_attn_metadata.max_query_len,
+             max_seq_len=common_attn_metadata.max_seq_len,
+@@ -431,6 +474,11 @@ class SparseMLACommonMetadataBuilder(AttentionMetadataBuilder[T]):
+             prefill=prefill,
+             cp_kv_cache_interleave_size=self.cp_kv_cache_interleave_size,
+         )
++        if self.use_shardq:
++            metadata.shardq = build_shardq_metadata(
++                common_attn_metadata, self.vllm_config, metadata, self.device
++            )
++        return metadata
+ 
+     @staticmethod
+     def _build_prefill_fields(
+@@ -630,6 +678,7 @@ class SparseMLACommonImpl(MLACommonBaseImpl[T], SharedTopkIndicesBuffer, Generic
+     """Sparse MLA base with dense and masked-MHA prefill paths."""
+ 
+     is_sparse = True
++    supports_shardq: ClassVar[bool] = False
+ 
+     def __init__(
+         self,
+@@ -701,6 +750,22 @@ class SparseMLACommonImpl(MLACommonBaseImpl[T], SharedTopkIndicesBuffer, Generic
+             kv_cache_dtype=kv_cache_dtype,
+         )
+ 
++        vllm_config = get_current_vllm_config()
++        parallel_config = vllm_config.parallel_config
++        cudagraph_mode = (
++            vllm_config.compilation_config.cudagraph_mode or CUDAGraphMode.NONE
++        )
++        # The attention layer decides whether to use ShardQ.
++        self.use_shardq = (
++            self.supports_shardq
++            and vllm_config.attention_config.sparse_mla_shard_q
++            and vllm_config.attention_config.hisparse_config is None
++            and parallel_config.tensor_parallel_size > 1
++            and parallel_config.decode_context_parallel_size == 1
++            and parallel_config.prefill_context_parallel_size == 1
++            and cudagraph_mode.mixed_mode() != CUDAGraphMode.FULL
++        )
++
+     def record_logical_topk_ready(self) -> None:
+         if self.index_group is not None:
+             self.index_group.set_logical_topk_ready(self.index_group_index)
+diff --git a/vllm/model_executor/layers/mla.py b/vllm/model_executor/layers/mla.py
+index 9dd5ad6773..14008bfae4 100644
+--- a/vllm/model_executor/layers/mla.py
++++ b/vllm/model_executor/layers/mla.py
+@@ -78,6 +78,7 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
+         non_causal_multi_token_decode: bool = False,
+         allow_short_prefill_indexer_scoring_skip: bool = False,
+         fuse_qkv_rmsnorm: bool = False,
++        shardq_eligible: bool = False,
+     ) -> None:
+         super().__init__()
+         self.hidden_size = hidden_size
+@@ -137,6 +138,7 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
+             topk_indices_buffer=mla_modules.topk_indices_buffer,
+             index_group_builder=mla_modules.index_group_builder,
+             non_causal_multi_token_decode=non_causal_multi_token_decode,
++            shardq_eligible=shardq_eligible,
+         )
+         indexer_op = getattr(self.indexer, "indexer_op", None)
+         if indexer_op is not None and hasattr(
+diff --git a/vllm/v1/attention/backends/mla/flashmla_sparse.py b/vllm/v1/attention/backends/mla/flashmla_sparse.py
+index 06d6331041..c2e9ae2c30 100644
+--- a/vllm/v1/attention/backends/mla/flashmla_sparse.py
++++ b/vllm/v1/attention/backends/mla/flashmla_sparse.py
+@@ -709,10 +709,19 @@ class FlashMLASparseMetadataBuilder(
+                     common_attn_metadata, metadata
+                 )
+ 
++        if metadata.shardq is not None:
++            # ShardQ's tokens run in their own mixed-batch kernel call, with
++            # all heads, so they need their own lazily initialized scheduler.
++            shardq_metadata = metadata.shardq.attn_metadata
++            assert isinstance(shardq_metadata, FlashMLASparseMetadata)
++            shardq_metadata.fp8_use_mixed_batch = True
++            shardq_metadata.fp8_extra_metadata = self._build_fp8_mixed_decode_prefill()
++
+         return metadata
+ 
+ 
+ class FlashMLASparseImpl(SparseMLACommonImpl[FlashMLASparseMetadata]):
++    supports_shardq: ClassVar[bool] = True
+     can_return_lse_for_decode: bool = True
+     supports_dcp: bool = True
+     supports_mtp_with_cp_non_trivial_interleave_size: bool = True
+@@ -798,6 +807,12 @@ class FlashMLASparseImpl(SparseMLACommonImpl[FlashMLASparseMetadata]):
+                 "the bf16 sparse path is not supported under DCP."
+             )
+ 
++        # ShardQ runs on the mixed-batch fp8 kernel.
++        self.use_shardq = (
++            self.use_shardq
++            and kv_cache_dtype in QUANTIZED_DS_MLA_CACHE_FORMATS
++            and num_heads < MIN_HEADS_FOR_BF16_PREFILL
++        )
+         self.pcp_dcp_kv_gather = False
+         self.workspace_specs: list[tuple[tuple[int, ...], torch.dtype]] = [
+             (q_concat_shape, torch.bfloat16)
+@@ -1283,7 +1298,7 @@ class FlashMLASparseImpl(SparseMLACommonImpl[FlashMLASparseMetadata]):
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+         # q shape: (batch, seq_len, num_heads, head_dim)
+         actual_num_heads = q.size(2)
+-        padded_num_heads = self.fp8_decode_padded_heads
++        padded_num_heads = self._compute_fp8_decode_padded_heads(actual_num_heads)
+ 
+         # Pad query if needed (kernel only supports h_q = 64 or 128)
+         if actual_num_heads < padded_num_heads:
+@@ -1436,7 +1451,10 @@ class FlashMLASparseImpl(SparseMLACommonImpl[FlashMLASparseMetadata]):
+ 
+         # Get topk indices
+         assert self.topk_indices_buffer is not None
+-        topk_indices = self.topk_indices_buffer[:num_actual_toks]
++        topk_start = attn_metadata.topk_start
++        topk_indices = self.topk_indices_buffer[
++            topk_start : topk_start + num_actual_toks
++        ]
+ 
+         use_fp8_cache = self.kv_cache_dtype in QUANTIZED_DS_MLA_CACHE_FORMATS
+ 
+diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
+index aeea0d19ad..d0b86a8db0 100644
+--- a/vllm/v1/attention/backends/mla/indexer.py
++++ b/vllm/v1/attention/backends/mla/indexer.py
+@@ -38,6 +38,7 @@ from vllm.v1.attention.backend import (
+ )
+ from vllm.v1.attention.backends.mla.compressor_utils import get_compressed_slot_mapping
+ from vllm.v1.attention.backends.mla.sparse_utils import request_row_bounds
++from vllm.v1.attention.ops.shardq import build_shardq_split
+ from vllm.v1.attention.backends.utils import (
+     get_dcp_local_seq_lens,
+     split_decodes_and_prefills,
+@@ -48,6 +49,8 @@ from vllm.v1.kv_cache_interface import (
+     KVCacheSpec,
+     MLAAttentionSpec,
+ )
++from vllm.v1.utils import CpuGpuBuffer
++
+ 
+ logger = init_logger(__name__)
+ 
+@@ -502,6 +505,7 @@ class BuildPrefillChunkMetadataKernel(
+         dcp_interleave: int
+         block_size: int
+         compress_ratio: int
++        has_positions: bool
+         input_variant: TritonPointerInputVariant
+ 
+     @staticmethod
+@@ -514,6 +518,9 @@ class BuildPrefillChunkMetadataKernel(
+         # Row-start base for cu_seq_len_ks/ke: local cumulative lens under DCP,
+         # aliases cu_compressed_seq_lens_ptr otherwise.
+         row_start_cu_compressed_seq_lens_ptr,
++        # Each query token's position, when a request's tokens in
++        # query_start_loc are not its contiguous last ones (ShardQ).
++        positions_ptr,
+         # Outputs
+         token_to_seq_ptr,
+         cu_compressed_seq_len_ks_ptr,
+@@ -558,7 +565,10 @@ class BuildPrefillChunkMetadataKernel(
+ 
+             # cu_seq_len_ke: row start + per-token context length. Under DCP the
+             # global per-token length is sharded across ranks.
+-            global_ctx = start_pos + 1 + offset
++            if positions_ptr is not None:
++                global_ctx = tl.load(positions_ptr + abs_pos, mask=mask) + 1
++            else:
++                global_ctx = start_pos + 1 + offset
+             len_per_token = global_ctx // COMPRESS_RATIO
+             if DCP_WORLD > 1:
+                 # Per-rank local context length under interleave-aware DCP, matching
+@@ -591,6 +601,7 @@ class BuildPrefillChunkMetadataKernel(
+         DCP_INTERLEAVE: int,
+         BLOCK_SIZE: int,
+         COMPRESS_RATIO: int,
++        HAS_POSITIONS: bool,
+         input_variant: TritonPointerInputVariant,
+     ) -> CompileKey:
+         return self.CompileKey(
+@@ -601,6 +612,7 @@ class BuildPrefillChunkMetadataKernel(
+             dcp_interleave=triton_scalar_specialization_rep(DCP_INTERLEAVE),
+             block_size=BLOCK_SIZE,
+             compress_ratio=COMPRESS_RATIO,
++            has_positions=HAS_POSITIONS,
+             input_variant=input_variant,
+         )
+ 
+@@ -647,6 +659,12 @@ class BuildPrefillChunkMetadataKernel(
+             or [dcp_interleave],
+             BLOCK_SIZE=self.BLOCK_SIZE,
+             COMPRESS_RATIO=list(compress_ratios),
++            # ShardQ passes the query tokens' positions.
++            HAS_POSITIONS=(
++                [False, True]
++                if vllm_config.attention_config.sparse_mla_shard_q
++                else [False]
++            ),
+             # PCP's global cumulative lengths are the second row of one packed
+             # allocation, so their pointer is not always 16-byte aligned.
+             # Prefill chunking can independently unalign uncompressed lengths.
+@@ -691,6 +709,7 @@ class BuildPrefillChunkMetadataKernel(
+             DCP_INTERLEAVE=compile_key.dcp_interleave,
+             num_reqs=1,
+             COMPRESS_RATIO=compile_key.compress_ratio,
++            positions=int32_ptr if compile_key.has_positions else None,
+         )
+ 
+     @kernel_launcher
+@@ -711,6 +730,7 @@ class BuildPrefillChunkMetadataKernel(
+         *,
+         num_reqs: int,
+         COMPRESS_RATIO: int,
++        positions: torch.Tensor | None = None,
+     ) -> LaunchSpec:
+         return (num_reqs,), dict(
+             BLOCK_SIZE=self.BLOCK_SIZE,
+@@ -724,6 +744,7 @@ class DeepseekV32IndexerPrefillMetadata:
+     max_prefill_seq_len: int = -1
+     # Per-TP-rank contiguous row counts, or None for the replicated path.
+     row_shard_sizes: list[int] | None = None
++    shardq_gather_indices: torch.Tensor | None = None
+ 
+ 
+ @dataclass
+@@ -1170,6 +1191,21 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+         # DCP not supported yet
+         self.supports_draft_decode_metadata_update = self.dcp_world_size == 1
+ 
++        # Whether a main MLA layer reads these indexers' top-k token-sharded.
++        layers = self.vllm_config.compilation_config.static_forward_context
++        self.use_shardq = any(
++            getattr(layers.get(name), "use_shardq", False) for name in self.layer_names
++        )
++        if self.use_shardq:
++            self.shardq_gather_indices = CpuGpuBuffer(
++                scheduler_config.max_num_batched_tokens,
++                dtype=torch.int32,
++                device=self.device,
++            )
++            self.shardq_query_start_loc = CpuGpuBuffer(
++                scheduler_config.max_num_seqs + 1, dtype=torch.int32, device=self.device
++            )
++
+     def _dcp_localize_decode_seq_lens(
+         self,
+         seq_lens: torch.Tensor,
+@@ -1528,6 +1564,46 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                 if self.compress_ratio > 1
+                 else seq_lens_cpu
+             )
++            positions = shardq_gather_indices = None
++            if self.use_shardq and (
++                split := build_shardq_split(common_attn_metadata, self.vllm_config)
++            ):
++                use_row_shard = False
++                # Tokens this builder counts as decodes stay in place there.
++                assert num_decode_tokens <= split.num_decode_tokens
++                # Every rank scores every decode token in place, then its own
++                # tokens compactly, in the order the token-sharded attention
++                # reads them.
++                shardq_decode_tokens = split.num_decode_tokens
++                num_indices = shardq_decode_tokens + len(split.local_token_ids)
++                indices_cpu = self.shardq_gather_indices.cpu[:num_indices]
++                np.concatenate(
++                    (
++                        np.arange(shardq_decode_tokens),
++                        split.local_token_ids + shardq_decode_tokens,
++                    ),
++                    out=indices_cpu.numpy(),
++                )
++                shardq_gather_indices = self.shardq_gather_indices.copy_to_gpu(
++                    num_indices
++                )
++                # Chunk only these tokens, each at its position, and renumber
++                # the requests' query ranges (the decodes' stay put).
++                token_to_req = torch.searchsorted(
++                    query_start_loc[1 : num_reqs + 1], shardq_gather_indices, right=True
++                )
++                positions = (
++                    shardq_gather_indices
++                    + seq_lens[token_to_req]
++                    - query_start_loc[token_to_req + 1]
++                )
++                query_start_loc_cpu = torch.searchsorted(
++                    indices_cpu,
++                    query_start_loc_cpu[: num_reqs + 1],
++                    out_int32=True,
++                    out=self.shardq_query_start_loc.cpu[: num_reqs + 1],
++                )
++                query_start_loc = self.shardq_query_start_loc.copy_to_gpu(num_reqs + 1)
+             prefill_query_lens_cpu = torch.diff(
+                 query_start_loc_cpu[num_decodes : num_decodes + num_prefills + 1]
+             )
+@@ -1599,6 +1675,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                     dcp_world_size=self.dcp_world_size,
+                     cp_kv_cache_interleave_size=self.compressed_cp_interleave_size,
+                     pcp_plan=pcp_plan,
++                    positions=positions,
+                 )
+                 # Skip when total_seq_lens is 0 (i.e., no compressed token).
+                 if metadata is not None:
+@@ -1628,6 +1705,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                 row_shard_sizes=row_shard_sizes,
+             )
+ 
++            prefill_metadata.shardq_gather_indices = shardq_gather_indices
++
+         decode_metadata = None
+         if num_decodes > 0:
+             if not self.supports_varlen:
+@@ -1932,6 +2011,7 @@ def build_prefill_chunk_metadata(
+     dcp_world_size: int = 1,
+     cp_kv_cache_interleave_size: int = 1,
+     pcp_plan: PCPGlobalChunkPlan | None = None,
++    positions: torch.Tensor | None = None,
+ ) -> DeepseekV32IndexerPrefillChunkMetadata | None:
+     if pcp_plan is not None:
+         total_seq_lens = pcp_plan.total
+@@ -1978,6 +2058,8 @@ def build_prefill_chunk_metadata(
+     query_start_loc = (
+         query_start_loc[start_idx : end_idx + 1] - query_start_loc[start_idx]
+     )
++    if positions is not None:
++        positions = positions[query_start_loc_cpu[start_idx] :]
+ 
+     total_query_len = int(
+         (query_start_loc_cpu[end_idx] - query_start_loc_cpu[start_idx]).item()
+@@ -2020,6 +2102,7 @@ def build_prefill_chunk_metadata(
+         cp_kv_cache_interleave_size,
+         num_reqs=num_reqs,
+         COMPRESS_RATIO=compress_ratio,
++        positions=positions,
+     )
+ 
+     pcp_deinterleave_idx = pcp_plan.deinterleave_idx if pcp_plan is not None else None
+diff --git a/vllm/v1/attention/ops/shardq.py b/vllm/v1/attention/ops/shardq.py
+new file mode 100644
+index 0000000000..7b346ffc6f
+--- /dev/null
++++ b/vllm/v1/attention/ops/shardq.py
+@@ -0,0 +1,363 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++"""ShardQ: Ulysses-style sequence sharding of sparse-MLA prefill under TP.
++
++TP shards Q by heads, so every rank runs the indexer for all tokens and the
++sparse-MLA kernel pads its few local heads. ShardQ gives each TP rank a slice of
++the query tokens instead: the indexer scores only the rank's tokens, an
++all-to-all moves Q from [T, H / tp, D] to [T_rank, H, D], attention runs with
++all heads over the replicated KV cache, and a second all-to-all restores
++[T, H / tp, D_v]. Tokens split zigzag: each request cuts into ``2 * tp``
++chunks and rank ``r`` owns chunks ``r`` and ``2 * tp - 1 - r``, which balances
++the causal work.
++
++Both exchanges push tokens straight into peers' symmetric-memory buffers with
++one Triton kernel, or fall back to NCCL when the TP group has no symmetric
++memory.
++"""
++
++from dataclasses import dataclass, field
++from typing import TYPE_CHECKING, NamedTuple
++
++import numpy as np
++import torch
++import torch.distributed as dist
++
++from vllm.distributed.parallel_state import get_tp_group
++from vllm.logger import init_logger
++from vllm.platforms import current_platform
++from vllm.triton_utils import tl, triton
++from vllm.v1.attention.backends.utils import split_decodes_and_prefills
++from vllm.v1.attention.ops.cp_common import DirectCPWorkspace, direct_cp_enabled
++from vllm.v1.worker.ubatching import dbo_current_ubatch_id
++
++logger = init_logger(__name__)
++
++if TYPE_CHECKING:
++    from vllm.config import VllmConfig
++    from vllm.model_executor.layers.attention.sparse_mla_attention import (
++        SparseMLACommonMetadata,
++    )
++    from vllm.v1.attention.backend import CommonAttentionMetadata
++
++
++@dataclass
++class ShardQMetadata:
++    """This step's ShardQ: which TP rank attends which of the tokens after
++    ``num_decode_tokens`` head-sharded decode tokens (ids relative to the first
++    of them), and the forward_mqa metadata of this rank's tokens.
++    """
++
++    num_decode_tokens: int
++    num_tokens_per_rank: list[int]
++    # Every rank's tokens, grouped by rank, and where each group starts.
++    token_ids: torch.Tensor
++    rank_offsets: torch.Tensor
++    # forward_mqa metadata of this rank's tokens, which run with all heads.
++    attn_metadata: "SparseMLACommonMetadata" = field(init=False)
++
++    @property
++    def local_token_ids(self) -> torch.Tensor:
++        """This rank's tokens, ascending."""
++        rank = get_tp_group().rank_in_group
++        start = sum(self.num_tokens_per_rank[:rank])
++        return self.token_ids[start : start + self.num_tokens_per_rank[rank]]
++
++
++def zigzag_split(query_lens: np.ndarray, world: int) -> tuple[np.ndarray, np.ndarray]:
++    """Token ids grouped by owning rank (ascending within a rank), and each
++    rank's token count.
++
++    world=4 splits each request into eight chunks, chunk ``i`` spanning
++    ``[floor(i * len / 8), floor((i + 1) * len / 8))``, and each rank gets an
++    early and a late chunk:
++
++        full:  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
++        rank 0:  0                           7
++        rank 1:      1                   6
++        rank 2:          2           5
++        rank 3:              3   4
++    """
++    num_chunks = 2 * world
++    starts = np.cumsum(query_lens) - query_lens
++    pos = np.arange(query_lens.sum()) - np.repeat(starts, query_lens)
++    # The last chunk i with floor(i * len / num_chunks) <= pos.
++    chunk = ((pos + 1) * num_chunks - 1) // np.repeat(query_lens, query_lens)
++    owner = np.minimum(chunk, num_chunks - 1 - chunk).astype(np.uint8)
++    # A stable sort of uint8 is a linear-time radix sort.
++    return np.argsort(owner, kind="stable"), np.bincount(owner, minlength=world)
++
++
++class ShardQSplit(NamedTuple):
++    """Which TP rank attends which of the tokens after ``num_decode_tokens``
++    head-sharded decode tokens (ids relative to the first of them)."""
++
++    num_decode_tokens: int
++    # Token ids grouped by rank.
++    token_ids: np.ndarray
++    num_tokens_per_rank: np.ndarray
++
++    @property
++    def local_token_ids(self) -> np.ndarray:
++        """This TP rank's tokens, ascending."""
++        rank = get_tp_group().rank_in_group
++        start = self.num_tokens_per_rank[:rank].sum()
++        return self.token_ids[start : start + self.num_tokens_per_rank[rank]]
++
++
++def build_shardq_split(
++    common_attn_metadata: "CommonAttentionMetadata", vllm_config: "VllmConfig"
++) -> ShardQSplit | None:
++    """This step's ``zigzag_split`` over the TP group of the tokens after the
++    decodes (requests of at most 1 + num_speculative_tokens tokens). None when
++    too few tokens follow the decodes, none of their requests is longer than
++    the top-k, or a rank would own no tokens.
++    """
++    spec_config = vllm_config.speculative_config
++    num_spec = spec_config.num_speculative_tokens if spec_config else 0
++    num_decodes, num_prefills, num_decode_tokens, num_prefill_tokens = (
++        split_decodes_and_prefills(common_attn_metadata, decode_threshold=1 + num_spec)
++    )
++    min_tokens = vllm_config.attention_config.sparse_mla_shard_q_min_tokens
++    if num_prefills == 0 or num_prefill_tokens < min_tokens:
++        return None
++    num_reqs = common_attn_metadata.num_reqs
++    seq_lens = common_attn_metadata.seq_lens_cpu_upper_bound
++    assert seq_lens is not None
++    topk_tokens = vllm_config.model_config.hf_text_config.index_topk
++    if int(seq_lens[num_decodes:num_reqs].max()) <= topk_tokens:
++        return None
++    query_lens = common_attn_metadata.query_start_loc_cpu.diff()
++    prefill_lens = query_lens[num_decodes:num_reqs].numpy()
++    if prefill_lens.sum() != num_prefill_tokens:
++        return None
++    token_ids, num_tokens_per_rank = zigzag_split(
++        prefill_lens, get_tp_group().world_size
++    )
++    # A rank without tokens would run FlashMLA's kernel on an empty batch,
++    # which it rejects. That takes every request here being shorter than
++    # 2 * world tokens; steps large enough for sparse_mla_shard_q_min_tokens
++    # virtually never look like that.
++    if num_tokens_per_rank.min() == 0:
++        return None
++    return ShardQSplit(num_decode_tokens, token_ids, num_tokens_per_rank)
++
++
++@triton.jit
++def _shard_q_kernel(
++    q,
++    q_stride,
++    token_ids,
++    rank_offsets,
++    peer_ptrs,
++    dst_stride,
++    dst_col,
++    width,
++    BLOCK: tl.constexpr,
++):
++    """Push the q of token ``token_ids[rank_offsets[peer] + i]`` to token
++    ``i`` of rank ``peer``, at column ``dst_col``."""
++    i = tl.program_id(0).to(tl.int64)
++    peer = tl.program_id(1)
++    start = tl.load(rank_offsets + peer)
++    valid = start + i < tl.load(rank_offsets + peer + 1)
++    col = tl.program_id(2) * BLOCK + tl.arange(0, BLOCK)
++    mask = valid & (col < width)
++    src_token = tl.load(token_ids + start + i, mask=valid, other=0)
++    dst = tl.load(peer_ptrs + peer).to(tl.pointer_type(q.dtype.element_ty))
++    vals = tl.load(q + src_token * q_stride + col, mask=mask)
++    tl.store(dst + i * dst_stride + dst_col + col, vals, mask=mask)
++
++
++@triton.jit(do_not_specialize=["num_decode_tokens"])
++def _unshard_out_kernel(
++    out,
++    out_stride,
++    local_token_ids,
++    peer_ptrs,
++    num_decode_tokens,
++    world,
++    width,
++    BLOCK: tl.constexpr,
++):
++    """Push head block ``j`` of local token ``p`` to rank ``j``, at the
++    token's index after the ``num_decode_tokens`` decode tokens."""
++    pid = tl.program_id(0)
++    p = (pid // world).to(tl.int64)
++    j = pid % world
++    col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
++    mask = col < width
++    dst_token = tl.load(local_token_ids + p) + num_decode_tokens
++    dst = tl.load(peer_ptrs + j).to(tl.pointer_type(out.dtype.element_ty))
++    vals = tl.load(out + p * out_stride + j * width + col, mask=mask)
++    tl.store(dst + dst_token * width + col, vals, mask=mask)
++
++
++_PUSH_BLOCK = 1024
++
++
++class ShardQWorkspace(DirectCPWorkspace):
++    """The exchange buffers in symmetric memory, with one slot per ubatch."""
++
++    def __init__(
++        self,
++        group: dist.ProcessGroup,
++        device: torch.device,
++        num_ubatches: int,
++        q: tuple[tuple[int, ...], torch.dtype],
++        out: tuple[tuple[int, ...], torch.dtype],
++    ) -> None:
++        super().__init__(group, device, num_ubatches)
++        # Each is its storage and every rank's address of each ubatch slot.
++        self.q = self._allocate((num_ubatches, *q[0]), q[1])
++        self.out = self._allocate((num_ubatches, *out[0]), out[1])
++        # Any allocation's handle synchronizes the whole group.
++        self.handle = self._allocations[0][1]
++
++
++# Shared by every ShardQ layer; without it the exchanges use NCCL.
++_workspace: ShardQWorkspace | None = None
++
++
++def allocate_shardq_buffers(
++    vllm_config: "VllmConfig",
++    num_heads: int,
++    query_head_dim: int,
++    output_head_dim: int,
++    query_dtype: torch.dtype,
++    output_dtype: torch.dtype,
++) -> None:
++    """Allocate the worst-case exchange buffers, if the TP group has symmetric
++    memory. ``num_heads`` are a TP rank's."""
++    logger.info_once(
++        "Sharding sparse MLA prefill steps of >= %d tokens across TP ranks by "
++        "token (sparse_mla_shard_q).",
++        vllm_config.attention_config.sparse_mla_shard_q_min_tokens,
++    )
++    global _workspace
++    group = get_tp_group()
++    if _workspace is not None or not direct_cp_enabled(group, torch.bfloat16, None):
++        return
++    max_num_tokens = vllm_config.scheduler_config.max_num_batched_tokens
++    # A rank owns at most two chunks of ceil(n / (2 * world)) per request.
++    max_local_tokens = (
++        -(-max_num_tokens // group.world_size)
++        + 2 * vllm_config.scheduler_config.max_num_seqs
++    )
++    num_ubatches = max(vllm_config.parallel_config.num_ubatches, 1)
++    device = torch.device(
++        current_platform.device_type, torch.accelerator.current_device_index()
++    )
++    _workspace = ShardQWorkspace(
++        group.device_group,
++        device,
++        num_ubatches,
++        q=(
++            (max_local_tokens, group.world_size * num_heads, query_head_dim),
++            query_dtype,
++        ),
++        out=((max_num_tokens, num_heads, output_head_dim), output_dtype),
++    )
++
++
++def _all_to_all(
++    send: torch.Tensor,
++    recv: torch.Tensor,
++    send_counts: list[int] | None,
++    recv_counts: list[int] | None,
++) -> None:
++    # Exchange bytes: NCCL may lack the dtype (e.g. fp8).
++    dist.all_to_all_single(
++        recv.view(torch.uint8),
++        send.view(torch.uint8),
++        output_split_sizes=recv_counts,
++        input_split_sizes=send_counts,
++        group=get_tp_group().device_group,
++    )
++
++
++def shard_q(
++    q: torch.Tensor | tuple[torch.Tensor, torch.Tensor], metadata: ShardQMetadata
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """[T, H, D] head shards -> the decode tokens, still head-sharded, and
++    this rank's token shard with every rank's heads, [T_rank, world * H, D]."""
++    if isinstance(q, tuple):
++        q = torch.cat(q, dim=-1)
++    decode_q, q = q[: metadata.num_decode_tokens], q[metadata.num_decode_tokens :]
++    _, heads, dim = q.shape
++    assert q[0].is_contiguous()
++    group = get_tp_group()
++    world = group.world_size
++    num_local = metadata.num_tokens_per_rank[group.rank_in_group]
++    if _workspace is None:
++        # Every rank sends this rank its num_local tokens, in rank order.
++        recv = q.new_empty((world, num_local, heads, dim))
++        _all_to_all(
++            q.index_select(0, metadata.token_ids),
++            recv,
++            metadata.num_tokens_per_rank,
++            None,
++        )
++        return decode_q, torch.cat(list(recv), dim=1)
++    storage, peer_ptrs = _workspace.q
++    assert storage.shape[2:] == (world * heads, dim)
++    ubatch = dbo_current_ubatch_id()
++    width = heads * dim
++    # Peers may still read the previous exchange from their buffers.
++    _workspace.handle.barrier(channel=ubatch)
++    grid = (max(metadata.num_tokens_per_rank), world, triton.cdiv(width, _PUSH_BLOCK))
++    _shard_q_kernel[grid](
++        q,
++        q.stride(0),
++        metadata.token_ids,
++        metadata.rank_offsets,
++        peer_ptrs[ubatch],
++        world * width,
++        group.rank_in_group * width,
++        width,
++        BLOCK=_PUSH_BLOCK,
++    )
++    _workspace.handle.barrier(channel=ubatch)
++    # Views the buffer, which the next exchange reuses.
++    return decode_q, storage[ubatch, :num_local]
++
++
++def unshard_out(
++    out: torch.Tensor, metadata: ShardQMetadata, decode_out: torch.Tensor | None
++) -> torch.Tensor:
++    """This rank's token shard of the attention output [T_rank, world * H, D]
++    -> [T, H, D] head shards, after the head-sharded ``decode_out``."""
++    assert out[0].is_contiguous()
++    world = get_tp_group().world_size
++    num_local, heads, dim = out.shape[0], out.shape[1] // world, out.shape[2]
++    num_split_tokens = sum(metadata.num_tokens_per_rank)
++    num_tokens = metadata.num_decode_tokens + num_split_tokens
++    if _workspace is None:
++        # One block of heads per destination rank.
++        send = torch.stack(out.chunk(world, dim=1))
++        recv = out.new_empty((num_split_tokens, heads, dim))
++        _all_to_all(send, recv, None, metadata.num_tokens_per_rank)
++        restored = out.new_empty((num_tokens, heads, dim))
++        restored[metadata.num_decode_tokens :].index_copy_(0, metadata.token_ids, recv)
++    else:
++        storage, peer_ptrs = _workspace.out
++        assert storage.shape[2:] == (heads, dim)
++        ubatch = dbo_current_ubatch_id()
++        width = heads * dim
++        _workspace.handle.barrier(channel=ubatch)
++        _unshard_out_kernel[(num_local * world, triton.cdiv(width, _PUSH_BLOCK))](
++            out,
++            out.stride(0),
++            metadata.local_token_ids,
++            peer_ptrs[ubatch],
++            metadata.num_decode_tokens,
++            world,
++            width,
++            BLOCK=_PUSH_BLOCK,
++        )
++        _workspace.handle.barrier(channel=ubatch)
++        # Views the buffer, which the next exchange reuses.
++        restored = storage[ubatch, :num_tokens]
++    if decode_out is not None:
++        restored[: metadata.num_decode_tokens] = decode_out
++    return restored
