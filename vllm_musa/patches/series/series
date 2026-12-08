@@ -131,6 +131,7 @@
 01-components/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py.patch
 01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch
 01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch
+01-components/vllm/config/attention.py.patch
 
 # 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)
 02-models/vllm/model_executor/models/deepseek_ocr.py.patch
@@ -178,3 +179,6 @@
 99-upstream/pp-shared-indexer-topk.patch
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/deepencoder-log2e-constexpr.patch
+99-upstream/index-cache-dsv4.patch
+99-upstream/shardq-dsv4-attention.patch
+99-upstream/shardq-primitives.patch

@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Tue, 8 Dec 2026 14:23:12 +0800
+Subject: [PATCH] MUSA: opt DeepSeek-V4 into the ShardQ indexer path
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Let the DeepSeek-V4 sparse-indexer prefill follow sparse_mla_shard_q
+(_indexer_shardq_enabled, use_shardq/gather_shardq_topk, compact query rows),
+adapted from #70007 — that PR is still open upstream, so this is a MUSA port
+that must be re-checked (or dropped) when a pin bump picks it up, not a
+backport. The IndexCache skip_topk branch keeps its upstream shape and a skipped
+layer reaches the sparse attention stage through the pin's existing
+`indexer is None` / `compressor is not None` path.
+
+The file is already owned by 99-upstream/index-cache-dsv4.patch, so this is the
+MUSA follow-up for that entry rather than an edit to a file patch.
+
+Musa-Series: 99-upstream/shardq-dsv4-attention.patch
+---
+ vllm/models/deepseek_v4/attention.py | 57 ++++++++++++++++++++++++++--
+ 1 file changed, 54 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
+index d0ffac4081..e895e7969d 100644
+--- a/vllm/models/deepseek_v4/attention.py
++++ b/vllm/models/deepseek_v4/attention.py
+@@ -506,6 +506,24 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+                 prefix=f"{prefix}.indexer",
+                 aux_stream=indexer_aux_stream,
+             )
++            # ShardQ prefill: opt-in, needs TP>1, DCP=PCP=1 and a
++            # cudagraph mode other than FULL.
++            cudagraph_mode = (
++                vllm_config.compilation_config.cudagraph_mode or CUDAGraphMode.NONE
++            )
++            if (
++                vllm_config.attention_config.sparse_mla_shard_q
++                and vllm_config.parallel_config.tensor_parallel_size > 1
++                and vllm_config.parallel_config.decode_context_parallel_size == 1
++                and vllm_config.parallel_config.prefill_context_parallel_size == 1
++                and cudagraph_mode.mixed_mode() != CUDAGraphMode.FULL
++            ):
++                # The indexer scores this rank's ShardQ tokens, then gathers
++                # the top-k back into token order: attention stays head-sharded.
++                k_cache = self.indexer.k_cache
++                k_cache.use_shardq = k_cache.gather_shardq_topk = True
++                # The MXFP4 op gathers the full query itself.
++                self.indexer.shardq_compact_query = not self.indexer.use_fp4_kv
+ 
+         self._prepare_and_attn_fn = self._prepare_and_attn
+         if not vllm_config.use_v2_model_runner:
+@@ -1287,6 +1305,8 @@ class DeepseekV4Indexer(nn.Module):
+             torch.cuda.Event(),
+             torch.cuda.Event(),
+         ]
++        # Build the index query for this rank's ShardQ rows only (FP8 cache).
++        self.shardq_compact_query = False
+ 
+         if vllm_config.kernel_config.enable_jit_warmup:
+             from vllm.utils.import_utils import has_cutedsl
+@@ -1343,14 +1363,24 @@ class DeepseekV4Indexer(nn.Module):
+                     )
+                 return None, None, None
+ 
++        # The compressor still sees every row.
++        rows = self._shardq_query_rows()
++        if rows is None:
++            q_qr, q_qr_scale = qr, qr_scale
++            q_positions, q_weights = positions, indexer_weights
++        else:
++            q_qr = qr[rows]
++            q_qr_scale = None if qr_scale is None else qr_scale[rows]
++            q_positions, q_weights = positions[rows], indexer_weights[rows]
++
+         def wq_b_and_q_quant():
+-            q = self._wq_b_proj(qr, qr_scale)
++            q = self._wq_b_proj(q_qr, q_qr_scale)
+             q = q.view(-1, self.n_head, self.head_dim)
+             return fused_indexer_q_rope_quant(
+-                positions,
++                q_positions,
+                 q,
+                 rotary_emb.cos_sin_cache,
+-                indexer_weights,
++                q_weights,
+                 self.softmax_scale,
+                 self.n_head**-0.5,
+                 use_fp4=self.use_fp4_kv,
+@@ -1376,6 +1406,27 @@ class DeepseekV4Indexer(nn.Module):
+             q, q_scale = q_quant, None
+         return q, q_scale, weights
+ 
++    def _shardq_query_rows(self) -> torch.Tensor | None:
++        """The rows this rank scores in a ShardQ step (`shardq_gather_indices`),
++        or None: outside ShardQ steps, under cudagraphs (which would bake in
++        the rows), and with padded decode rows (the op reads past them)."""
++        if not self.shardq_compact_query:
++            return None
++        forward_context = get_forward_context()
++        attn_metadata = forward_context.attn_metadata
++        if (
++            not isinstance(attn_metadata, dict)
++            or forward_context.cudagraph_runtime_mode != CUDAGraphMode.NONE
++            or torch.cuda.is_current_stream_capturing()
++        ):
++            return None
++        metadata = cast(Any, attn_metadata[self.k_cache.prefix])
++        if metadata.prefill is None or (
++            metadata.decode is not None and metadata.decode.requires_padding
++        ):
++            return None
++        return metadata.prefill.shardq_gather_indices
++
+     def _wq_b_proj(
+         self, qr: torch.Tensor, qr_scale: torch.Tensor | None = None
+     ) -> torch.Tensor:
