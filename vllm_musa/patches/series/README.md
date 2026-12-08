@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **168 patches** (+ **4 upstream entries** in `99-upstream/`)
+Currently **169 patches** (+ **6 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -19,17 +19,24 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (62 single-file patches): shared operator and subsystem
+- `01-components/` (63 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (40 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (4 PR entries): multi-file upstream vLLM cherry-picks
-  predating `VLLM_COMMIT`, automatically dropped on pin bumps once present
-  upstream. `index-cache-dsv4.patch` is the exception: it is a MUSA-context
-  port of an upstream PR that is still open, so it carries MUSA-side edits and
-  `upgrade-plan` reviews it instead of dropping it.
+- `99-upstream/` (6 PR entries): upstream vLLM cherry-picks that the pin does
+  not carry. All four are verbatim (`pp-shared-indexer-topk`,
+  `no-repeat-ngram-logits-processor`, `deepencoder-log2e-constexpr`), and
+  `shardq-primitives.patch` is the `shardq.py` + test pair from `#63956`, taken
+  as-is and annotated with the PR number and the upstream cherry-pick sha, so
+  `upgrade-plan` plans the drop; all four are dropped on a pin bump once
+  present upstream. Two are
+  MUSA-context ports that `upgrade-plan` reviews instead of dropping:
+  `index-cache-dsv4.patch` (upstream `#51209`) and `shardq-dsv4-attention.patch`
+  (upstream `#70007`), both still open upstream; the ShardQ entry must follow
+  the IndexCache one because both edit
+  `vllm/models/deepseek_v4/attention.py`.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
@@ -142,13 +149,13 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/quantization/online/base.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/online/base.py` |
 | `01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/utils/fp8_utils.py` |
 | `01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/rotary_embedding/mrope.py` |
-| `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/sparse_attn_indexer.py` |
+| `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/sparse_attn_indexer.py`; carries the ShardQ top-k exchange (`reserve_shardq_exchange`/`exchange_shardq_topk`, gathered through `vllm_musa/distributed/all_gatherv.py`) and marks the pin's own prefill row shard inactive inside the op whenever this step built a ShardQ split (`shardq_active`) |
 | `01-components/vllm/utils/deep_gemm.py.patch` | `01-components` | MUSA source adaptation for `vllm/utils/deep_gemm.py` |
 | `01-components/vllm/v1/attention/backends/gdn_attn.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/gdn_attn.py` |
 | `01-components/vllm/v1/attention/backends/mamba_attn.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mamba_attn.py` |
 | `01-components/vllm/v1/attention/backends/mla/flashmla.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mla/flashmla.py` |
 | `01-components/vllm/v1/attention/backends/mla/flashmla_sparse.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mla/flashmla_sparse.py` |
-| `01-components/vllm/v1/attention/backends/mla/indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mla/indexer.py` |
+| `01-components/vllm/v1/attention/backends/mla/indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mla/indexer.py`; builds the ShardQ indexer metadata (`shardq_gather_indices`, `shardq_split`, `shardq_query_start_loc_cpu`, `shardq_rows`, `req_start`) and keeps the pin's prefill row shard on the steps that built no ShardQ split (`split is None`, rank-uniform), so row sharding and token sharding never combine |
 | `01-components/vllm/v1/attention/backends/mla/sparse_swa.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mla/sparse_swa.py` |
 | `01-components/vllm/v1/attention/backends/utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/utils.py` |
 | `01-components/vllm/v1/attention/ops/common.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/common.py` |
@@ -168,6 +175,7 @@ commits directly), then verify with
 | `01-components/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/dflash/speculator.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/utils.py` |
+| `01-components/vllm/config/attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/config/attention.py`; adds the off-by-default `sparse_mla_shard_q` / `sparse_mla_shard_q_min_tokens` ShardQ knobs |
 | `02-models/vllm/model_executor/models/deepseek_ocr.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/deepseek_ocr.py` |
 | `02-models/vllm/model_executor/models/deepseek_v2.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/deepseek_v2.py` |
 | `02-models/vllm/model_executor/models/paddleocr_vl.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/paddleocr_vl.py` |
@@ -212,3 +220,5 @@ commits directly), then verify with
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation |
+| `99-upstream/shardq-dsv4-attention.patch` | `99-upstream` | DeepSeek-V4 opt-in adapted from upstream `vllm-project/vllm#70007` (the inlined opt-in condition, `use_shardq`/`gather_shardq_topk`, compact query rows), applied at indexer construction because MUSA has no `deepseek_v4/amd/` directory; the IndexCache `skip_topk` branch keeps its upstream shape and a skipped layer reaches the sparse attention stage through the pin's existing `indexer is None` / `compressor is not None` path. The file is owned by `index-cache-dsv4.patch`, so this rides as a MUSA follow-up for that entry rather than a `02-models` edit; `#70007` is still open upstream, so `upgrade-plan` reviews it |
+| `99-upstream/shardq-primitives.patch` | `99-upstream` | `vllm/v1/attention/ops/shardq.py` and `tests/v1/attention/test_shardq.py` from upstream `vllm-project/vllm#63956`: zigzag token split, `ShardQSplit`/`build_shardq_split`, and the symmetric-memory `ShardQWorkspace` with its Triton `shard_q`/`unshard_out` kernels plus the NCCL all-to-all fallback. Verbatim: subject ends with `(#63956)` and the body carries `(cherry picked from commit 17da5f3b)` so `parse_upstream_pick` resolves the provenance and `upgrade-plan` plans the drop. On MUSA the eight round-trip cases still fail because the test spawns a Gloo group that cannot all_to_all MUSA tensors (not a CI job; the MUSA path exchanges through `all_gatherv`); a pin bump that carries `#63956` drops the entry and the limitation goes with it |

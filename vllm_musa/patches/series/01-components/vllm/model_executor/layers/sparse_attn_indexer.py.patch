@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/sparse_attn_indexer.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
 ---
- .../layers/sparse_attn_indexer.py             | 2094 ++++++++++++++++-
- 1 file changed, 2038 insertions(+), 56 deletions(-)
+ .../layers/sparse_attn_indexer.py             | 2171 ++++++++++++++++-
+ 1 file changed, 2115 insertions(+), 56 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 935e4c0d2d..db493db2ac 100644
+index 935e4c0d2d..a4810f4bc5 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
-@@ -2,63 +2,1927 @@
+@@ -2,63 +2,2001 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  """Custom Sparse Attention Indexer layers."""
  
@@ -123,10 +123,12 @@ index 935e4c0d2d..db493db2ac 100644
 +    LayerNameType,
 +    _encode_layer_name,
 +    _resolve_layer_name,
++    async_tensor_h2d,
 +    direct_register_custom_op,
 +)
 +from vllm.v1.attention.backends.mla.indexer import (
 +    DeepseekV32IndexerMetadata,
++    DeepseekV32IndexerPrefillMetadata,
 +    tp_prefill_row_sharding_supported,
 +)
 +from vllm.v1.attention.ops.common import pack_seq_triton, unpack_seq_triton
@@ -812,6 +814,7 @@ index 935e4c0d2d..db493db2ac 100644
 +    topk_tokens: int,
 +    head_dim: int,
 +    allow_deepseek_v4: bool = False,
++    shardq_active: bool = False,
 +) -> bool:
 +    is_glm52 = (
 +        q_quant.ndim == 3
@@ -910,11 +913,15 @@ index 935e4c0d2d..db493db2ac 100644
 +    tp_group = get_tp_group()
 +    tp_world_size = int(tp_group.world_size)
 +    # MUSA: Gloo D2H+CPU gather only pays off past ~64k compressed keys.
++    # ShardQ already gives each rank a different token slice; splitting rows
++    # again would make the per-rank row counts disagree (the gloo
++    # "preamble.length <= op.nbytes" crash).
 +    tp_partition_rows = (
 +        use_bounded_long_prefill
 +        and tp_world_size > 1
 +        and int(total_seq_lens)
 +        > deepseek_v4_long_prefill_tp_partition_min_seq_len()
++        and not shardq_active
 +    )
 +    tp_rows_per_rank = 0
 +    if tp_partition_rows:
@@ -1216,6 +1223,7 @@ index 935e4c0d2d..db493db2ac 100644
 +    topk_tokens: int,
 +    head_dim: int,
 +    allow_deepseek_v4_materialized: bool = False,
++    shardq_active: bool = False,
 +) -> bool:
 +    if (
 +        q_quant.ndim == 3
@@ -1228,6 +1236,7 @@ index 935e4c0d2d..db493db2ac 100644
 +            topk_indices,
 +            topk_tokens,
 +            head_dim,
++            shardq_active=shardq_active,
 +        )
 +    ):
 +        return True
@@ -1287,6 +1296,7 @@ index 935e4c0d2d..db493db2ac 100644
 +            topk_tokens,
 +            head_dim,
 +            allow_deepseek_v4=True,
++            shardq_active=shardq_active,
 +        )
 +    ):
 +        return True
@@ -1317,7 +1327,8 @@ index 935e4c0d2d..db493db2ac 100644
 +        topk_indices[:rows, :topk],
 +        topk,
 +        head_dim,
-+        allow_deepseek_v4_materialized,
++        allow_deepseek_v4=allow_deepseek_v4_materialized,
++        shardq_active=shardq_active,
 +    ):
 +        return True
 +
@@ -1836,6 +1847,61 @@ index 935e4c0d2d..db493db2ac 100644
 +    return sub_chunks
 +
 +
++def _gathers_shardq_topk(k_cache_prefix: str) -> bool:
++    layer = get_forward_context().no_compile_layers.get(k_cache_prefix)
++    return getattr(layer, "gather_shardq_topk", False)
++
++
++def reserve_shardq_exchange(k_cache_prefix: str, *gathered: torch.Tensor) -> None:
++    """Profiling run: the layer's ShardQ gathers, live together."""
++    if _gathers_shardq_topk(k_cache_prefix):
++        _ = [torch.empty_like(t) for t in gathered]
++
++
++def _all_gatherv_for_tp(
++    group, local: torch.Tensor, sizes: list[int]
++) -> torch.Tensor:
++    """Variable-length all-gather of the ShardQ top-k rows.
++
++    Upstream serves this from the CUDA communicator, which needs pynccl; MUSA
++    has none, so its torch.distributed fallback runs first and the upstream
++    path stays the fallback for every other platform.
++    """
++    if current_platform.is_musa():
++        from vllm_musa.distributed.all_gatherv import musa_all_gatherv
++
++        gathered = musa_all_gatherv(
++            group, group.world_size, local, dim=0, sizes=sizes
++        )
++        if gathered is not None:
++            return gathered
++    return group.all_gatherv(local, dim=0, sizes=sizes)
++
++
++def exchange_shardq_topk(
++    k_cache_prefix: str,
++    prefill_metadata: DeepseekV32IndexerPrefillMetadata,
++    topk_buffer: torch.Tensor,
++    width: int,
++) -> None:
++    """Each TP rank scored only its ShardQ slice of the prefill tokens, written
++    compactly after the decode rows; for layers with `gather_shardq_topk`,
++    gather every rank's rows back into token order."""
++    split = prefill_metadata.shardq_split
++    if split is None or not _gathers_shardq_topk(k_cache_prefix):
++        return
++    start = split.num_decode_tokens
++    sizes = split.num_tokens_per_rank.tolist()
++    group = get_tp_group()
++    local = topk_buffer[start : start + sizes[group.rank_in_group], :width].contiguous()
++    gathered = _all_gatherv_for_tp(group, local, sizes)
++
++    if (rows := prefill_metadata.shardq_rows) is None:
++        rows = async_tensor_h2d(split.token_ids + start, device=topk_buffer.device)
++        prefill_metadata.shardq_rows = rows
++    topk_buffer[:, :width].index_copy_(0, rows, gathered)
++
++
 +def _musa_fill_exact_sparse_indexer_indices(
 +    hidden_states: torch.Tensor,
 +    k_cache_prefix: LayerNameType,
@@ -1882,6 +1948,9 @@ index 935e4c0d2d..db493db2ac 100644
 +    attn_metadata = get_forward_context().attn_metadata
 +    if not isinstance(attn_metadata, dict):
 +        _reserve_row_shard_exchange_transient(topk_indices_buffer, hidden_states.device)
++        reserve_shardq_exchange(
++            k_cache_prefix, q_quant, weights, topk_indices_buffer
++        )
 +        return topk_indices_buffer
 +
 +    metadata = attn_metadata.get(_resolve_layer_name(k_cache_prefix))
@@ -1893,6 +1962,7 @@ index 935e4c0d2d..db493db2ac 100644
 +    weights_fp32 = None
 +
 +    if metadata.num_prefills > 0 and metadata.prefill is not None:
++        shardq_active = metadata.prefill.shardq_split is not None
 +        row_shard = PrefillRowShard.from_metadata(
 +            metadata.prefill, metadata.num_decode_tokens
 +        )
@@ -1922,6 +1992,7 @@ index 935e4c0d2d..db493db2ac 100644
 +                topk_tokens,
 +                head_dim,
 +                use_musa_materialized_prefill,
++                shardq_active=shardq_active,
 +            ):
 +                continue
 +            sub_chunks = _musa_split_prefill_chunk_per_request(chunk)
@@ -1960,6 +2031,9 @@ index 935e4c0d2d..db493db2ac 100644
 +
 +        if row_shard is not None:
 +            row_shard.exchange_topk(topk_indices_buffer, topk_tokens)
++        exchange_shardq_topk(
++            k_cache_prefix, metadata.prefill, topk_indices_buffer, topk_tokens
++        )
 +
 +    if metadata.num_decodes > 0 and metadata.decode is not None:
 +        if not _musa_try_fill_decode_topk_from_indexer_cache_native(
@@ -1993,7 +2067,7 @@ index 935e4c0d2d..db493db2ac 100644
  
  # MXFP4 layout: 2 values packed per byte, ue8m0 (1-byte) scale per block of 32.
  MXFP4_BLOCK_SIZE = 32
-@@ -251,7 +2115,7 @@ def fused_indexer_q_rope_quant(
+@@ -251,7 +2189,7 @@ def fused_indexer_q_rope_quant(
      head_scale: float,
      is_neox: bool,
  ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -2002,7 +2076,17 @@ index 935e4c0d2d..db493db2ac 100644
      assert q.dtype == torch.bfloat16
      assert q.shape[-1] == 128
      assert cos_sin_cache.shape[-1] == 64
-@@ -564,6 +2428,42 @@ def sparse_attn_indexer(
+@@ -470,6 +2408,9 @@ def sparse_attn_indexer(
+         # The dummy run returns before exchange_topk executes, so reserve its
+         # worst-case transient for the memory profile.
+         _reserve_row_shard_exchange_transient(topk_indices_buffer, hidden_states.device)
++        reserve_shardq_exchange(
++            k_cache_prefix, q_quant, weights, topk_indices_buffer
++        )
+ 
+         return sparse_attn_indexer_fake(
+             hidden_states,
+@@ -564,6 +2505,42 @@ def sparse_attn_indexer(
      # fill.
      if not skip_topk_buffer_clear:
          topk_indices_buffer[: hidden_states.shape[0]] = -1
@@ -2045,7 +2129,7 @@ index 935e4c0d2d..db493db2ac 100644
      if has_prefill:
          prefill_metadata = attn_metadata_narrowed.prefill
          assert prefill_metadata is not None
-@@ -969,6 +2869,8 @@ class SparseAttnIndexer(CustomOp):
+@@ -969,6 +2946,8 @@ class SparseAttnIndexer(CustomOp):
          candidate_blocks: torch.Tensor | None = None,
          candidate_block_size: int = 0,
          candidate_write: bool = False,
@@ -2054,7 +2138,7 @@ index 935e4c0d2d..db493db2ac 100644
      ):
          super().__init__()
          self.k_cache = k_cache
-@@ -997,9 +2899,11 @@ class SparseAttnIndexer(CustomOp):
+@@ -997,9 +2976,11 @@ class SparseAttnIndexer(CustomOp):
          self._parallel_config = parallel_config
          self.dcp_world_size = parallel_config.decode_context_parallel_size
          self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
@@ -2067,7 +2151,7 @@ index 935e4c0d2d..db493db2ac 100644
          if current_platform.is_cuda() and not has_deep_gemm():
              raise RuntimeError(
                  "Sparse Attention Indexer CUDA op requires DeepGEMM support in "
-@@ -1049,7 +2953,18 @@ class SparseAttnIndexer(CustomOp):
+@@ -1049,7 +3030,18 @@ class SparseAttnIndexer(CustomOp):
          k: torch.Tensor | None,
          weights: torch.Tensor,
      ):
@@ -2087,7 +2171,7 @@ index 935e4c0d2d..db493db2ac 100644
              return self.forward_cuda(hidden_states, q_quant, k, weights)
          elif current_platform.is_rocm():
              if self.use_pcp and self.dcp_world_size > 1:
-@@ -1059,6 +2974,73 @@ class SparseAttnIndexer(CustomOp):
+@@ -1059,6 +3051,73 @@ class SparseAttnIndexer(CustomOp):
              return self.forward_hip(hidden_states, q_quant, k, weights)
          elif current_platform.is_cpu():
              return self.forward_cpu(hidden_states, q_quant, k, weights)

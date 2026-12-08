@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Tue, 8 Dec 2026 14:25:07 +0800
+Subject: [PATCH] MUSA: add the ShardQ knobs to the attention config
+
+Add AttentionConfig.sparse_mla_shard_q and sparse_mla_shard_q_min_tokens so a
+serving config can request the ShardQ prefill split from #63956. The flag stays
+off by default until the MUSA parity gate passes, and #63956's
+indexer_tp_shard_min_rows deprecation is not carried because the pin still uses
+that row shard as the fallback path.
+
+Musa-Series: 01-components/vllm/config/attention.py.patch
+---
+ vllm/config/attention.py | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/vllm/config/attention.py b/vllm/config/attention.py
+index 67605f3c7e..2a5a503b85 100644
+--- a/vllm/config/attention.py
++++ b/vllm/config/attention.py
+@@ -126,6 +126,20 @@ class AttentionConfig:
+     for a full-length request's context-parallel shard. If None, 5 when
+     `max_model_len` is at most 256K tokens, else 2."""
+ 
++    sparse_mla_shard_q: bool = False
++    """Shard sparse-MLA (DSA) prefill under tensor parallelism by token instead
++    of by head: each TP rank runs the indexer and the sparse attention for its
++    slice of the tokens with all heads, and all-to-all exchanges move the query
++    and the attention output between the layouts. Applies to steps with at least
++    `sparse_mla_shard_q_min_tokens` prefill tokens, without DCP or PCP.
++    Upstream defaults this on; MUSA keeps it off until the ShardQ parity gate
++    passes because the fallback all-gather is a padded collective."""
++
++    sparse_mla_shard_q_min_tokens: int = Field(default=1024, ge=1)
++    """Minimum number of tokens after a step's decodes (requests of at most
++    1 + num_speculative_tokens tokens) for `sparse_mla_shard_q` to apply. Below
++    it the all-to-all exchanges can cost more than they save."""
++
+     flex_attn_block_m: int | None = None
+     """Triton kernel BLOCK_M tile size for flex attention.
+     Must be a power of 2 >= 16. If None and VLLM_BATCH_INVARIANT=1,
