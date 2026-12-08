@@ -97,6 +97,10 @@ _PREFILL_BLOCK_M = 16
 _PREFILL_BLOCK_N = 64
 _PREFILL_DUP = 2
 _PREFILL_THREADS = _PREFILL_BLOCK_N * _PREFILL_DUP
+# A single launch with more than ~180 active row blocks hangs on S5000
+# (3 resident blocks x 60 MPs).  Keep each launch well below that limit and
+# let the wrapper issue several launches for a long prompt.
+_PREFILL_MAX_ROWS = 128
 # bf16 elements per prefill gather load (16 B).
 _GATHER_VEC = 8
 
@@ -654,17 +658,24 @@ def qsa_prefill_attention_v2(
     kernel = _qsa_prefill_kernel(*shape_args)
     # The upstream forward canonicalizes the singleton KV-head stride to 0;
     # TileLang takes dense tensors, so drop the singleton dim (a view).
-    kernel(
-        q,
-        k_cache.squeeze(2),
-        v_cache.squeeze(2),
-        logical_indices,
-        block_table,
-        token_to_req,
-        positions[:num_rows],
-        dense_below,
-        out,
-    )
+    k_cache = k_cache.squeeze(2)
+    v_cache = v_cache.squeeze(2)
+    # A long prompt produces thousands of rows.  MUSA hangs once one launch
+    # has more than ~180 active row blocks (3 resident blocks x 60 MPs on
+    # S5000), so keep each launch below that limit.  Every row is independent.
+    for row_start in range(0, num_rows, _PREFILL_MAX_ROWS):
+        row_end = min(row_start + _PREFILL_MAX_ROWS, num_rows)
+        kernel(
+            q[row_start:row_end],
+            k_cache,
+            v_cache,
+            logical_indices[row_start:row_end],
+            block_table,
+            token_to_req[row_start:row_end],
+            positions[row_start:row_end],
+            dense_below,
+            out[row_start:row_end],
+        )
     return out
 
 
