@@ -579,3 +579,27 @@ def requires_eager_mccl_device_init(vllm_config: Any, backend: str) -> bool:
         return False
     contract = resolve_optimization_contract(vllm_config)
     return contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
+
+
+def pcp_moe_gathers_tokens(vllm_config: Any) -> bool:
+    """Return whether MoERunner all-gathers PCP tokens before routing.
+
+    Non-all2all MoE topologies (EP=False) always all-gather across PCP. Under
+    EP=True, legacy quant methods without an internal ModularKernel (such as
+    MUSA W4AFP8) still rely on MoERunner's PCP all-gather/reduce-scatter path
+    rather than PrepareAndFinalize all2all dispatch.
+    """
+    parallel = getattr(vllm_config, "parallel_config", None)
+    if parallel is None or getattr(parallel, "prefill_context_parallel_size", 1) <= 1:
+        return False
+    if not getattr(parallel, "enable_expert_parallel", False):
+        return True
+    quant_config = getattr(vllm_config, "quant_config", None)
+    get_name = getattr(quant_config, "get_name", None)
+    model_config = getattr(vllm_config, "model_config", None)
+    is_w4afp8 = (callable(get_name) and get_name() == "w4afp8") or (
+        getattr(model_config, "quantization", None) == "w4afp8"
+    )
+    # Under EP + PCP the runner gathers only while naive dispatch/combine is
+    # off, which non-MK quant methods lose once data parallelism exceeds 1.
+    return is_w4afp8 and getattr(parallel, "data_parallel_size", 1) == 1

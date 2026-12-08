@@ -390,6 +390,7 @@ def test_v2_capture_passes_the_same_flag_to_forward_context(enabled, mode):
         attn_metadata={},
         num_tokens_across_dp=None,
         slot_mappings={},
+        is_padding=[False],
         input_buffers=SimpleNamespace(is_padding=[False]),
         model=Mock(),
         model_inputs={},

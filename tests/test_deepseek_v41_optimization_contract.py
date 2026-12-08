@@ -9,6 +9,7 @@ from vllm_musa.optimization_contract import (
     ModelFamily,
     ModelRole,
     OptimizationFeature,
+    pcp_moe_gathers_tokens,
     prefers_feature,
     resolve_optimization_contract,
 )
@@ -340,3 +341,44 @@ def test_dense_block128_excludes_unvalidated_parallel_layouts(field, value) -> N
     config = _v41_flash_config()
     setattr(config.parallel_config, field, value)
     assert not resolve_optimization_contract(config).prefers(BLOCK128)
+
+
+@pytest.mark.parametrize("tp,pcp", [(4, 2), (2, 4)])
+def test_v41_8gpu_pcp_prefers_dense_block128_and_w4afp8_overlap(
+    tp: int, pcp: int
+) -> None:
+    fp8_cfg = _v41_flash_config(tp=tp)
+    fp8_cfg.parallel_config.prefill_context_parallel_size = pcp
+    fp8_contract = resolve_optimization_contract(fp8_cfg)
+    assert fp8_contract.prefers(BLOCK128)
+    assert not fp8_contract.prefers(FOLD)
+    assert pcp_moe_gathers_tokens(fp8_cfg)
+
+    w4_cfg = _v41_w4afp8_config(tp=tp)
+    w4_cfg.parallel_config.prefill_context_parallel_size = pcp
+    w4_contract = resolve_optimization_contract(w4_cfg)
+    assert w4_contract.prefers(BLOCK128)
+    assert w4_contract.prefers(W4AFP8_OVERLAP)
+    assert pcp_moe_gathers_tokens(w4_cfg)
+
+
+def test_pcp_moe_gathers_tokens_distinguishes_mk_ep_from_w4afp8() -> None:
+    fp8_ep = _v41_flash_config(tp=4)
+    fp8_ep.parallel_config.prefill_context_parallel_size = 2
+    fp8_ep.parallel_config.enable_expert_parallel = True
+    assert not pcp_moe_gathers_tokens(fp8_ep)
+
+    w4_dp = _v41_w4afp8_config(tp=4)
+    w4_dp.parallel_config.prefill_context_parallel_size = 2
+    w4_dp.parallel_config.data_parallel_size = 2
+    assert not pcp_moe_gathers_tokens(w4_dp)
+
+    w4_fallback = _v41_w4afp8_config(tp=4)
+    w4_fallback.quant_config = SimpleNamespace(weight_block_size=[32, 32])
+    w4_fallback.parallel_config.prefill_context_parallel_size = 2
+    assert pcp_moe_gathers_tokens(w4_fallback)
+    w4_fallback.parallel_config.data_parallel_size = 2
+    assert not pcp_moe_gathers_tokens(w4_fallback)
+
+    no_pcp = _v41_w4afp8_config(tp=8)
+    assert not pcp_moe_gathers_tokens(no_pcp)

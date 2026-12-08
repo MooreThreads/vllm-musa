@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Thu, 5 Nov 2026 16:10:46 +0800
+Subject: [PATCH] MUSA: publish native DeepSeek PCP KV without queries
+
+Musa-Series: 99-upstream/musa-pcp-deepseek-v41-kv-insert.patch
+---
+ vllm/models/deepseek_v41/attention.py         | 65 +++++++++++--------
+ vllm/models/deepseek_v41/nvidia/flashmla.py   |  1 +
+ .../models/deepseek_v41/nvidia/model_state.py | 31 ++++++++-
+ 3 files changed, 70 insertions(+), 27 deletions(-)
+
+diff --git a/vllm/models/deepseek_v41/attention.py b/vllm/models/deepseek_v41/attention.py
+index 994bea5a9b..5f92f1269a 100644
+--- a/vllm/models/deepseek_v41/attention.py
++++ b/vllm/models/deepseek_v41/attention.py
+@@ -189,7 +189,7 @@ def _musa_deepseek_v4_kv_rope_insert(
+     from vllm_musa import _custom_ops as _musa_custom_ops
+ 
+     _musa_custom_ops.deepseek_v4_kv_rope_insert(
+-        kv,
++        kv.contiguous(),
+         attn.swa_cache_layer.kv_cache,
+         slot_mapping.contiguous(),
+         positions.contiguous(),
+@@ -729,18 +729,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+                 assert swa_metadata.cache_positions is not None
+                 slot_mapping = swa_metadata.cache_slot_mapping
+                 cache_positions = swa_metadata.cache_positions
+-            torch.ops._C.fused_deepseek_v4_kv_rope_insert(
+-                cache_kv,
+-                cache,
+-                slot_mapping,
+-                cache_positions,
+-                self.rotary_emb.cos_sin_cache,
+-                self.swa_cache_layer.block_size,
+-                self._flashinfer_fp8_kv_scale
+-                if cache.dtype == torch.float8_e4m3fn
+-                else None,
+-                self.kv_mxfp8,
+-            )
++            if current_platform.is_musa():
++                _musa_deepseek_v4_kv_rope_insert(
++                    self, cache_kv, slot_mapping, cache_positions
++                )
++            else:
++                torch.ops._C.fused_deepseek_v4_kv_rope_insert(
++                    cache_kv,
++                    cache,
++                    slot_mapping,
++                    cache_positions,
++                    self.rotary_emb.cos_sin_cache,
++                    self.swa_cache_layer.block_size,
++                    self._flashinfer_fp8_kv_scale
++                    if cache.dtype == torch.float8_e4m3fn
++                    else None,
++                    self.kv_mxfp8,
++                )
+         if self.compressor is not None:
+             latent = self.compressor(kv_score, positions)
+             if self.use_pcp and latent is not None:
+@@ -1119,18 +1124,26 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+             cache_kv = get_pcp_group().all_gather(kv.contiguous(), dim=0)
+             assert swa_metadata.cache_slot_mapping is not None
+             assert swa_metadata.cache_positions is not None
+-            torch.ops._C.fused_deepseek_v4_kv_rope_insert(
+-                cache_kv,
+-                swa_kv_cache,
+-                swa_metadata.cache_slot_mapping,
+-                swa_metadata.cache_positions,
+-                cos_sin_cache,
+-                swa_metadata.block_size,
+-                self._flashinfer_fp8_kv_scale
+-                if cache_dtype == torch.float8_e4m3fn
+-                else None,
+-                self.kv_mxfp8,
+-            )
++            if current_platform.is_musa():
++                _musa_deepseek_v4_kv_rope_insert(
++                    self,
++                    cache_kv,
++                    swa_metadata.cache_slot_mapping,
++                    swa_metadata.cache_positions,
++                )
++            else:
++                torch.ops._C.fused_deepseek_v4_kv_rope_insert(
++                    cache_kv,
++                    swa_kv_cache,
++                    swa_metadata.cache_slot_mapping,
++                    swa_metadata.cache_positions,
++                    cos_sin_cache,
++                    swa_metadata.block_size,
++                    self._flashinfer_fp8_kv_scale
++                    if cache_dtype == torch.float8_e4m3fn
++                    else None,
++                    self.kv_mxfp8,
++                )
+             # The fused op now only prepares the rank-local queries.
+             slot_mapping = slot_mapping[:0]
+ 
+@@ -1143,7 +1156,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+                 q,
+                 kv,
+                 swa_kv_cache,
+-                swa_metadata.slot_mapping,
++                slot_mapping,
+                 positions,
+                 cos_sin_cache,
+                 self.eps,
+diff --git a/vllm/models/deepseek_v41/nvidia/flashmla.py b/vllm/models/deepseek_v41/nvidia/flashmla.py
+index e244401428..47a947d14e 100644
+--- a/vllm/models/deepseek_v41/nvidia/flashmla.py
++++ b/vllm/models/deepseek_v41/nvidia/flashmla.py
+@@ -406,6 +406,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+             chunk_out = output[query_start:query_end]
+             if (
+                 swa_only
++                and not self.use_pcp
+                 and chunk_size == 1
+                 and chunk_N == 0
+                 and swa_metadata.prefill_left_visible is None
+diff --git a/vllm/models/deepseek_v41/nvidia/model_state.py b/vllm/models/deepseek_v41/nvidia/model_state.py
+index 4ffa8a1ceb..a8d0e996c2 100644
+--- a/vllm/models/deepseek_v41/nvidia/model_state.py
++++ b/vllm/models/deepseek_v41/nvidia/model_state.py
+@@ -557,6 +557,32 @@ class DeepseekV41ModelState(DefaultModelState):
+ 
+         cudagraphs, run_graph = self.replay_cudagraphs, None
+         cg_mode = CUDAGraphMode.NONE
++        use_candidates = True
++        if capture_desc is not None:
++            use_candidates = capture_desc.use_sparse_indexer_candidates
++        else:
++            from vllm.platforms import current_platform
++
++            if current_platform.is_out_of_tree() and current_platform.is_musa():
++                from vllm_musa.kernels.sparse_mqa_dispatch import (
++                    use_candidate_indexer,
++                )
++                from vllm_musa.optimization_contract.policy import (
++                    sparse_indexer_context_threshold,
++                )
++
++                threshold = (
++                    cudagraphs.sparse_indexer_context_threshold
++                    if cudagraphs is not None
++                    else sparse_indexer_context_threshold(self.vllm_config)
++                )
++                if threshold:
++                    max_seq_lens = (
++                        pcp.global_seq_lens_cpu_upper_bound_np
++                        if pcp is not None
++                        else seq_lens
++                    )
++                    use_candidates = use_candidate_indexer(max_seq_lens - 1, threshold)
+         if cudagraphs is not None:
+             # Every rank runs the graph that fits the largest rank's batch.
+             dp_max_tokens = num_padded if dp_tokens is None else int(dp_tokens.max())
+@@ -610,7 +636,10 @@ class DeepseekV41ModelState(DefaultModelState):
+                 self.vllm_config,
+                 dp_metadata=dp_metadata,
+                 cudagraph_runtime_mode=cg_mode,
+-                batch_descriptor=BatchDescriptor(num_tokens=num_padded),
++                batch_descriptor=BatchDescriptor(
++                    num_tokens=num_padded,
++                    use_sparse_indexer_candidates=use_candidates,
++                ),
+                 slot_mapping=build_slot_mappings_by_layer(
+                     kept_slot_mappings, kv_cache_config
+                 ),

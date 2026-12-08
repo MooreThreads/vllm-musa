@@ -178,3 +178,12 @@
 99-upstream/pp-shared-indexer-topk.patch
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/deepencoder-log2e-constexpr.patch
+99-upstream/pcp-align-moe-routing-padding.patch
+99-upstream/dsv41-keep-moe-routing-rows-replay.patch
+99-upstream/pcp-deepseek-v41-flash.patch
+99-upstream/pcp-dsv41-apc-encoder-swa-replay.patch
+99-upstream/dsv41-preserve-scoring-rows-replay.patch
+99-upstream/pcp-dsv41-decoder-swa-replay-apc.patch
+99-upstream/musa-pcp-deepseek-v41-kv-insert.patch
+99-upstream/musa-pcp-deepseek-v41-tests.patch
+99-upstream/musa-pcp-ep-routing-gather.patch

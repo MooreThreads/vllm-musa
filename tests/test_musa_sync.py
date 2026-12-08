@@ -339,7 +339,9 @@ def test_applied_tree_syntax_undefined_names_and_reverse_idempotency(ms, tmp_pat
     apply the full series and verify:
       1. 100% py_compile across every modified .py file;
       2. ruff --select E9,F821,F823 across every modified .py file (if ruff exists);
-      3. 100% git apply --reverse --check across every patch in series/series."""
+      3. 100% stamp-backed idempotency across every patch in series/series, plus
+         reverse-check idempotency without the stamp for MUSA patches whose
+         targets are not modified again by 99-upstream/."""
     import os
     import py_compile
 
@@ -380,11 +382,30 @@ def test_applied_tree_syntax_undefined_names_and_reverse_idempotency(ms, tmp_pat
     results = ms.build_apply.apply_patch_series(clone, series_dir)
     assert all(status == "applied" for _, status in results)
 
-    # Verify reverse-check idempotency without the stamp.
+    # Full series (including 99-upstream/ stacked patches) is idempotent via the stamp.
+    results_stamped = ms.build_apply.apply_patch_series(clone, series_dir)
+    assert all(status == "already-applied" for _, status in results_stamped)
+
+    # Without the stamp, every MUSA patch whose target is untouched by 99-upstream/
+    # also reverse-checks cleanly on its own.
     stamp = clone / ".git" / ms.build_apply.STAMP_FILENAME
     if stamp.exists():
         stamp.unlink()
-    results_rev = ms.build_apply.apply_patch_series(clone, series_dir)
+    all_patches = ms.build_apply.series_files(series_dir)
+    upstream_targets = {
+        target
+        for p in all_patches
+        if ms.build_apply.is_upstream_patch(p, series_dir)
+        for target in ms.manifest.patch_targets(p)
+    }
+    non_overlapping = [
+        p
+        for p in all_patches
+        if not ms.build_apply.is_upstream_patch(p, series_dir)
+        and not (set(ms.manifest.patch_targets(p)) & upstream_targets)
+    ]
+    assert non_overlapping
+    results_rev = ms.build_apply.apply_patch_series(clone, order=non_overlapping)
     assert all(status == "already-applied" for _, status in results_rev)
 
     touched_py = sorted(

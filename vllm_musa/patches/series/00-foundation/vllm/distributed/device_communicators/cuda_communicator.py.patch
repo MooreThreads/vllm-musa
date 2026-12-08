@@ -6,11 +6,11 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 00-foundation/vllm/distributed/device_communicators/cuda_communicator.py.patch
 ---
- .../device_communicators/cuda_communicator.py | 40 +++++++++++++++----
- 1 file changed, 32 insertions(+), 8 deletions(-)
+ .../device_communicators/cuda_communicator.py | 46 +++++++++++++++----
+ 1 file changed, 38 insertions(+), 8 deletions(-)
 
 diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
-index 1bc6182288..4c6cb64bdf 100644
+index 1bc6182288..362d5002b4 100644
 --- a/vllm/distributed/device_communicators/cuda_communicator.py
 +++ b/vllm/distributed/device_communicators/cuda_communicator.py
 @@ -156,14 +156,38 @@ class CudaCommunicator(DeviceCommunicatorBase):
@@ -60,3 +60,16 @@ index 1bc6182288..4c6cb64bdf 100644
  
          # AITER custom all-gather/reduce-scatter DP-attention dispatch/combine
          if (
+@@ -496,6 +520,12 @@ class CudaCommunicator(DeviceCommunicatorBase):
+     def reduce_scatter(self, input_: torch.Tensor, dim: int = -1):
+         world_size = self.world_size
+         pynccl_comm = self.pynccl_comm
++        if current_platform.is_musa() and (
++            pynccl_comm is None or pynccl_comm.disabled
++        ):
++            front_input = input_.movedim(dim, 0).contiguous()
++            output = super().reduce_scatter(front_input, dim=0)
++            return output.movedim(0, dim).contiguous()
+         assert pynccl_comm is not None
+         if dim < 0:
+             # Convert negative dim to positive.

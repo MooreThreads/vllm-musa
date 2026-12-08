@@ -613,6 +613,12 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
+        "vllm_musa/v1/worker/request_token_staging.py",
+        None,
+        "new MUSA module (no upstream; DeepSeek request token UVA pool staging)",
+    ),
+    (
+        "5",
         "vllm_musa/worker.py",
         None,
         "new MUSA module (no upstream same-path; MTGPUWorker)",

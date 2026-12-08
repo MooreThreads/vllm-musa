@@ -759,22 +759,13 @@ def deepseek_v4_kv_rope_insert(
         )
         return
 
-    dummy_q = torch.empty(
-        (kv.shape[0], 1, kv.shape[1]),
-        dtype=kv.dtype,
-        device=kv.device,
-    )
-    torch.ops._C_musa_ops.deepseek_v4_qnorm_rope_kv_insert(
-        dummy_q,
+    torch.ops._C_musa_ops.deepseek_v4_kv_rope_insert(
         kv,
         kv_cache,
         slot_mapping,
         positions,
         cos_sin_cache,
-        eps,
         cache_block_size,
-        0,
-        False,
     )
 
 
