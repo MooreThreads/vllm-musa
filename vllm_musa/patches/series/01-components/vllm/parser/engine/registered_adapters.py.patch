@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/parser/engine/registered_adapters.py
+
+Musa-Series: 01-components/vllm/parser/engine/registered_adapters.py.patch
+---
+ vllm/parser/engine/registered_adapters.py | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/vllm/parser/engine/registered_adapters.py b/vllm/parser/engine/registered_adapters.py
+index 6d610ce3b5..61da93e0e9 100644
+--- a/vllm/parser/engine/registered_adapters.py
++++ b/vllm/parser/engine/registered_adapters.py
+@@ -24,6 +24,7 @@ from vllm.parser.mistral import MistralParser
+ from vllm.parser.nemotron_v3 import NemotronV3Parser
+ from vllm.parser.plamo3 import Plamo3Parser
+ from vllm.parser.qwen3 import Qwen3Parser
++from vllm.parser.qwen4 import Qwen4Parser
+ from vllm.parser.seed_oss import SeedOssParser
+ from vllm.parser.step3p5 import Step3p5Parser
+ 
+@@ -116,3 +117,8 @@ from vllm.parser.step3p5 import Step3p5Parser
+     Plamo3ParserReasoningAdapter,
+     Plamo3ParserToolAdapter,
+ ) = make_adapters(Plamo3Parser)
++
++(
++    Qwen4ParserReasoningAdapter,
++    Qwen4ParserToolAdapter,
++) = make_adapters(Qwen4Parser)
