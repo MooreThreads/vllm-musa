@@ -5,7 +5,7 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 221 ++++++++++++++++++++++++++++++++++--
+ vllm/models/qwen4_exp/nvidia/qsa.py | 221 ++++++++++++++++++++++++++--
  1 file changed, 209 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
