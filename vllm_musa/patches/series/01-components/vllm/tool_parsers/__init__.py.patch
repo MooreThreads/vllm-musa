@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/tool_parsers/__init__.py
+
+Musa-Series: 01-components/vllm/tool_parsers/__init__.py.patch
+---
+ vllm/tool_parsers/__init__.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/vllm/tool_parsers/__init__.py b/vllm/tool_parsers/__init__.py
+index 4b9cb33502..be56d2bc42 100644
+--- a/vllm/tool_parsers/__init__.py
++++ b/vllm/tool_parsers/__init__.py
+@@ -205,6 +205,10 @@ _TOOL_PARSERS_TO_REGISTER = {
+         "qwen3_engine_tool_parser",
+         "Qwen3EngineToolParser",
+     ),
++    "qwen4": (
++        "qwen4_engine_tool_parser",
++        "Qwen4EngineToolParser",
++    ),
+     "seed_oss": (
+         "seed_oss_engine_tool_parser",
+         "SeedOssEngineToolParser",

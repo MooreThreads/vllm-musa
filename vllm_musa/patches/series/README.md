@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **168 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **180 patches** (+ **3 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -19,10 +19,10 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (62 single-file patches): shared operator and subsystem
+- `01-components/` (72 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
-- `02-models/` (40 single-file patches): model-family adaptations mirroring
+- `02-models/` (42 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
 - `99-upstream/` (3 PR entries): multi-file upstream vLLM cherry-picks
@@ -107,6 +107,7 @@ commits directly), then verify with
 | `01-components/tests/kernels/quantization/test_triton_w4a16.py.patch` | `01-components` | MUSA source adaptation for `tests/kernels/quantization/test_triton_w4a16.py` |
 | `01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/sample/test_diffusion_gemma_reads.py` |
 | `01-components/vllm/config/kernel.py.patch` | `01-components` | MUSA source adaptation for `vllm/config/kernel.py` |
+| `01-components/vllm/config/model.py.patch` | `01-components` | MUSA source adaptation for `vllm/config/model.py` |
 | `01-components/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py.patch` | `01-components` | MUSA source adaptation for `vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py` |
 | `01-components/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py.patch` | `01-components` | MUSA source adaptation for `vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py` |
 | `01-components/vllm/ir/ops/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/ir/ops/__init__.py` |
@@ -141,6 +142,15 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/utils/fp8_utils.py` |
 | `01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/rotary_embedding/mrope.py` |
 | `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/sparse_attn_indexer.py` |
+| `01-components/vllm/parser/engine/registered_adapters.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/engine/registered_adapters.py` |
+| `01-components/vllm/parser/qwen4.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/qwen4.py` |
+| `01-components/vllm/reasoning/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/__init__.py` |
+| `01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/qwen4_engine_reasoning_parser.py` |
+| `01-components/vllm/renderers/qwen4.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/qwen4.py` |
+| `01-components/vllm/renderers/registry.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/registry.py` |
+| `01-components/vllm/tool_parsers/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/tool_parsers/__init__.py` |
+| `01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch` | `01-components` | MUSA source adaptation for `vllm/tool_parsers/qwen4_engine_tool_parser.py` |
+| `01-components/vllm/transformers_utils/config.py.patch` | `01-components` | MUSA source adaptation for `vllm/transformers_utils/config.py` |
 | `01-components/vllm/utils/deep_gemm.py.patch` | `01-components` | MUSA source adaptation for `vllm/utils/deep_gemm.py` |
 | `01-components/vllm/v1/attention/backends/gdn_attn.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/gdn_attn.py` |
 | `01-components/vllm/v1/attention/backends/mamba_attn.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/mamba_attn.py` |
@@ -166,6 +176,7 @@ commits directly), then verify with
 | `01-components/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/dflash/speculator.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/utils.py` |
+| `02-models/vllm/model_executor/models/config.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/config.py` |
 | `02-models/vllm/model_executor/models/deepseek_ocr.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/deepseek_ocr.py` |
 | `02-models/vllm/model_executor/models/deepseek_v2.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/deepseek_v2.py` |
 | `02-models/vllm/model_executor/models/paddleocr_vl.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/paddleocr_vl.py` |
@@ -173,6 +184,7 @@ commits directly), then verify with
 | `02-models/vllm/model_executor/models/qwen3_5.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/qwen3_5.py` |
 | `02-models/vllm/model_executor/models/qwen3_moe.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/qwen3_moe.py` |
 | `02-models/vllm/model_executor/models/qwen3_next.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/qwen3_next.py` |
+| `02-models/vllm/model_executor/models/registry.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/models/registry.py` |
 | `02-models/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py` |
 | `02-models/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py.patch` | `02-models` | MUSA source adaptation for `vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py` |
 | `02-models/vllm/models/deepseek_v32/common/kernels.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/deepseek_v32/common/kernels.py` |

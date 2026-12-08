@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/tool_parsers/qwen4_engine_tool_parser.py
+
+Musa-Series: 01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
+---
+ vllm/tool_parsers/qwen4_engine_tool_parser.py | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+ create mode 100644 vllm/tool_parsers/qwen4_engine_tool_parser.py
+
+diff --git a/vllm/tool_parsers/qwen4_engine_tool_parser.py b/vllm/tool_parsers/qwen4_engine_tool_parser.py
+new file mode 100644
+index 0000000000..eee0d9f8a3
+--- /dev/null
++++ b/vllm/tool_parsers/qwen4_engine_tool_parser.py
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++from vllm.parser.engine.registered_adapters import Qwen4ParserToolAdapter
++
++
++class Qwen4EngineToolParser(Qwen4ParserToolAdapter):  # type: ignore[valid-type, misc]
++    structural_tag_model = "qwen_3_coder"
