@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/transformers_utils/config.py
+
+Musa-Series: 01-components/vllm/transformers_utils/config.py.patch
+---
+ vllm/transformers_utils/config.py | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/vllm/transformers_utils/config.py b/vllm/transformers_utils/config.py
+index 9b4e9ec87a..749ccf4c2a 100644
+--- a/vllm/transformers_utils/config.py
++++ b/vllm/transformers_utils/config.py
+@@ -362,6 +362,20 @@ class HFConfigParser(ConfigParserBase):
+             }
+             kwargs.setdefault("name_or_path", str(model))
+             config = Gemma4TextConfig.from_dict(config_dict, **kwargs)
++        elif model_type == "qwen4_moe":
++            from transformers import Qwen4ExpConfig
++
++            # Qwen4 MoE checkpoints reuse the Qwen4Exp implementation. Map the
++            # public model types onto the config classes Transformers ships
++            # until it learns the qwen4_moe aliases natively.
++            for section in ("text", "vision"):
++                if f"{section}_config" in config_dict:
++                    config_dict[f"{section}_config"]["model_type"] = (
++                        f"qwen4_exp_{section}"
++                    )
++            config_dict["model_type"] = "qwen4_exp"
++            kwargs.setdefault("name_or_path", str(model))
++            config = Qwen4ExpConfig.from_dict(config_dict, **kwargs)
+         elif model_type in _ARCHITECTURE_TO_MODEL_TYPE.values():
+             from transformers import CONFIG_MAPPING
+ 
