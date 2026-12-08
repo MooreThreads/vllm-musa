@@ -34,7 +34,7 @@ The MUSA-converted W4AFP8 checkpoint is available from
 | Maximum context | 135,168 tokens |
 | Maximum batched tokens | 8,192 |
 | Maximum sequences | 16 |
-| GPU memory utilization | 0.93 |
+| GPU memory utilization | 0.935 |
 | Prefix caching | Off |
 | CUDA graphs | `FULL_DECODE_ONLY` |
 | Model runner | V2 |
@@ -45,15 +45,13 @@ The MUSA-converted W4AFP8 checkpoint is available from
 - The W4AFP8 checkpoint mounted at
   `/models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt`, or an equivalent path
   substituted in both commands.
-- FlashMLA and the MUSA custom-op plugin available in the environment.
+- FlashMLA and `vllm-musa` installed in the environment.
 
 ## Launching the server
 
 ### DSpark Adaptive-5
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-
 vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
   --trust-remote-code \
   --tokenizer-mode deepseek_v41 \
@@ -65,7 +63,7 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
   --max-model-len 135168 \
   --max-num-seqs 16 \
   --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.93 \
+  --gpu-memory-utilization 0.935 \
   --kv-cache-dtype fp8 \
   --no-enable-prefix-caching \
   --enable-chunked-prefill \
@@ -79,8 +77,6 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
 ### DSpark Fixed-4
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-
 vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
   --trust-remote-code \
   --tokenizer-mode deepseek_v41 \
@@ -92,7 +88,7 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
   --max-model-len 135168 \
   --max-num-seqs 16 \
   --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.93 \
+  --gpu-memory-utilization 0.935 \
   --kv-cache-dtype fp8 \
   --no-enable-prefix-caching \
   --enable-chunked-prefill \
