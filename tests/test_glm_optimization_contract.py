@@ -1,3 +1,4 @@
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from vllm_musa.optimization_contract import (
 from vllm_musa.optimization_contract.policy import (
     ExactIndexerMaterializationMode,
     exact_indexer_materialization_mode,
+    per_expert_fp8_gemm_token_threshold,
 )
 
 
@@ -58,6 +60,7 @@ def _config(
 
 def test_glm_contract_prefers_expected_features() -> None:
     contract = resolve_optimization_contract(_config())
+    assert contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
@@ -87,9 +90,10 @@ def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
         ({"use_mla": False, "index_topk": 1024}, True),
     ],
 )
-def test_glm_shared_expert_overlap_requires_bfloat16_fp8(override, expected) -> None:
+def test_glm_fp8_moe_features_require_bfloat16_fp8(override, expected) -> None:
     contract = resolve_optimization_contract(_config(**override))
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP) is expected
+    assert contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM) is expected
 
 
 @pytest.mark.parametrize(
@@ -113,6 +117,7 @@ def test_non_glm_contract_fails_closed() -> None:
     assert not contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
     assert not contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
+    assert not contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert resolve_glm_contract(contract.model, contract.execution) is None
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
 
@@ -135,3 +140,33 @@ def test_prefill_schedule_contract(dcp, dbo, expected):
         )
         is expected
     )
+
+
+@pytest.mark.parametrize(
+    "enabled,threshold,model_tag,expected",
+    [
+        (True, 1024, "backbone", 1024),
+        (True, 0, "backbone", 0),
+        (False, 0, "backbone", None),
+        (True, 0, "draft_model", None),
+    ],
+)
+def test_per_expert_threshold_requires_eligible_layer(
+    monkeypatch, enabled, threshold, model_tag, expected
+) -> None:
+    config = _config()
+    config.kernel_config = SimpleNamespace(
+        enable_moe_per_expert_gemm=enabled,
+        moe_per_expert_gemm_token_threshold=threshold,
+    )
+    for module, attrs in {
+        "vllm.config": {"get_current_vllm_config_or_none": lambda: config},
+        "vllm.compilation.backends": {"model_tag": model_tag},
+        "vllm.platforms": {
+            "current_platform": SimpleNamespace(
+                is_device_capability=lambda cap: cap == 31
+            )
+        },
+    }.items():
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace(**attrs))
+    assert per_expert_fp8_gemm_token_threshold() == expected

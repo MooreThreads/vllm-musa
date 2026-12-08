@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/config/kernel.py
 
 Musa-Series: 01-components/vllm/config/kernel.py.patch
 ---
- vllm/config/kernel.py | 3 ++-
- 1 file changed, 2 insertions(+), 1 deletion(-)
+ vllm/config/kernel.py | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
-index fa3ecf5df9..234140103f 100644
+index fa3ecf5df9..40215ed1d7 100644
 --- a/vllm/config/kernel.py
 +++ b/vllm/config/kernel.py
 @@ -32,6 +32,7 @@ class IrOpPriorityConfig:
@@ -20,7 +20,18 @@ index fa3ecf5df9..234140103f 100644
      """Priority list for vllm.ir.ops.fused_add_rms_norm"""
  
      gelu_and_mul_sparse: list[str] = Field(default_factory=list)
-@@ -335,7 +336,7 @@ class KernelConfig:
+@@ -330,12 +331,18 @@ class KernelConfig:
+                    running QDQ on activations.
+     """
+ 
++    enable_moe_per_expert_gemm: bool = True
++    """Allow MATE per-expert GEMM for eligible MUSA FP8 MoE prefills."""
++
++    moe_per_expert_gemm_token_threshold: int = Field(default=512, ge=0)
++    """Use per-expert GEMM only when the step's input token count exceeds this value."""
++
+     sparse_indexer_topk_backend: SparseIndexerTopkBackend = "auto"
+     """Backend for the DSA sparse indexer decode top-k kernel. Available options:
  
      - "auto": The pre-existing chain (cooperative -> persistent -> per_row);
        the other backends are opt-in

@@ -30,6 +30,7 @@ def resolve_glm_contract(
     }
     if model.dtype == "bfloat16" and model.quantization == "fp8":
         preferred.add(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
+        preferred.add(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     if (
         model.dtype == "bfloat16"
         and model.quantization == "fp8"

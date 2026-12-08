@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch
+---
+ .../layers/fused_moe/deep_gemm_utils.py          | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py b/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
+index 1dee9bad54..809acb1bd9 100644
+--- a/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
++++ b/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py
+@@ -120,6 +120,7 @@ def _fwd_kernel_ep_scatter_1(
+     BLOCK_EXPERT_NUM: tl.constexpr,
+     ALIGN_M: tl.constexpr,
+     USE_PSUM_LAYOUT: tl.constexpr,
++    USE_EXPERT_COUNTS: tl.constexpr = False,
+ ):
+     cur_expert = tl.program_id(0)
+ 
+@@ -140,8 +141,11 @@ def _fwd_kernel_ep_scatter_1(
+     )
+     tl.store(expert_start_loc + cur_expert, cur_expert_start)
+     cur_expert_token_num = tl.load(num_recv_tokens_per_expert + cur_expert)
+-
+-    if USE_PSUM_LAYOUT:
++    if USE_EXPERT_COUNTS:
++        tl.store(
++            m_indices + cur_expert, tl.cdiv(cur_expert_token_num, ALIGN_M) * ALIGN_M
++        )
++    elif USE_PSUM_LAYOUT:
+         # Logical ends include preceding experts' alignment gaps.
+         tl.store(m_indices + cur_expert, cur_expert_start + cur_expert_token_num)
+     else:
+@@ -289,6 +293,7 @@ def ep_scatter(
+     block_size: int = 128,
+     pack_ue8m0: bool = False,
+     use_psum_layout: bool = False,
++    use_expert_counts: bool = False,
+ ):
+     # BLOCK_E is the m_indices fill-loop tile (masked), independent of align_m.
+     BLOCK_E = 128
+@@ -299,7 +304,7 @@ def ep_scatter(
+     # grid = (triton.cdiv(hidden_size, BLOCK_D), num_experts)
+     grid = num_experts
+ 
+-    if use_psum_layout:
++    if use_psum_layout or use_expert_counts:
+         assert m_indices.shape == (num_experts,)
+     else:
+         assert m_indices.shape[0] % align_m == 0
+@@ -319,6 +324,7 @@ def ep_scatter(
+         BLOCK_EXPERT_NUM=triton.next_power_of_2(num_experts),
+         ALIGN_M=align_m,
+         USE_PSUM_LAYOUT=use_psum_layout,
++        USE_EXPERT_COUNTS=use_expert_counts,
+     )
+ 
+     grid = min(recv_topk.shape[0], 1024 * 8)
+@@ -474,6 +480,7 @@ def deepgemm_moe_permute(
+     aq_out: torch.Tensor | None = None,
+     block_size: int | None = None,
+     use_psum_layout: bool = False,
++    use_expert_counts: bool = False,
+ ):
+     assert aq.ndim == 2
+     assert topk_ids.dtype.is_signed, "The kernel uses -1 to represent invalid topk_ids"
+@@ -518,7 +525,7 @@ def deepgemm_moe_permute(
+     else:
+         aq_scale_out = torch.zeros((M_sum, sf_k), device=device, dtype=torch.float32)
+ 
+-    if use_psum_layout:
++    if use_psum_layout or use_expert_counts:
+         grouped_layout = torch.empty(
+             (local_num_experts,), device=device, dtype=torch.int32
+         )
+@@ -554,6 +561,7 @@ def deepgemm_moe_permute(
+         block_size=block_k,
+         pack_ue8m0=pack_ue8m0,
+         use_psum_layout=use_psum_layout,
++        use_expert_counts=use_expert_counts,
+     )
+ 
+     return aq_out, aq_scale_out, grouped_layout, inv_perm, align_used
