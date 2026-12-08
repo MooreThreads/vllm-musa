@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mla/indexer.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/mla/indexer.py.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 90 ++++++++++++++++++++---
- 1 file changed, 78 insertions(+), 12 deletions(-)
+ vllm/v1/attention/backends/mla/indexer.py | 87 +++++++++++++++++++----
+ 1 file changed, 75 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index 2d797ae662..e44f6b7c2b 100644
+index 2d797ae662..5c54f91fb1 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -56,6 +56,10 @@ logger = init_logger(__name__)
@@ -27,7 +27,7 @@ index 2d797ae662..e44f6b7c2b 100644
  
  # Below this many rows per rank, stay replicated (TP4 engages at 64K rows).
  MIN_TP_SHARD_ROWS_PER_RANK = 16_384
-+MUSA_CANDIDATE_MIN_TP_SHARD_ROWS_PER_RANK = 256
++MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK = 256
  
  
  def balanced_prefill_row_shard(
@@ -74,21 +74,19 @@ index 2d797ae662..e44f6b7c2b 100644
      return (
          current_platform.is_cuda()
          and current_platform.is_device_capability_family(90)
-@@ -1574,23 +1585,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1574,23 +1585,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
                      chunks.append(metadata)
 +            max_prefill_seq_len = (
-+                int(seq_lens_cpu[num_decodes:].max().item())
-+                if num_prefills > 0
-+                else 0
++                int(seq_lens_cpu[num_decodes:].max().item()) if num_prefills > 0 else 0
 +            )
              row_shard_sizes = None
              if tp_prefill_row_sharding_supported(
                  self.vllm_config, self.dcp_world_size, self.use_pcp, self.tp_size
              ):
 +                min_rows_per_rank = (
-+                    MUSA_CANDIDATE_MIN_TP_SHARD_ROWS_PER_RANK
++                    MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK
 +                    if _is_musa_platform() and max_prefill_seq_len >= 32_768
 +                    else MIN_TP_SHARD_ROWS_PER_RANK
 +                )
@@ -110,7 +108,7 @@ index 2d797ae662..e44f6b7c2b 100644
                  row_shard_sizes=row_shard_sizes,
              )
  
-@@ -1739,9 +1757,37 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1739,9 +1755,35 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              if seq_lens.dim() == 1:
                  seq_lens = seq_lens.unsqueeze(-1)
  
@@ -121,9 +119,7 @@ index 2d797ae662..e44f6b7c2b 100644
 +            # valid provider metadata or records None so its exact Torch path
 +            # can fall back safely.
 +            schedule_metadata = (
-+                None
-+                if _is_musa_platform()
-+                else self.scheduler_metadata_buffer
++                None if _is_musa_platform() else self.scheduler_metadata_buffer
 +            )
 +            if _is_musa_platform():
 +                try:
@@ -151,7 +147,7 @@ index 2d797ae662..e44f6b7c2b 100644
                  metadata = get_paged_mqa_logits_metadata(
                      seq_lens,
                      self.kv_cache_spec.num_states,
-@@ -1823,7 +1869,27 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1823,7 +1865,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              decode.seq_lens.view(-1).copy_(metadata.seq_lens)
          decode.decode_lens.fill_(1)
  
@@ -172,6 +168,7 @@ index 2d797ae662..e44f6b7c2b 100644
 +                    assert schedule_metadata.shape == decode.schedule_metadata.shape
 +                    decode.schedule_metadata.copy_(schedule_metadata)
 +                except Exception:
++                    decode.schedule_metadata = None
 +                    logger.warning_once(
 +                        "MUSA sparse indexer could not refresh draft decode "
 +                        "paged MQA schedule metadata."

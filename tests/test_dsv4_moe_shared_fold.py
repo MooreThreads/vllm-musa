@@ -75,15 +75,78 @@ def test_router_override_keeps_hash_routing_upstream() -> None:
     assert "topk_ids.musa_route_map = route_map" in body
 
 
-def test_router_route_map_is_gated_to_folded_fp8_experts() -> None:
+def test_router_route_map_is_gated_to_fp8_moe_mma_consumers() -> None:
     fold_fn = _function(FOLD, "fold_shared_expert")
-    assert "experts.router._musa_use_route_map = True" in fold_fn
+    assert "_musa_use_route_map" not in fold_fn
+    consumer_fn = _function(ROUTER, "_consumes_fp8_moe_route_map")
+    assert "ep_size > 1" in consumer_fn
+    assert "vllm_fp8.Fp8MoEMethod" in consumer_fn
+    assert "list(block_shape) == [32, 32]" in consumer_fn
     body = _function(ROUTER, "_compute_routing")
-    assert (
-        'getattr(self, "_musa_use_route_map", self.num_fused_shared_experts > 0)'
-        in body
-    )
+    assert 'getattr(self, "_musa_use_route_map", True)' in body
     assert "with_route_map=use_route_map" in body
+
+
+def test_router_route_map_consumer_predicate() -> None:
+    node = next(
+        n
+        for n in ast.parse(ROUTER.read_text(encoding="utf-8")).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_consumes_fp8_moe_route_map"
+    )
+
+    class _FakeFp8MoEMethod:
+        pass
+
+    class _FakeW4AFp8MoEMethod:
+        pass
+
+    namespace = {"vllm_fp8": SimpleNamespace(Fp8MoEMethod=_FakeFp8MoEMethod)}
+    module_tree = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__", names=[ast.alias(name="annotations")], level=0
+            ),
+            node,
+        ],
+        type_ignores=[],
+    )
+    exec(
+        compile(ast.fix_missing_locations(module_tree), str(ROUTER), "exec"), namespace
+    )
+    consumes = namespace["_consumes_fp8_moe_route_map"]
+
+    fp8_block32 = _FakeFp8MoEMethod()
+    fp8_block32.block_quant = True
+    fp8_block32.moe_block_shape = [32, 32]
+    fp8_block32.weight_block_size = [128, 128]
+
+    fp8_block128 = _FakeFp8MoEMethod()
+    fp8_block128.block_quant = True
+    fp8_block128.moe_block_shape = [128, 128]
+    fp8_block128.weight_block_size = [128, 128]
+
+    w4afp8 = _FakeW4AFp8MoEMethod()
+
+    def experts(method, *, ep_size: int = 1, swiglu_limit: float | None = 7.0):
+        cfg = SimpleNamespace(ep_size=ep_size, swiglu_limit=swiglu_limit)
+        return (
+            SimpleNamespace(
+                quant_method=method,
+                moe_config=cfg,
+                apply_router_weight_on_input=False,
+                swiglu_limit=swiglu_limit,
+            ),
+            cfg,
+        )
+
+    # Folded and non-folded ep_size=1 FP8 block-32 layers keep the route map.
+    assert consumes(*experts(fp8_block32, ep_size=1))
+    # EP>1, coarse 128x128 blocks, unclamped SwiGLU, and W4AFP8 skip it.
+    assert not consumes(*experts(fp8_block32, ep_size=8))
+    assert not consumes(*experts(fp8_block128, ep_size=1))
+    assert not consumes(*experts(fp8_block32, ep_size=1, swiglu_limit=None))
+    assert not consumes(*experts(w4afp8, ep_size=8))
+    assert not consumes(*experts(w4afp8, ep_size=1))
 
 
 def test_biased_dsv4_gates_keep_bf16_logits_on_musa() -> None:

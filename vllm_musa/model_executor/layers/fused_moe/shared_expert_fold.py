@@ -104,7 +104,6 @@ def fold_shared_expert(experts: nn.Module, shared_experts: nn.Module) -> None:
     routed = getattr(experts, "routed_experts", experts)
     routed._musa_shared_mlp = shared_experts
     experts.router.num_fused_shared_experts = 1
-    experts.router._musa_use_route_map = True
 
 
 def release_shared_expert_weights(mlp: nn.Module, *scale_names: str) -> None:

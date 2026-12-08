@@ -73,13 +73,14 @@ class _FakeTensor:
             assert self.ndim == 1 and self._values is not None
             return _FakeTensor((), self.dtype, values=(self._values[index],))
         if isinstance(index, tuple):
-            # A leading-columns view keeps the row stride of its base.
+            # A leading-rows/columns view keeps the row stride of its base.
             rows, columns = index
-            assert rows == slice(None) and self.ndim == 2 and self._values is None
-            start, stop, step = columns.indices(self.shape[1])
-            assert (start, step) == (0, 1)
+            assert self.ndim == 2 and self._values is None
+            r_start, r_stop, r_step = rows.indices(self.shape[0])
+            c_start, c_stop, c_step = columns.indices(self.shape[1])
+            assert (r_start, r_step, c_start, c_step) == (0, 1, 0, 1)
             view = _FakeTensor(
-                (self.shape[0], stop),
+                (r_stop, c_stop),
                 self.dtype,
                 strides=self._strides,
                 device=self.device,
@@ -147,6 +148,11 @@ class _FakeTensor:
 
     def fill_(self, value: int) -> _FakeTensor:
         self.filled_value = value
+        return self
+
+    def copy_(self, other: _FakeTensor) -> _FakeTensor:
+        assert self.shape == other.shape
+        self.copied_from = other
         return self
 
     def __sub__(self, other: _FakeTensor) -> _FakeTensor:
@@ -1201,7 +1207,8 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
     assert try_candidate.call_args.kwargs["row_shard"] is shard
 
 
-def test_musa_candidate_prefill_row_shard_engages_for_long_context_chunks() -> None:
+def test_musa_long_prefill_row_shard_engages_via_builder() -> None:
+    torch = pytest.importorskip("torch")
     path = ROOT / "third_party/vllm/vllm/v1/attention/backends/mla/indexer.py"
     parsed = ast.parse(path.read_text(encoding="utf-8"))
     nodes = [
@@ -1219,39 +1226,77 @@ def test_musa_candidate_prefill_row_shard_engages_for_long_context_chunks() -> N
             and node.name == "balanced_prefill_row_shard"
         )
     ]
-    build_src = ast.unparse(
-        _extract_vllm_node(
-            "v1/attention/backends/mla/indexer.py",
-            "build",
-            "DeepseekV32IndexerMetadataBuilder",
-        )
+    build_method = _extract_vllm_node(
+        "v1/attention/backends/mla/indexer.py",
+        "build",
+        "DeepseekV32IndexerMetadataBuilder",
     )
-    assert "MUSA_CANDIDATE_MIN_TP_SHARD_ROWS_PER_RANK" in build_src
-    assert "max_prefill_seq_len >= 32768" in build_src
-    assert "min_rows_per_rank=min_rows_per_rank" in build_src
-
-    torch = pytest.importorskip("torch")
-    namespace = {"torch": torch}
+    namespace = {
+        "torch": torch,
+        "_is_musa_platform": lambda: True,
+        "envs": SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=64),
+        "tp_prefill_row_sharding_supported": lambda *args: True,
+        "split_decodes_and_prefills": lambda *args, **kwargs: (0, 1, 0, 4096),
+        "build_prefill_chunk_metadata": lambda *args, **kwargs: "chunk",
+        "DeepseekV32IndexerPrefillMetadata": lambda chunks, **kwargs: SimpleNamespace(
+            chunks=chunks, **kwargs
+        ),
+        "DeepseekV32IndexerMetadata": lambda **kwargs: SimpleNamespace(**kwargs),
+    }
     module_tree = ast.Module(
         body=[
             ast.ImportFrom(
                 module="__future__", names=[ast.alias(name="annotations")], level=0
             ),
             *nodes,
+            build_method,
         ],
         type_ignores=[],
     )
     exec(compile(ast.fix_missing_locations(module_tree), str(path), "exec"), namespace)
-    balanced = namespace["balanced_prefill_row_shard"]
-    musa_floor = namespace["MUSA_CANDIDATE_MIN_TP_SHARD_ROWS_PER_RANK"]
+    build = namespace["build"]
 
-    # Default floor stays intact for direct callers (4096 rows on TP8 declines).
-    chunk_q = torch.tensor([4096], dtype=torch.int32)
-    long_seq = torch.tensor([65536], dtype=torch.int32)
-    assert balanced(long_seq, chunk_q, 2, 8) is None
+    builder = SimpleNamespace(
+        compress_ratio=1,
+        use_pcp=False,
+        dcp_world_size=1,
+        dcp_rank=0,
+        tp_size=8,
+        vllm_config=SimpleNamespace(),
+        max_prefill_buffer_size=1 << 20,
+        decode_threshold=1,
+        use_flattening=True,
+        supports_varlen=False,
+        compressed_cp_interleave_size=1,
+        _prefill_split_seq_lens=lambda lens: lens,
+        _split_indexer_prefill_chunks=lambda *args, **kwargs: [
+            (slice(0, 1), slice(0, 4096))
+        ],
+    )
 
-    # MUSA >= 32K floor shards a 4096-token prefill chunk across all 8 TP ranks.
-    sharded = balanced(long_seq, chunk_q, 2, 8, min_rows_per_rank=musa_floor)
+    def make_common(seq_len: int) -> SimpleNamespace:
+        seq_cpu = torch.tensor([seq_len], dtype=torch.int32)
+        q_start = torch.tensor([0, 4096], dtype=torch.int32)
+        return SimpleNamespace(
+            num_reqs=1,
+            num_actual_tokens=4096,
+            query_start_loc=q_start,
+            query_start_loc_cpu=q_start,
+            seq_lens=seq_cpu,
+            seq_lens_cpu_upper_bound=seq_cpu,
+            slot_mapping=torch.zeros(4096, dtype=torch.int64),
+            block_table_tensor=torch.zeros((1, 16), dtype=torch.int32),
+            dcp_local_seq_lens=None,
+            max_seq_len=seq_len,
+        )
+
+    # Below 32K prefill context, the default 16K/rank floor keeps 4096 rows replicated.
+    short_meta = build(builder, 0, make_common(16_384))
+    assert short_meta.prefill.row_shard_sizes is None
+
+    # At >= 32K prefill context on MUSA, the 256/rank floor shards 4096 rows across TP8.
+    long_meta = build(builder, 0, make_common(65_536))
+    sharded = long_meta.prefill.row_shard_sizes
     assert sharded is not None and len(sharded) == 8
     assert sum(sharded) == 4096 and min(sharded) >= 1
 
@@ -1329,6 +1374,12 @@ def test_update_draft_decode_metadata_refreshes_musa_schedule_metadata(
     get_meta.assert_called_once_with(squeezed, 64, 32)
     schedule.copy_.assert_called_once_with(refreshed)
 
+    # A refresh failure clears stale schedule_metadata so fallback engages safely.
+    get_meta.side_effect = RuntimeError("refresh failed")
+    namespace["update_draft_decode_metadata"](builder, metadata)
+    assert decode.schedule_metadata is None
+    namespace["logger"].warning_once.assert_called_once()
+
 
 def test_upstream_candidate_blocks_dispatches_bf16_logits_on_musa(
     monkeypatch: pytest.MonkeyPatch,
@@ -1400,6 +1451,44 @@ def test_candidate_source_routes_dense_logits_through_mate_deepgemm(
     assert paged_mqa.call_args.kwargs["logits_dtype"] == "bf16"
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
     assert scoring_calls.namespace["_topk"].call_args.args[0] is deep_logits
+
+
+@pytest.mark.parametrize("rows", [64, 600])
+def test_single_request_prefill_routes_dense_logits_through_mate_deepgemm(
+    scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, rows: int
+) -> None:
+    get_meta = Mock(side_effect=lambda ctx, bs, mps: _tensor((9, 2), "int32"))
+    paged_mqa = Mock(
+        side_effect=lambda q, *args, **kwargs: _tensor((q.shape[0], 256), "bf16")
+    )
+    fake_deep_gemm = SimpleNamespace(
+        fp8_paged_mqa_logits=paged_mqa,
+        get_paged_mqa_logits_metadata=get_meta,
+        get_num_mps=lambda: 16,
+    )
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(deep_gemm=fake_deep_gemm))
+    monkeypatch.setitem(sys.modules, "mate.deep_gemm", fake_deep_gemm)
+
+    scoring_calls.inputs.update(
+        query=_tensor((rows, 32, 128), "fp8"),
+        cache=_tensor((8, 64, 132), "uint8"),
+        weights=_tensor((rows, 32), "fp32"),
+        block_table=_tensor((1, 8), "int32"),
+        requests=_tensor((rows,), "int32", values=(0,) * rows),
+        lengths=_tensor((rows,), "int32", values=tuple(range(1, rows + 1))),
+        candidates=_tensor((rows, 13), "int32"),
+        output=_tensor((rows, 16), "int32"),
+        dense_width=256,
+        candidate_write=True,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
+    expected_chunks = 1 if rows <= 512 else 2
+    assert get_meta.call_count == expected_chunks
+    assert paged_mqa.call_count == expected_chunks
+    assert paged_mqa.call_args.args[4].shape[1] == 4
+    assert paged_mqa.call_args.kwargs["logits_dtype"] == "bf16"
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
+    assert scoring_calls.namespace["_topk"].call_args.args[0].shape == (rows, 256)
 
 
 @pytest.mark.parametrize(

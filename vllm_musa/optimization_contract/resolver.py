@@ -8,7 +8,14 @@ try:
     from transformers.integrations.heterogeneity import (
         AmbiguousGlobalPerLayerAttributeError,
     )
-except ImportError:
+except ModuleNotFoundError as exc:
+    # Fallback for transformers releases predating heterogeneity integration.
+    if exc.name not in (
+        "transformers",
+        "transformers.integrations",
+        "transformers.integrations.heterogeneity",
+    ):
+        raise
 
     class AmbiguousGlobalPerLayerAttributeError(Exception):  # type: ignore[no-redef]
         pass
