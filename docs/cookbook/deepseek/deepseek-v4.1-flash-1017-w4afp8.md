@@ -31,9 +31,10 @@ The MUSA-converted W4AFP8 checkpoint is available from
 | Attention backend | FlashMLA |
 | KV cache | FP8 |
 | Speculative decoding | DSpark Adaptive-5 or Fixed-4 |
-| Maximum context | 6,144 tokens |
+| Maximum context | 135,168 tokens |
 | Maximum batched tokens | 8,192 |
 | Maximum sequences | 64 |
+| GPU memory utilization | 0.93 |
 | Prefix caching | Off |
 | CUDA graphs | `FULL_DECODE_ONLY` |
 | Model runner | V2 |
@@ -61,10 +62,10 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
   --tensor-parallel-size 8 \
   --enable-expert-parallel \
   --served-model-name DeepSeek-V4.1-Flash \
-  --max-model-len 6144 \
+  --max-model-len 135168 \
   --max-num-seqs 64 \
   --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.85 \
+  --gpu-memory-utilization 0.93 \
   --kv-cache-dtype fp8 \
   --no-enable-prefix-caching \
   --enable-chunked-prefill \
@@ -88,10 +89,10 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-W4AFP8-mt \
   --tensor-parallel-size 8 \
   --enable-expert-parallel \
   --served-model-name DeepSeek-V4.1-Flash \
-  --max-model-len 6144 \
+  --max-model-len 135168 \
   --max-num-seqs 64 \
   --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.85 \
+  --gpu-memory-utilization 0.93 \
   --kv-cache-dtype fp8 \
   --no-enable-prefix-caching \
   --enable-chunked-prefill \

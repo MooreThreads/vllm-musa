@@ -30,9 +30,10 @@ The MUSA-converted FP8 checkpoint is available from
 | Attention backend | FlashMLA |
 | KV cache | FP8 |
 | Speculative decoding | DSpark Adaptive-5 or Fixed-4 |
-| Maximum context | 6,144 tokens |
-| Maximum batched tokens | 8,192 |
-| Maximum sequences | 16 |
+| Maximum context | 135,168 tokens |
+| Maximum batched tokens | 4,096 |
+| Maximum sequences | 4 |
+| GPU memory utilization | 0.93 |
 | Prefix caching | Off |
 | CUDA graphs | `FULL_DECODE_ONLY` |
 | Model runner | V2 |
@@ -59,15 +60,15 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --tensor-parallel-size 8 \
   --hf-overrides '{"expert_dtype":"fp8"}' \
   --served-model-name DeepSeek-V4.1-Flash \
-  --max-model-len 6144 \
-  --max-num-seqs 16 \
-  --max-num-batched-tokens 8192 \
+  --max-model-len 135168 \
+  --max-num-seqs 4 \
+  --max-num-batched-tokens 4096 \
   --gpu-memory-utilization 0.93 \
   --kv-cache-dtype fp8 \
   --no-enable-prefix-caching \
   --enable-chunked-prefill \
   --attention-backend FLASHMLA \
-  --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":96,"cudagraph_capture_sizes":[4,6,12,24,48,96],"cudagraph_copy_inputs":false}' \
+  --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":24,"cudagraph_capture_sizes":[4,6,12,18,24],"cudagraph_copy_inputs":false}' \
   --async-scheduling \
   --port 8000 \
   --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"greedy","enable_adaptive_verification":true}'
@@ -86,15 +87,15 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --tensor-parallel-size 8 \
   --hf-overrides '{"expert_dtype":"fp8"}' \
   --served-model-name DeepSeek-V4.1-Flash \
-  --max-model-len 6144 \
-  --max-num-seqs 16 \
-  --max-num-batched-tokens 8192 \
+  --max-model-len 135168 \
+  --max-num-seqs 4 \
+  --max-num-batched-tokens 4096 \
   --gpu-memory-utilization 0.93 \
   --kv-cache-dtype fp8 \
   --no-enable-prefix-caching \
   --enable-chunked-prefill \
   --attention-backend FLASHMLA \
-  --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":80,"cudagraph_capture_sizes":[4,5,10,20,40,80],"cudagraph_copy_inputs":false}' \
+  --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}' \
   --async-scheduling \
   --port 8000 \
   --speculative-config '{"method":"dspark","num_speculative_tokens":4,"draft_sample_method":"greedy","enable_adaptive_verification":false}'
