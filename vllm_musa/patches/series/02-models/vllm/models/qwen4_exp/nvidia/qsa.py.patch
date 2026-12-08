@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 215 ++++++++++++++++++++++++++--
- 1 file changed, 203 insertions(+), 12 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 221 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 209 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index 9f0934d5a0..957cba3935 100644
+index 9f0934d5a0..126c24e3f9 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -4,6 +4,7 @@
@@ -130,7 +130,7 @@ index 9f0934d5a0..957cba3935 100644
      def forward_qsa(
          self,
          layer: torch.nn.Module,
-@@ -313,20 +382,93 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+@@ -313,20 +382,99 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
                  "Qwen4Exp QSA requires BF16 Q and BF16 or FP8-e4m3 K/V"
              )
  
@@ -140,8 +140,15 @@ index 9f0934d5a0..957cba3935 100644
 +        tilelang_ready = self._musa_tilelang_ok(
 +            query, key_cache, value_cache, use_prefill_config
 +        )
++        width = logical_indices.shape[1] - 1
 +        if use_prefill_config:
-+            if tilelang_ready:
++            # TileLang prefill is only useful for the all-dense prefix: with
++            # max_seq_len <= width every row goes to FlashAttention and the
++            # sparse kernel is skipped.  Longer prompts produce thousands of
++            # sparse rows, where the TileLang gather is an order of magnitude
++            # slower than the warmed QSA op and can exceed the engine RPC
++            # timeout.  Keep those prompts on the established sparse kernel.
++            if tilelang_ready and 0 < attn_metadata.max_seq_len <= width:
 +                from vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2 import (
 +                    qsa_dense_layout,
 +                    qsa_prefill_attention_v2,
@@ -155,7 +162,6 @@ index 9f0934d5a0..957cba3935 100644
 +                # The dense-prefix layout belongs to the step, and the
 +                # metadata is rebuilt for every step, so cache it there: every
 +                # QSA layer of the model would otherwise rebuild it.
-+                width = logical_indices.shape[1] - 1
 +                cached = getattr(attn_metadata, "qsa_dense_layout", None)
 +                if cached is None or cached[:2] != (width, num_tokens):
 +                    cached = (
@@ -227,7 +233,7 @@ index 9f0934d5a0..957cba3935 100644
          )
          return output
  
-@@ -447,14 +589,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -447,14 +595,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              torch.float16,
              torch.bfloat16,
          )
@@ -253,7 +259,7 @@ index 9f0934d5a0..957cba3935 100644
          self.layer_name = f"{prefix}.attn"
          self.attn_type = AttentionType.DECODER
          self.kv_cache_dtype = qsa_kv_cache_dtype(cache_config, prefix)
-@@ -527,6 +679,43 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -527,6 +685,43 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              raise ValueError(f"Duplicate layer name: {self.layer_name}")
          static_context[self.layer_name] = self
  
@@ -297,7 +303,7 @@ index 9f0934d5a0..957cba3935 100644
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          mapper = None
          if self.fuse_indexer_projection:
-@@ -631,7 +820,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -631,7 +826,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              projected_qk, _ = self.indexer.index_qk_proj(hidden_states)
          num_tokens = hidden_states.shape[0]
          if not self.use_fused_qsa_prepare:
