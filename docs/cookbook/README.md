@@ -111,7 +111,7 @@ structured reads.
 
 ## Qwen-Image
 
-Text-to-image recipes served through vLLM-Omni. See the
+Text-to-image and image-editing recipes served through vLLM-Omni. See the
 [Qwen-Image cookbook index](qwen-image/README.md) for the four model recipes.
 
 | Model | Precision | Steps | Hardware | Recipe |
@@ -121,19 +121,24 @@ Text-to-image recipes served through vLLM-Omni. See the
 | Qwen-Image-2.1-Turbo | BF16 | 8 | 1x S5000, TP1 | [Open recipe](qwen-image/qwen-image-2.1-turbo-bf16.md) |
 | Qwen-Image-2.1-Turbo | FP8 | 8 | 1x S5000, TP1 | [Open recipe](qwen-image/qwen-image-2.1-turbo-fp8.md) |
 
-These differ from every other recipe here: the server takes `--omni`, requests go
-to `/v1/images/generations`, and the image is built rather than pulled as a
-`vllm-openai` tag. All four run in the same image, built once from a vLLM-MUSA
-base image:
+These differ from every other recipe here: the server takes `--omni`, one
+instance answers both text-to-image (`/v1/images/generations`) and image-editing
+(`/v1/images/edits` or multimodal `/v1/chat/completions`) requests, and the
+image is built rather than pulled as a `vllm-openai` tag. All four run in the
+same image, built once from a vLLM-MUSA base image:
 
 ```bash
 export VLLM_MUSA_IMAGE=<your vLLM-MUSA base image>
-bash docker/build_omni_image.sh --omni-ref 31c8986250d
+bash docker/build_omni_image.sh
 ```
 
-`31c8986250d` is the validated upstream vLLM-Omni revision, so the command above
-builds `vllm-omni-musa:31c8986250d` (pass `--omni-ref <ref>` to build a
-different vLLM-Omni revision).
+`docker/build_omni_image.sh` builds against upstream vLLM-Omni `origin/main` by
+default and tags the image `vllm-omni-musa:origin-main` (pass `--omni-ref <ref>`
+to select a specific branch or tag, and `--tag` to override the output tag). All
+four recipes serve with `--vae-fast-path channels_last` and leave
+`--vae-encode-fast-path` at its default `lossless`; see the
+[reference BF16 recipe](qwen-image/qwen-image-2.1-bf16.md#configuration-notes)
+for the VAE fast-path and image-editing options.
 
 ## Verify a server
 
