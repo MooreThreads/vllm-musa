@@ -1073,7 +1073,7 @@ def try_candidate_indexer(
                 candidates_sorted_unique=True,
                 topk_backend=topk_backend,
             )
-        if row_shard is not None:
+        if row_shard is not None and metadata.prefill.chunks:
             if candidate_write:
                 row_shard.exchange_topk(candidates, candidates.shape[1])
             row_shard.exchange_topk(output, output.shape[1])
