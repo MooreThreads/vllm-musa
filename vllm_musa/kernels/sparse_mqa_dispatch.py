@@ -7,29 +7,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
-# On mp_31, wide BF16 launches with >8 rows may hit the faulty compact12 path.
-# Block top-2048 bypasses this limit because compact12 excludes k=2048.
-DEEP_SELECT_WIDTH_LIMIT = 65536
 
-
-def use_deep_select(
-    topk_backend: str,
-    width: int,
-    int32_indices: bool,
-    *,
-    allow_wide: bool = False,
-) -> bool:
+def use_deep_select(topk_backend: str, width: int, int32_indices: bool) -> bool:
     """Whether ``topk_backend`` selects a ``width``-logit row with DeepSelect.
 
     The dispatcher selects into an int32 index buffer, which is what every
     model allocates; an int64 buffer keeps the MUSA selector.
     """
-    return (
-        topk_backend == "deep_select"
-        and 0 < width < 2**23
-        and (width < DEEP_SELECT_WIDTH_LIMIT or allow_wide)
-        and int32_indices
-    )
+    return topk_backend == "deep_select" and 0 < width < 2**23 and int32_indices
 
 
 def can_select_into(logits, output, topk: int) -> bool:

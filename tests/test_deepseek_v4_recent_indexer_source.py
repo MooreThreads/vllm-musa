@@ -72,8 +72,7 @@ def test_dsv4_decode_can_use_learned_paged_mqa() -> None:
         ROOT / "third_party/vllm/vllm/v1/attention/backends/mla/indexer.py"
     ).read_text()
 
-    assert "q_quant.shape[1] == 64" in source
-    assert "or is_deepseek_v4" in source
+    assert "mode is ExactIndexerMaterializationMode.DISABLED" in source
     assert (
         "materialized_width = max(int(topk), min(int(max_model_len), page_capacity))"
         in source

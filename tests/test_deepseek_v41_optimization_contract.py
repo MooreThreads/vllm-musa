@@ -12,6 +12,10 @@ from vllm_musa.optimization_contract import (
     prefers_feature,
     resolve_optimization_contract,
 )
+from vllm_musa.optimization_contract.policy import (
+    ExactIndexerMaterializationMode,
+    exact_indexer_materialization_mode,
+)
 
 from .test_deepseek_v4_optimization_contract import _flash_base_config
 
@@ -103,6 +107,14 @@ def _v41_w4afp8_config(*, expert_dtype="fp4", **overrides):
     config.model_config.quantization = "w4afp8"
     config.parallel_config.enable_expert_parallel = True
     return config
+
+
+def test_v41_shares_glm5_exact_materialization_mode():
+    config = _v41_flash_config(index_n_heads=32, index_topk=512)
+    assert (
+        exact_indexer_materialization_mode(config)
+        is ExactIndexerMaterializationMode.STANDARD
+    )
 
 
 def test_v41_flash_tp8_prefers_the_shared_expert_fold() -> None:

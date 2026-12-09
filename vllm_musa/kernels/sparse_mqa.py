@@ -96,14 +96,9 @@ def _topk(
     output: torch.Tensor,
     topk: int,
     topk_backend: str = "auto",
-    *,
-    allow_wide: bool = False,
 ) -> None:
     if use_deep_select(
-        topk_backend,
-        logits.shape[1],
-        output.dtype == torch.int32,
-        allow_wide=allow_wide,
+        topk_backend, logits.shape[1], output.dtype == torch.int32
     ) and can_select_into(logits, output, topk):
         from vllm.model_executor.layers.indexer_topk import get_indexer_topk
 
@@ -203,14 +198,7 @@ def select_candidate_blocks(
         32,
     )
     columns = torch.empty(output.shape, device=output.device, dtype=output.dtype)
-    _topk(
-        scores,
-        counts,
-        columns,
-        output.shape[1],
-        topk_backend=topk_backend,
-        allow_wide=output.shape[1] == 2048,
-    )
+    _topk(scores, counts, columns, output.shape[1], topk_backend=topk_backend)
     _store_candidate_blocks_kernel[(rows,)](
         scores,
         columns,

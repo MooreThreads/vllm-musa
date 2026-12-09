@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from .resolver import config_attr, resolve_optimization_contract
-from .types import OptimizationFeature
+from .types import ModelFamily, MusaOptimizationContract, OptimizationFeature
 
 _DEEPSEEK_V4_SPARSE_PADDED_HEADS = 64
 _DEEPSEEK_V4_SPARSE_HEAD_DIM = 512
@@ -91,6 +92,44 @@ class DeepSeekV4MtpCarGraphStagingPlan:
 
     def expected_descriptor_data_bytes(self, num_tokens: int) -> int:
         return self.car_ops_per_descriptor * num_tokens * self.bytes_per_token
+
+
+class ExactIndexerMaterializationMode(Enum):
+    """Which exact-indexer fast paths may materialize logits for top-k selection.
+
+    STANDARD allows logits materialization for both exact prefill and decode.
+    A successful V4.1 candidate lookup bypasses this path. This mode does
+    not select the top-k backend.
+    """
+
+    DISABLED = "disabled"
+    DECODE_ONLY = "decode_only"
+    STANDARD = "standard"
+    DEEPSEEK_V4 = "deepseek_v4"
+
+
+def exact_indexer_materialization_mode(
+    vllm_config: Any,
+    *,
+    contract: MusaOptimizationContract | None = None,
+) -> ExactIndexerMaterializationMode:
+    """Select the exact-indexer mode from the model family and contract.
+
+    DeepSeek-V4 decode does not require the materialized-prefill preference;
+    the preference extends eligibility to prefill on the same layout.
+    """
+    if contract is None:
+        contract = resolve_optimization_contract(vllm_config)
+    family = contract.model.family
+    if family in (ModelFamily.GLM5, ModelFamily.DEEPSEEK_V41):
+        return ExactIndexerMaterializationMode.STANDARD
+    if family is ModelFamily.DEEPSEEK_V4:
+        if contract.prefers(
+            OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER
+        ):
+            return ExactIndexerMaterializationMode.DEEPSEEK_V4
+        return ExactIndexerMaterializationMode.DECODE_ONLY
+    return ExactIndexerMaterializationMode.DISABLED
 
 
 def deepseek_v4_long_prefill_logits_budget_mb() -> int:
