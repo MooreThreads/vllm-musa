@@ -40,29 +40,35 @@ def test_long_prefill_uses_bounded_materialized_logits() -> None:
 
     assert "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB" in added
     assert "rows_for_budget" in added
-    assert "use_bounded_long_prefill" in added
+    assert (
+        "is_deepseek_v4_mode = mode is ExactIndexerMaterializationMode.DEEPSEEK_V4"
+        in added
+    )
+    assert "use_bounded_long_prefill" not in added
     assert "_musa_custom_ops.sparse_indexer_topk(" in added
     assert "pages_per_block = block_size // 64" in added
     assert "paged_kv_cache = kv_cache.view(-1, 64" in added
     assert "needed_src_pages" in added
-    assert "paged_block_table[:, : max(1, needed_src_pages)]" in added
-    assert "if use_bounded_long_prefill and block_size != 64" in added
+    assert "chunk.block_table[:1, : max(1, needed_src_pages)]" in added
+    assert "if block_size != 64:" in added
     assert "deepseek_v4_long_prefill_tp_partition_min_seq_len()" in added
     assert "tp_partition_rows = (" in added
+    assert "and not row_sharded" in added
     assert "tp_group.cpu_group" in added
     assert "torch.distributed.all_gather(" in added
     assert "gathered_parts" in added
     assert "Using bounded MUSA DeepSeek-V4 materialized indexer prefill" in added
-    assert "or (is_deepseek_v4 and int(chunk.total_seq_lens) > 4096)" not in added
 
 
 def test_long_prefill_routes_before_the_4k_native_kernel_gate() -> None:
     added = _diff_lines(_text(), "+")
-    route = added.index("allow_deepseek_v4=True")
-    provider_return = added.index("return True", route)
-
-    assert route < provider_return
-    assert "and int(chunk.total_seq_lens) > 4096" in added[:route]
+    router = added.split("def _musa_try_fill_prefill_topk_from_indexer_cache_native(")[
+        1
+    ]
+    route = router.index("ExactIndexerMaterializationMode.DEEPSEEK_V4")
+    gate = router.index("not _musa_sparse_indexer_native_decode_enabled()", route)
+    assert "_musa_try_fill_prefill_topk_from_materialized_logits(" in router[route:gate]
+    assert router.count("_musa_try_fill_prefill_topk_from_materialized_logits(") == 1
 
 
 def test_page64_view_is_initialized_inside_the_prefill_helper() -> None:

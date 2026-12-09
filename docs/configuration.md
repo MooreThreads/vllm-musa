@@ -46,10 +46,10 @@ select each row's top-k with the MUSA radix kernels
 `--sparse-indexer-topk-backend deep_select` selects with
 [DeepSelect](https://github.com/MooreThreads/DeepSelect) on S5000 instead. It is
 built into `vllm._deepselect_C` and dispatched by vLLM's `SparseIndexerTopk`.
-The backend covers decode and the DeepSeek-V4.1 candidate indexer for logits
-rows of fewer than 65536 keys. Only producer block top-2048 bypasses this width
-limit. Producer and consumer token top-512 use the native MUSA kernel at widths
-of 65536 or more. Windowed prefill selection keeps the MUSA kernels.
+The backend covers DeepSeek-V4 family decode and the DeepSeek-V4.1 candidate
+indexer. For GLM-5.x FP8, DeepSelect supports both decode and prefill. In prefill it
+selects from materialized logits for each eligible request, including in mixed
+batches. With `auto`, prefill keeps the MUSA windowed selector.
 
 ## Native builds and ccache
 

@@ -13,12 +13,14 @@ from vllm_musa.optimization_contract import (
     resolve_optimization_contract,
 )
 from vllm_musa.optimization_contract.policy import (
+    ExactIndexerMaterializationMode,
     deepseek_v4_mtp_async_prefill_queue_fence_enabled,
     deepseek_v4_mtp_car_graph_guard_enabled,
     deepseek_v4_mtp_car_graph_staging_plan,
     deepseek_v4_mtp_graph_registered_inputs_enabled,
     deepseek_v4_mtp_prefill_step_requires_sync,
     deepseek_v4_mtp_sparse_prefill_headroom_bytes,
+    exact_indexer_materialization_mode,
 )
 
 
@@ -100,6 +102,23 @@ def _flash_base_config(
         ),
         quant_config=SimpleNamespace(weight_block_size=[128, 128]),
     )
+
+
+@pytest.mark.parametrize(
+    "parallel,expected",
+    [
+        (True, ExactIndexerMaterializationMode.DEEPSEEK_V4),
+        (False, ExactIndexerMaterializationMode.DECODE_ONLY),
+    ],
+)
+def test_exact_indexer_materialization_mode_uses_prefill_preference(parallel, expected):
+    config = _flash_base_config()
+    if not parallel:
+        config.parallel_config = None
+        assert resolve_optimization_contract(config).supports(
+            OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER
+        )
+    assert exact_indexer_materialization_mode(config) is expected
 
 
 def test_flash_base_tp8_resolves_validated_profile() -> None:

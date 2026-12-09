@@ -42,7 +42,7 @@ def test_shared_mlp_owner_guards_and_rmsnorm_instance_contract() -> None:
     assert "block_x=256" in layernorm
 
 
-def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
+def test_v4_passes_its_materialized_mode_to_the_indexer() -> None:
     patch = _source(
         "vllm_musa/patches/series/02-models/vllm/models/deepseek_v4/attention.py.patch"
     )
@@ -51,10 +51,11 @@ def test_sparse_indexer_contract_keeps_glm_entry_shape_local() -> None:
     )
 
     assert "DEEPSEEK_V4_NATIVE_SPARSE_INDEXER" in patch
-    assert "DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER" in patch
-    assert "use_musa_materialized_prefill" in patch
-    assert "q_quant.shape[1] == 32" in indexer
-    assert "use_musa_native_indexer" in patch
+    assert "use_musa_materialized_prefill" not in patch
+    assert "contract=optimization_contract" in patch
+    assert "materialized_mode=materialized_mode" in patch
+    assert "self.exact_indexer_materialization_mode = materialized_mode" in indexer
+    assert "materialized_mode=self.exact_indexer_materialization_mode.value" in indexer
 
 
 @pytest.mark.parametrize(

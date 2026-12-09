@@ -7,6 +7,10 @@ from vllm_musa.optimization_contract import (
     resolve_glm_contract,
     resolve_optimization_contract,
 )
+from vllm_musa.optimization_contract.policy import (
+    ExactIndexerMaterializationMode,
+    exact_indexer_materialization_mode,
+)
 
 
 def _config(
@@ -72,6 +76,7 @@ def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
     contract = resolve_optimization_contract(_config(**override))
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
+    assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
 
 
 @pytest.mark.parametrize(
@@ -87,6 +92,20 @@ def test_glm_shared_expert_overlap_requires_bfloat16_fp8(override, expected) -> 
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP) is expected
 
 
+@pytest.mark.parametrize(
+    "override,expected",
+    [
+        ({}, ExactIndexerMaterializationMode.STANDARD),
+        (
+            {"architecture": "Qwen3ForCausalLM", "model_type": "qwen3"},
+            ExactIndexerMaterializationMode.DISABLED,
+        ),
+    ],
+)
+def test_exact_indexer_materialization_mode(override, expected):
+    assert exact_indexer_materialization_mode(_config(**override)) is expected
+
+
 def test_non_glm_contract_fails_closed() -> None:
     contract = resolve_optimization_contract(
         _config(architecture="Qwen3ForCausalLM", model_type="qwen3")
@@ -95,3 +114,24 @@ def test_non_glm_contract_fails_closed() -> None:
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
     assert not contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert resolve_glm_contract(contract.model, contract.execution) is None
+    assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+
+
+@pytest.mark.parametrize(
+    "dcp,dbo,expected",
+    [
+        (1, False, True),
+        (2, False, False),
+        (1, True, False),
+    ],
+)
+def test_prefill_schedule_contract(dcp, dbo, expected):
+    config = _config()
+    config.parallel_config.decode_context_parallel_size = dcp
+    config.parallel_config.enable_dbo = dbo
+    assert (
+        resolve_optimization_contract(config).prefers(
+            OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE
+        )
+        is expected
+    )

@@ -29,15 +29,16 @@ SPEC.loader.exec_module(dispatch)
     ("backend", "width", "int32_indices", "expected"),
     [
         ("deep_select", 16384, True, True),
-        ("deep_select", dispatch.DEEP_SELECT_WIDTH_LIMIT - 16, True, True),
-        ("deep_select", dispatch.DEEP_SELECT_WIDTH_LIMIT, True, False),
-        ("deep_select", 16384, False, False),
-        ("auto", 16384, True, False),
+        ("deep_select", 65536, True, True),
+        ("deep_select", 2**20, True, True),
+        ("deep_select", 2**23 - 1, True, True),
+        ("deep_select", 2**23, True, False),
+        ("deep_select", 0, True, False),
+        ("deep_select", 65536, False, False),
+        ("auto", 65536, True, False),
     ],
 )
-def test_deep_select_applies_below_its_width_limit(
-    backend, width, int32_indices, expected
-):
+def test_deep_select_dispatch(backend, width, int32_indices, expected):
     assert dispatch.use_deep_select(backend, width, int32_indices) is expected
 
 
@@ -310,13 +311,13 @@ def test_short_context_uses_original_indexer_without_candidate_work(
         use_musa_native_indexer=True,
         skip_k_cache_insert=True,
         k_cache=SimpleNamespace(prefix="layer", kv_cache=object()),
+        exact_indexer_materialization_mode=object(),
         topk_tokens=512,
         topk_backend=topk_backend,
         head_dim=128,
         max_model_len=262144,
         topk_indices_buffer=object(),
         use_fp4_cache=False,
-        use_musa_materialized_prefill=True,
     )
     result = namespace["forward_native"](indexer, object(), object(), None, object())
     assert result == ("candidate" if enabled else "original")
@@ -325,6 +326,85 @@ def test_short_context_uses_original_indexer_without_candidate_work(
     if not enabled:
         # The full-window path selects with the configured backend.
         assert original.call_args.args[-1] == topk_backend
+        assert original.call_args.args[-2] is indexer.exact_indexer_materialization_mode
+
+
+@pytest.mark.parametrize(
+    "enabled,accepted", [(False, False), (True, False), (True, True)]
+)
+def test_v41_candidate_miss_uses_standard_exact_mode(monkeypatch, enabled, accepted):
+    import numpy as np
+
+    from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
+
+    candidate = Mock(return_value=accepted)
+    exact = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_musa.kernels.sparse_mqa",
+        SimpleNamespace(try_candidate_indexer=candidate),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_musa.kernels.sparse_mqa_dispatch",
+        SimpleNamespace(candidate_path_enabled=lambda: enabled),
+    )
+    output = np.empty((1, 512), dtype=np.int32)
+    metadata = SimpleNamespace(
+        slot_mapping=np.array([0]), num_prefills=0, num_decodes=1, num_decode_tokens=1
+    )
+    namespace = dict(
+        eager_break_during_capture=lambda function: function,
+        get_forward_context=lambda: SimpleNamespace(
+            attn_metadata={"layer": metadata}, cudagraph_runtime_mode=_GraphMode.NONE
+        ),
+        current_platform=SimpleNamespace(
+            fp8_dtype=lambda: None, is_out_of_tree=lambda: True, is_musa=lambda: True
+        ),
+        _resolve_layer_name=lambda name: name,
+        CUDAGraphMode=_GraphMode,
+        DeepseekV32IndexerMetadata=SimpleNamespace,
+        ExactIndexerMaterializationMode=ExactIndexerMaterializationMode,
+        _musa_fill_exact_sparse_indexer_indices=exact,
+    )
+    _load_nodes(
+        VLLM / "model_executor/layers/sparse_attn_indexer.py",
+        {"sparse_attn_indexer"},
+        namespace,
+    )
+    result = namespace["sparse_attn_indexer"](
+        hidden_states=output,
+        k_cache_prefix="layer",
+        kv_cache=None,
+        q_quant=None,
+        q_scale=None,
+        k=None,
+        weights=None,
+        quant_block_size=128,
+        scale_fmt=None,
+        topk_tokens=512,
+        head_dim=128,
+        max_model_len=65536,
+        total_seq_lens=1,
+        topk_indices_buffer=output,
+        skip_k_cache_insert=True,
+        use_pcp=False,
+        pcp_shard_decode_requests=False,
+        dense_mha_metadata_layer_name="",
+        candidate_blocks=object(),
+        candidate_block_size=8,
+        topk_backend="deep_select",
+        materialized_mode=ExactIndexerMaterializationMode.STANDARD.value,
+    )
+    assert candidate.call_count == int(enabled)
+    if accepted:
+        assert result is output
+        exact.assert_not_called()
+    else:
+        assert result is exact.return_value
+        exact.assert_called_once()
+        assert exact.call_args.args[-1] is ExactIndexerMaterializationMode.STANDARD
+        assert exact.call_args.kwargs == {"topk_backend": "deep_select"}
 
 
 @pytest.mark.parametrize("mode", [_GraphMode.FULL_DECODE_ONLY, _GraphMode.PIECEWISE])

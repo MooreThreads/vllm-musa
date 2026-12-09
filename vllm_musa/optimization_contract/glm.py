@@ -37,6 +37,8 @@ def resolve_glm_contract(
         and model.index_topk == 2048
     ):
         preferred.add(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
+        if execution.decode_context_parallel_size == 1 and not execution.enable_dbo:
+            preferred.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
 
     return MusaOptimizationContract(
         model=model,

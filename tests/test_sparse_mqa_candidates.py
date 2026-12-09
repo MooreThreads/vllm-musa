@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
+
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "vllm_musa/kernels/sparse_mqa.py"
 
@@ -412,15 +414,26 @@ def test_logits_topk_uses_the_configured_backend(
     assert calls[-1].args[-1] == topk_backend
     if candidate_write:
         assert len(calls) == 2
-        assert calls[0].kwargs == {
-            "topk_backend": topk_backend,
-            "allow_wide": True,
-        }
+        assert calls[0].kwargs == {"topk_backend": topk_backend}
         assert not calls[1].kwargs
         assert calls[0].args[0].dtype == calls[1].args[0].dtype == "bf16"
 
 
-def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatch):
+@pytest.mark.parametrize(
+    ("rows", "width", "topk", "backend", "index_dtype", "use_selector"),
+    [
+        (3, 48, 16, "deep_select", "int32", True),
+        (1, 65536, 2048, "deep_select", "int32", True),
+        (9, 65520, 512, "deep_select", "int32", True),
+        (9, 65536, 512, "deep_select", "int32", True),
+        (9, 1048576, 512, "deep_select", "int32", True),
+        (9, 65536, 512, "auto", "int32", False),
+        (9, 65536, 512, "deep_select", "int64", False),
+    ],
+)
+def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(
+    monkeypatch, rows, width, topk, backend, index_dtype, use_selector
+):
     node = next(
         node
         for node in ast.parse(MODULE.read_text()).body
@@ -459,58 +472,16 @@ def test_topk_selects_through_the_upstream_dispatcher_for_deep_select(monkeypatc
         "can_select_into": dispatch.can_select_into,
     }
     exec(compile(ast.fix_missing_locations(tree), str(MODULE), "exec"), namespace)
-    logits = _tensor((3, 48), "bf16")
-    ends, output = _tensor((3,), "int32"), _tensor((3, 16), "int32")
-
-    namespace["_topk"](logits, ends, output, 16)
-    native.assert_called_once_with(logits, ends, output, 16)
-    get_indexer_topk.assert_not_called()
-
-    namespace["_topk"](logits, ends, output, 16, "deep_select")
-    get_indexer_topk.assert_called_once_with("deep_select")
-    # One length per row with next_n=1 is the dispatcher's ragged form.
-    selector.assert_called_once_with(logits, ends, 1, output, 16, 48)
-    native.assert_called_once()
-
-    # Rows at DeepSelect's width limit keep the MUSA selector.
-    wide = _tensor((3, dispatch.DEEP_SELECT_WIDTH_LIMIT), "bf16")
-    namespace["_topk"](wide, ends, output, 16, "deep_select")
-    native.assert_called_with(wide, ends, output, 16)
-    selector.assert_called_once()
-
-    # So does an int64 index buffer, which the dispatcher does not accept.
-    wide_dtype = _tensor((3, 16), "int64")
-    namespace["_topk"](logits, ends, wide_dtype, 16, "deep_select")
-    native.assert_called_with(logits, ends, wide_dtype, 16)
-    selector.assert_called_once()
-
-    # Select all nine block rows in one launch even above the width limit.
-    wide_blocks = _tensor((9, 131072), "bf16")
-    block_ends = _tensor((9,), "int32")
-    block_output = _tensor((9, 2048), "int32")
-    selector.reset_mock()
-    native.reset_mock()
-    namespace["_topk"](
-        wide_blocks, block_ends, block_output, 2048, "deep_select", allow_wide=True
-    )
-    selector.assert_called_once_with(
-        wide_blocks, block_ends, 1, block_output, 2048, 131072
-    )
-    native.assert_not_called()
-
-    # Producer and consumer token selection use the same strict width limit.
-    for width in (65535, 65536, 1048576):
-        logits = _tensor((9, width), "bf16")
-        output = _tensor((9, 512), "int32")
-        selector.reset_mock()
-        native.reset_mock()
-        namespace["_topk"](logits, block_ends, output, 512, "deep_select")
-        if width < 65536:
-            selector.assert_called_once_with(logits, block_ends, 1, output, 512, width)
-            native.assert_not_called()
-        else:
-            native.assert_called_once_with(logits, block_ends, output, 512)
-            selector.assert_not_called()
+    logits = _tensor((rows, width), "bf16")
+    ends, output = _tensor((rows,), "int32"), _tensor((rows, topk), index_dtype)
+    namespace["_topk"](logits, ends, output, topk, backend)
+    if use_selector:
+        get_indexer_topk.assert_called_once_with(backend)
+        selector.assert_called_once_with(logits, ends, 1, output, topk, width)
+        native.assert_not_called()
+    else:
+        native.assert_called_once_with(logits, ends, output, topk)
+        get_indexer_topk.assert_not_called()
 
 
 @pytest.mark.parametrize("topk", [1, 13, 512, 2048])
@@ -962,13 +933,12 @@ def test_consumer_layer_uses_fused_topk_remap_when_deep_select_exceeds_width_lim
 ) -> None:
     fused = Mock(return_value=True)
     scoring_calls.namespace["_try_fused_topk_remap"] = fused
-    # Dense width >= DEEP_SELECT_WIDTH_LIMIT (65536) with candidate_write=False
-    # and sparse_width >= dense_width forces DeepSelect ineligible.
+    width = 2**23
     scoring_calls.inputs["candidate_write"] = False
     scoring_calls.inputs["topk_backend"] = "deep_select"
-    scoring_calls.inputs["candidates"] = _tensor((2, 8192), "int32")
+    scoring_calls.inputs["candidates"] = _tensor((2, width // 8), "int32")
     scoring_calls.inputs["candidate_block_size"] = 8
-    scoring_calls.inputs["dense_width"] = 65536
+    scoring_calls.inputs["dense_width"] = width
     scoring_calls.namespace["_score_and_select_rows"](**scoring_calls.inputs)
     fused.assert_called_once()
     scoring_calls.namespace["_topk"].assert_not_called()
@@ -1131,6 +1101,7 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
             cuda=SimpleNamespace(is_current_stream_capturing=lambda: False),
         ),
         "_reserve_row_shard_exchange_transient": reserve,
+        "ExactIndexerMaterializationMode": ExactIndexerMaterializationMode,
         "sparse_attn_indexer_fake": fake,
         "DeepseekV32IndexerMetadata": SimpleNamespace,
         "CUDAGraphMode": SimpleNamespace(FULL="FULL"),
@@ -2000,14 +1971,26 @@ def test_decode_request_mapping_matches_explicit_rows(
     expected = torch.empty((4 - row_offset, 16), dtype=torch.int32, device="musa")
     actual = torch.empty_like(expected)
     args = query[row_offset:], cache, weights[row_offset:], table
-    tail = lengths[row_offset:], candidates[row_offset:], 8
+    tile_lengths = lengths[row_offset:]
+    expected_candidates = candidates[row_offset:].clone()
+    actual_candidates = candidates[row_offset:].clone()
     module._score_and_select_rows(
-        *args, requests[row_offset:], *tail, expected, 256, candidate_write, True
+        *args,
+        requests[row_offset:],
+        tile_lengths,
+        expected_candidates,
+        8,
+        expected,
+        256,
+        candidate_write,
+        True,
     )
     module._score_and_select_rows(
         *args,
         None,
-        *tail,
+        tile_lengths,
+        actual_candidates,
+        8,
         actual,
         256,
         candidate_write,
@@ -2016,6 +1999,7 @@ def test_decode_request_mapping_matches_explicit_rows(
         request_row_offset=row_offset,
     )
     assert torch.equal(expected.cpu(), actual.cpu())
+    assert torch.equal(expected_candidates.cpu(), actual_candidates.cpu())
 
 
 @pytest.mark.parametrize("strided", [False, True])

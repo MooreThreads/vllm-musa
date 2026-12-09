@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/attention.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/attention.py.patch
 ---
- vllm/models/deepseek_v4/attention.py | 180 +++++++++++++++++++++++++--
- 1 file changed, 167 insertions(+), 13 deletions(-)
+ vllm/models/deepseek_v4/attention.py | 183 +++++++++++++++++++++++++--
+ 1 file changed, 170 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 4f756538fb..8829ec2ed9 100644
+index 4f756538fb..26ce564c72 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
 @@ -36,6 +36,7 @@ if TYPE_CHECKING:
@@ -264,39 +264,42 @@ index 4f756538fb..8829ec2ed9 100644
          # kv is unchanged; attention reads kv solely via swa_kv_cache.
          if cache_dtype == torch.uint8:
              # fp8_ds_mla UE8M0 paged path. Horizontally fused:
-@@ -1030,6 +1164,22 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1030,6 +1164,25 @@ class DeepseekV4Indexer(nn.Module):
              use_fp4_cache=self.use_fp4_kv,
          )
  
 +        use_musa_native_indexer = False
-+        use_musa_materialized_prefill = False
++        materialized_mode = None
 +        if current_platform.is_musa():
 +            from vllm_musa.optimization_contract import (
 +                OptimizationFeature,
 +                resolve_optimization_contract,
++            )
++            from vllm_musa.optimization_contract.policy import (
++                exact_indexer_materialization_mode,
 +            )
 +
 +            optimization_contract = resolve_optimization_contract(vllm_config)
 +            use_musa_native_indexer = optimization_contract.prefers(
 +                OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER
 +            )
-+            use_musa_materialized_prefill = optimization_contract.prefers(
-+                OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER
++            materialized_mode = exact_indexer_materialization_mode(
++                vllm_config, contract=optimization_contract
 +            )
 +
          self.indexer_op = SparseAttnIndexer(
              self.k_cache,
              self.quant_block_size,
-@@ -1042,6 +1192,8 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1042,6 +1195,8 @@ class DeepseekV4Indexer(nn.Module):
              skip_k_cache_insert=True,
              use_fp4_cache=self.use_fp4_kv,
              compress_ratio=self.compress_ratio,
 +            use_musa_native_indexer=use_musa_native_indexer,
-+            use_musa_materialized_prefill=use_musa_materialized_prefill,
++            materialized_mode=materialized_mode,
          )
  
          # None on ROCm — maybe_execute_in_parallel falls back to sequential.
-@@ -1122,12 +1274,14 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1122,12 +1277,14 @@ class DeepseekV4Indexer(nn.Module):
          if not skip_compressor:
              # compressor returns None and writes K to the indexer KV cache; the
              # join orders that write before indexer_op (skip_k_cache_insert=True).
