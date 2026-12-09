@@ -95,6 +95,8 @@ def test_shared_prefill_compressed_kv_in_place_lease_reuses_without_cloning(
         *,
         source_written: bool,
         swa_value: float,
+        prefix_start_offset: int | None = None,
+        intervening_high_water: int = 0,
     ) -> torch.Tensor:
         key = (source, 1, 0, 1, width)
         prefix = workspace[:, :width]
@@ -106,34 +108,119 @@ def test_shared_prefill_compressed_kv_in_place_lease_reuses_without_cloning(
                 populate,
                 in_place_reuse=True,
                 source_written=source_written,
+                prefix_start_offset=prefix_start_offset,
+                intervening_high_water=intervening_high_water,
             )
         # Disjoint SWA suffix write must not disturb the compressed prefix.
         workspace[:, width:].fill_(swa_value)
         return prefix
 
-    assert torch.all(gather("src", 5, 1.0, source_written=True, swa_value=10.0) == 1.0)
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            1.0,
+            source_written=True,
+            swa_value=10.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 1.0
+    )
     assert populate.call_count == 1
     assert torch.all(workspace[:, 5:] == 10.0)
 
-    # Consumer layers sharing the same source and prefix slice skip populate and clone.
-    assert torch.all(gather("src", 5, 9.0, source_written=False, swa_value=20.0) == 1.0)
-    assert torch.all(gather("src", 5, 8.0, source_written=False, swa_value=30.0) == 1.0)
+    # Consumer layers reuse in place even when an intervening caller (e.g. W4AFP8 MoE)
+    # writes up to 1024 bytes below the tail-aligned prefix_start_offset.
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            9.0,
+            source_written=False,
+            swa_value=20.0,
+            prefix_start_offset=1024,
+            intervening_high_water=512,
+        )
+        == 1.0
+    )
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            8.0,
+            source_written=False,
+            swa_value=30.0,
+            prefix_start_offset=1024,
+            intervening_high_water=1024,
+        )
+        == 1.0
+    )
     assert populate.call_count == 1
     assert torch.all(workspace[:, 5:] == 30.0)
 
-    # An intervening SWA-only layer invalidates the lease so a later consumer repopulates.
-    flashmla.invalidate_prefill_compressed_kv_lease()
-    assert torch.all(gather("src", 5, 2.0, source_written=False, swa_value=40.0) == 2.0)
+    # An intervening caller whose high-water mark overlaps prefix_start_offset
+    # (> 1024) automatically forces repopulation.
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            1.5,
+            source_written=False,
+            swa_value=35.0,
+            prefix_start_offset=1024,
+            intervening_high_water=1280,
+        )
+        == 1.5
+    )
     assert populate.call_count == 2
 
-    # A new KV-source layer refreshes the prefix even if key/shape match.
-    assert torch.all(gather("src", 5, 3.0, source_written=True, swa_value=50.0) == 3.0)
+    # An intervening SWA-only layer invalidates the lease so a later consumer repopulates.
+    flashmla.invalidate_prefill_compressed_kv_lease()
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            2.0,
+            source_written=False,
+            swa_value=40.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 2.0
+    )
     assert populate.call_count == 3
+
+    # A new KV-source layer refreshes the prefix even if key/shape and offset match.
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            3.0,
+            source_written=True,
+            swa_value=50.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 3.0
+    )
+    assert populate.call_count == 4
 
     # Stream capture always records the dequantize write and invalidates the lease.
     monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: True)
-    assert torch.all(gather("src", 5, 4.0, source_written=False, swa_value=60.0) == 4.0)
-    assert populate.call_count == 4
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            4.0,
+            source_written=False,
+            swa_value=60.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 4.0
+    )
+    assert populate.call_count == 5
 
 
 def test_swa_only_pack8_routes_aligned_single_request_to_mate(
