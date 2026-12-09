@@ -80,6 +80,62 @@ def test_shared_prefill_compressed_kv_caps_retained_bytes(
     assert populate.call_count == 6
 
 
+def test_shared_prefill_compressed_kv_in_place_lease_reuses_without_cloning(
+    use_forward_context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_forward_context(SimpleNamespace())
+    monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: False)
+    workspace = torch.full((1, 8, 4), -1.0, dtype=torch.bfloat16)
+    populate = Mock()
+
+    def gather(
+        source: str,
+        width: int,
+        value: float,
+        *,
+        source_written: bool,
+        swa_value: float,
+    ) -> torch.Tensor:
+        key = (source, 1, 0, 1, width)
+        prefix = workspace[:, :width]
+        populate.side_effect = lambda view: view.fill_(value)
+        with patch.object(torch.Tensor, "clone", side_effect=AssertionError):
+            flashmla.shared_prefill_compressed_kv_gather(
+                key,
+                prefix,
+                populate,
+                in_place_reuse=True,
+                source_written=source_written,
+            )
+        # Disjoint SWA suffix write must not disturb the compressed prefix.
+        workspace[:, width:].fill_(swa_value)
+        return prefix
+
+    assert torch.all(gather("src", 5, 1.0, source_written=True, swa_value=10.0) == 1.0)
+    assert populate.call_count == 1
+    assert torch.all(workspace[:, 5:] == 10.0)
+
+    # Consumer layers sharing the same source and prefix slice skip populate and clone.
+    assert torch.all(gather("src", 5, 9.0, source_written=False, swa_value=20.0) == 1.0)
+    assert torch.all(gather("src", 5, 8.0, source_written=False, swa_value=30.0) == 1.0)
+    assert populate.call_count == 1
+    assert torch.all(workspace[:, 5:] == 30.0)
+
+    # An intervening SWA-only layer invalidates the lease so a later consumer repopulates.
+    flashmla.invalidate_prefill_compressed_kv_lease()
+    assert torch.all(gather("src", 5, 2.0, source_written=False, swa_value=40.0) == 2.0)
+    assert populate.call_count == 2
+
+    # A new KV-source layer refreshes the prefix even if key/shape match.
+    assert torch.all(gather("src", 5, 3.0, source_written=True, swa_value=50.0) == 3.0)
+    assert populate.call_count == 3
+
+    # Stream capture always records the dequantize write and invalidates the lease.
+    monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: True)
+    assert torch.all(gather("src", 5, 4.0, source_written=False, swa_value=60.0) == 4.0)
+    assert populate.call_count == 4
+
+
 def test_swa_only_pack8_routes_aligned_single_request_to_mate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -357,6 +413,11 @@ def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() ->
     )
     assert "allow_sparse_direct_out=self._allow_sparse_direct_out" in prefill_text
     assert "shared_prefill_compressed_kv_gather(" in prefill_text
+    assert "in_place_reuse=single_chunk_prefill" in prefill_text
+    assert (
+        "self._effective_prefill_chunk_size = min(self.PREFILL_CHUNK_SIZE, max_num_seqs)"
+        in prefill_text
+    )
     assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
     assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
     assert "if current_platform.is_rocm() or current_platform.is_musa()" in prefill_text

@@ -262,18 +262,108 @@ def shared_global_topk(
     return result
 
 
+def _tensor_view_signature(
+    tensor: torch.Tensor,
+) -> tuple[torch.device, torch.dtype, int, tuple[int, ...], tuple[int, ...]]:
+    return (
+        tensor.device,
+        tensor.dtype,
+        tensor.data_ptr(),
+        tuple(tensor.shape),
+        tuple(tensor.stride()),
+    )
+
+
+class CompressedPrefixLease:
+    """Zero-allocation lease tracking an unchanged compressed prefix of a KV workspace.
+
+    When multiple attention layers in one forward pass share the same compressed
+    KV source and write into the same disjoint prefix slice ``kv[:chunk_size, :chunk_N]``
+    (while SWA gathers overwrite only ``kv[:chunk_size, chunk_N:]``), consumer
+    layers reuse the already-dequantized compressed prefix in place without
+    cloning or D2D copying.
+    """
+
+    def __init__(self) -> None:
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        self._signature: tuple[object, ...] | None = None
+        self._storage_owners: tuple[torch.Tensor, ...] | None = None
+
+    def refresh(
+        self,
+        key: tuple[str, int, int, int, int],
+        kv_prefix: torch.Tensor,
+        populate: Callable[[torch.Tensor], None],
+        *,
+        source_written: bool = False,
+        capturing: bool = False,
+    ) -> bool:
+        """Populate ``kv_prefix`` on a miss; return ``True`` when reused in place."""
+        if capturing:
+            self.invalidate()
+            populate(kv_prefix)
+            return False
+        signature = (key, _tensor_view_signature(kv_prefix))
+        if not source_written and self._signature == signature:
+            return True
+        self.invalidate()
+        populate(kv_prefix)
+        self._signature = signature
+        self._storage_owners = (kv_prefix,)
+        return False
+
+
+def invalidate_prefill_compressed_kv_lease() -> None:
+    """Invalidate the active forward pass's in-place compressed KV prefix lease."""
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    if not is_forward_context_available():
+        return
+    context = get_forward_context()
+    lease = getattr(context, "_musa_prefill_compressed_kv_lease", None)
+    if lease is not None:
+        lease.invalidate()
+
+
 def shared_prefill_compressed_kv_gather(
     key: tuple[str, int, int, int, int],
     kv_prefix: torch.Tensor,
     populate: Callable[[torch.Tensor], None],
+    *,
+    in_place_reuse: bool = False,
+    source_written: bool = False,
 ) -> None:
-    """Reuse compressed KV chunks that fit in the current source's byte budget."""
+    """Reuse compressed KV across same-source consumer layers.
+
+    When ``in_place_reuse=True`` (e.g. a single-chunk prefill step where no
+    intervening layer overwrites the workspace prefix), reuses ``kv_prefix`` in
+    place via ``CompressedPrefixLease`` with zero extra allocation and zero D2D
+    copy. Otherwise falls back to the byte-budgeted clone cache for multi-chunk
+    prefill steps.
+    """
     from vllm.forward_context import get_forward_context, is_forward_context_available
 
     if kv_prefix.numel() == 0 or not is_forward_context_available():
         populate(kv_prefix)
         return
     context = get_forward_context()
+    if in_place_reuse:
+        lease = getattr(context, "_musa_prefill_compressed_kv_lease", None)
+        if lease is None:
+            lease = CompressedPrefixLease()
+            context._musa_prefill_compressed_kv_lease = lease
+        lease.refresh(
+            key,
+            kv_prefix,
+            populate,
+            source_written=source_written,
+            capturing=is_current_stream_capturing(),
+        )
+        return
+
+    invalidate_prefill_compressed_kv_lease()
     cached = getattr(context, "_musa_prefill_compressed_kv", None)
     source = key[0]
     if cached is None or cached[0] != source:
