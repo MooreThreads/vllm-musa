@@ -60,7 +60,7 @@ index 7e73d09495..522c30c6b5 100644
  
  1. When IndexCache is enabled, layers marked with `"F"` (Full) calculate and store top-k indices
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 8829ec2ed9..d0ffac4081 100644
+index 26ce564c72..399fbd148f 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
 @@ -41,6 +41,8 @@ from vllm.config import (
