@@ -10,7 +10,7 @@ Musa-Series: 01-components/vllm/model_executor/kernels/attention/dsa/candidate_b
  1 file changed, 19 insertions(+)
 
 diff --git a/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py b/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
-index b9cdc923b1..880ce3fa0d 100644
+index b9cdc923b1..374f8e03d3 100644
 --- a/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
 +++ b/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
 @@ -3,9 +3,14 @@
@@ -34,7 +34,7 @@ index b9cdc923b1..880ce3fa0d 100644
          return
 +    if (
 +        _is_musa_platform()
-+        and logits.dtype == torch.float32
++        and logits.dtype in (torch.float32, torch.bfloat16)
 +        and logits.stride(1) == 1
 +        and topk_blocks <= 2048
 +    ):

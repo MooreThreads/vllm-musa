@@ -60,7 +60,7 @@ def test_glm52_indexer_dispatch_has_shortcut_and_safe_fallback_boundary():
     assert "_musa_try_fill_all_sparse_indexer_indices" in series
     assert "int(metadata.max_seq_len) > int(topk_tokens)" in series
     assert "_musa_custom_ops.sparse_indexer_fill_all(" in series
-    assert "VLLM_MUSA_GLM52_INDEXER_TOPK_MATERIALIZED" in series
+    assert "exact_indexer_materialization_mode(vllm_config)" in series
     assert 'VLLM_MUSA_GLM52_INDEXER_TOPK_FUSED", "0"' in series
     assert "q_quant.shape[1] == 32" in series
     assert "topk_tokens <= 2048" in series
@@ -69,7 +69,6 @@ def test_glm52_indexer_dispatch_has_shortcut_and_safe_fallback_boundary():
     assert "_musa_custom_ops.glm52_indexer_topk_prefill(" in series
     assert "_musa_custom_ops.sparse_indexer_topk_decode(" in series
     assert "decode_metadata.schedule_metadata" in series
-    assert "is_glm52 = (" in series
 
 
 def test_musa_decode_schedule_metadata_is_precomputed_for_graph_capture():
@@ -212,12 +211,12 @@ def test_musa_native_inserts_cache_before_exact_shortcut(
         use_fp4_cache=fp4,
         quant_block_size=128,
         k_cache=SimpleNamespace(prefix="encoded", kv_cache=cache),
+        exact_indexer_materialization_mode=object(),
         topk_indices_buffer=buffer,
         topk_tokens=2048,
         topk_backend="auto",
         head_dim=128,
         max_model_len=8192,
-        use_musa_materialized_prefill=False,
     )
     forward = namespace["forward_native"]
     if fp4 and not skip and not warmup:

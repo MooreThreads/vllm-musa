@@ -74,6 +74,7 @@ class OptimizationFeature(str, Enum):
     GLM5_SPARSE_MLA_MATE_PREFILL = "glm5.sparse_mla_mate_prefill"
     GLM5_EAGER_MCCL_INIT = "glm5.eager_mccl_init"
     GLM5_SHARED_EXPERT_OVERLAP = "glm5.shared_expert_overlap"
+    SPARSE_INDEXER_PREFILL_SCHEDULE = "sparse_indexer.prefill_schedule"
     PADDLEOCR_VL_ROTARY = "paddleocr_vl.rotary"
 
 
@@ -135,6 +136,7 @@ class ExecutionSignature:
     enable_eplb: bool = False
     enable_dbo: bool = False
     v2_model_runner: bool = True
+    prefill_context_parallel_size: int = 1
 
 
 @dataclass(frozen=True, slots=True)

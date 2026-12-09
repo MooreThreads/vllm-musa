@@ -100,12 +100,10 @@ def test_deepseek_v4_materialized_indexer_series_patch_present() -> None:
 
     assert "VLLM_MUSA_DEEPSEEK_V4_INDEXER_TOPK_PREFILL" not in series
     assert "return True" in series
-    assert "width = 640" in series
     assert "chunk_rows = 512" in series
-    assert "sorted=materialized_topk_sorted" in series
-    assert "materialized_direct_topk" in series
-    assert "direct_local" in series
-    assert "deepseek_v4_indexer_rerank_prefill" in series
+    assert "ExactIndexerMaterializationMode.DEEPSEEK_V4" in series
+    assert "_musa_select_indexer_topk_windows(" in series
+    assert "deepseek_v4_indexer_rerank_prefill" not in series
     assert "Paged-MQA logits use absolute prefix coordinates" in series
     assert "context_lens = row_ends.reshape(rows, 1).contiguous()" in series
     assert "_musa_try_fill_prefill_topk_from_materialized_logits" in series

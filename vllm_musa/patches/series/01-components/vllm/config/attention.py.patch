@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/config/attention.py
+
+Musa-Series: 01-components/vllm/config/attention.py.patch
+---
+ vllm/config/attention.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/vllm/config/attention.py b/vllm/config/attention.py
+index 67605f3c7e..26afbc68c5 100644
+--- a/vllm/config/attention.py
++++ b/vllm/config/attention.py
+@@ -112,6 +112,10 @@ class AttentionConfig:
+     use_non_causal: bool = False
+     """Whether to use non-causal (bidirectional) attention."""
+ 
++    sparse_indexer_reuse_prefill_schedule: bool = True
++    """On supported MUSA FP8 indexers, reuse the MATE paged scoring schedule
++    across layers of the same prefill forward pass."""
++
+     sparse_mla_force_mqa: bool = False
+     """Force sparse MLA to use forward_mqa for all requests, including prefill.
+     When False (default), pure prefill batches use forward_mha when implemented.

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
+
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa/patches/series"
 VLLM = ROOT / "third_party/vllm"
@@ -65,8 +67,19 @@ def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
     assert "get_indexer_topk(topk_backend)(" in text
     # Both the row-length selector and the decode route past the fused
     # score-and-select kernels are gated on the same predicate.
-    assert text.count("if use_deep_select(") == 2
-    assert 'topk_backend == "deep_select"' not in text
+    source = (VLLM / "vllm/model_executor/layers/sparse_attn_indexer.py").read_text()
+    functions = {
+        node.name: node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef)
+    }
+    for name in (
+        "_musa_select_indexer_topk",
+        "_musa_try_fill_decode_topk_from_indexer_cache_native",
+    ):
+        body = ast.unparse(functions[name])
+        assert "if use_deep_select(" in body, name
+        assert "topk_backend == 'deep_select'" not in body, name
     # The candidate indexer receives the backend from the registered op.
     assert added.count("            topk_backend,") >= 1
 
@@ -153,36 +166,19 @@ def test_extension_registers_the_ops_vllm_calls(musa) -> None:
     assert [argument.name for argument in schema.arguments] == _topk_schema_arguments()
 
 
-def test_pinned_compact12_dispatch_excludes_block_top2048() -> None:
-    if not DEEPSELECT.is_dir():
-        pytest.skip("requires the pinned DeepSelect checkout")
-    source = " ".join((DEEPSELECT / "csrc/musa_kernels/topk.mu").read_text().split())
-    assert (
-        "compact12_topk_ok(int topk) { return topk <= 1024 || topk >= 4096; }" in source
-    )
-    assert (
-        "const bool use_compact12 = (rows > 8 && width >= 65536 && "
-        "compact12_topk_ok(topk)) || (rows == 6 && width == 16384 && topk == 512 && "
-        "end_ptr == nullptr && input_stride == width);"
-    ) in source
-
-
 @pytest.mark.parametrize(("width", "k"), [(65536, 2048), (1048576, 512)])
 def test_wide_producer_topk_matches_cpu(musa, width: int, k: int, monkeypatch) -> None:
-    torch, indexer_topk = musa
+    torch, _ = musa
     from vllm_musa.kernels import sparse_mqa
 
     def unexpected_backend(*args):
         pytest.fail(f"wrong backend for wide producer top-{k}")
 
-    if k == 2048:
-        monkeypatch.setattr(
-            sparse_mqa.musa_ops,
-            "deepseek_v4_sparse_indexer_topk_decode",
-            unexpected_backend,
-        )
-    else:
-        monkeypatch.setattr(indexer_topk, "get_indexer_topk", unexpected_backend)
+    monkeypatch.setattr(
+        sparse_mqa.musa_ops,
+        "deepseek_v4_sparse_indexer_topk_decode",
+        unexpected_backend,
+    )
     rows = 9
     cpu_logits = torch.randn(
         (rows, width), generator=torch.Generator().manual_seed(393)
@@ -195,7 +191,6 @@ def test_wide_producer_topk_matches_cpu(musa, width: int, k: int, monkeypatch) -
         output,
         k,
         "deep_select",
-        allow_wide=k == 2048,
     )
     for scores, indices, end in zip(cpu_logits, output.cpu().long(), ends.tolist()):
         assert ((indices >= 0) & (indices < end)).all()
@@ -286,22 +281,24 @@ def test_decode_selector_matches_the_native_set(musa, topk) -> None:
     assert _selected_sets(selected, ends, topk) == reference
 
 
-def test_rows_at_the_width_limit_keep_the_musa_selector(musa) -> None:
+def test_wide_decode_deep_select_writes_every_index(musa, monkeypatch) -> None:
     torch, _ = musa
     from vllm.model_executor.layers import sparse_attn_indexer as indexer
 
-    from vllm_musa.kernels.sparse_mqa_dispatch import DEEP_SELECT_WIDTH_LIMIT
-
-    rows, width, topk = 12, DEEP_SELECT_WIDTH_LIMIT, 512
-    generator = torch.Generator(device="musa").manual_seed(7)
-    logits = torch.randn(rows, width, generator=generator, device="musa")
-    logits = logits.to(indexer._MUSA_INDEXER_LOGITS_DTYPE)
+    rows, width, topk = 9, 65536, 512
+    logits = torch.full((rows, width), 2.25, dtype=torch.bfloat16, device="musa")
+    logits[:, -topk::2] = 2.5
+    logits[:, -topk + 1 :: 2] = 2.515625
     ends = torch.full((rows,), width, dtype=torch.int32, device="musa")
-    native = torch.full((rows, topk), -7, dtype=torch.int32, device="musa")
     selected = torch.full((rows, topk), -7, dtype=torch.int32, device="musa")
-    indexer._musa_select_indexer_topk(logits, ends, native, topk)
+    monkeypatch.setattr(
+        indexer._musa_custom_ops,
+        "deepseek_v4_sparse_indexer_topk_decode",
+        lambda *args: pytest.fail("wide decode fell back to native top-k"),
+    )
     indexer._musa_select_indexer_topk(logits, ends, selected, topk, "deep_select")
-    assert torch.equal(native, selected)
+    expected = torch.arange(width - topk, width, dtype=torch.int32).expand(rows, -1)
+    assert torch.equal(selected.cpu().sort(dim=1).values, expected)
 
 
 def test_deep_select_replays_updated_lengths_in_a_graph(musa) -> None:
@@ -373,9 +370,8 @@ def test_paged_decode_selects_a_bf16_topk(
     musa, topk_backend, heads, block_size
 ) -> None:
     torch, _ = musa
-    from types import SimpleNamespace
-
     from vllm.model_executor.layers import sparse_attn_indexer as indexer
+    from vllm.v1.attention.backends.mla.indexer import DeepSeekV32IndexerDecodeMetadata
 
     rows, table_width, topk = 5, 6, 64
     width = block_size * table_width
@@ -383,9 +379,12 @@ def test_paged_decode_selects_a_bf16_topk(
         torch, rows, heads, block_size, table_width
     )
     lengths = [width, 1, topk, topk + 1, 0]
-    metadata = SimpleNamespace(
+    metadata = DeepSeekV32IndexerDecodeMetadata(
         seq_lens=torch.tensor(lengths, dtype=torch.int32, device="musa"),
         block_table=table.to("musa"),
+        decode_lens=torch.ones(rows, dtype=torch.int32, device="musa"),
+        requires_padding=False,
+        schedule_metadata=None,
     )
     output = torch.full((rows, topk), -7, dtype=torch.int32, device="musa")
     assert indexer._musa_try_fill_decode_topk_from_paged_logits(
@@ -402,9 +401,17 @@ def test_paged_decode_selects_a_bf16_topk(
 
 
 @pytest.mark.parametrize("topk_backend", ["auto", "deep_select"])
-@pytest.mark.parametrize("heads,topk", [(64, 512), (32, 2048)])
+@pytest.mark.parametrize(
+    "heads,topk,mode",
+    [
+        (64, 512, ExactIndexerMaterializationMode.DEEPSEEK_V4),
+        (64, 512, ExactIndexerMaterializationMode.DECODE_ONLY),
+        (32, 512, ExactIndexerMaterializationMode.STANDARD),
+        (32, 2048, ExactIndexerMaterializationMode.STANDARD),
+    ],
+)
 def test_materialized_decode_selects_a_bf16_topk(
-    musa, topk_backend, heads, topk
+    musa, topk_backend, heads, topk, mode
 ) -> None:
     torch, _ = musa
     from types import SimpleNamespace
@@ -435,8 +442,8 @@ def test_materialized_decode_selects_a_bf16_topk(
         metadata,
         output,
         topk,
-        128,
         width - 5,
+        mode,
         topk_backend,
     )
     _assert_bf16_topk(torch, output, scores, lengths, topk)

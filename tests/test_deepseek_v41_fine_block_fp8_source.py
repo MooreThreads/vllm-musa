@@ -280,7 +280,7 @@ def test_indexer_topk_up_to_512_uses_the_staged_radix_select() -> None:
     windows = windows[: windows.index("\ndef ", 1)]
     assert "not _musa_sparse_indexer_is_current_stream_capturing()" in windows
     assert "not bool(row_starts.any())" in windows
-    assert added.count("_musa_select_indexer_topk_windows(") >= 4
+    assert added.count("_musa_select_indexer_topk_windows(") >= 3
     assert added.count("_musa_select_indexer_topk(") >= 4
     assert (
         "_musa_custom_ops.sparse_indexer_topk_decode(\n        logits, row_lens"

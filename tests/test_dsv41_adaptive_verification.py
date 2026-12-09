@@ -199,7 +199,15 @@ def _select_topk(q, kv, weights, metadata, out) -> None:
 
     out.fill_(-1)
     assert sai._musa_try_fill_decode_topk_from_indexer_cache_native(
-        q, kv, weights, metadata, out, TOPK, HEAD_DIM, 8192
+        q,
+        kv,
+        weights,
+        metadata,
+        out,
+        TOPK,
+        HEAD_DIM,
+        8192,
+        sai.ExactIndexerMaterializationMode.STANDARD,
     )
 
 

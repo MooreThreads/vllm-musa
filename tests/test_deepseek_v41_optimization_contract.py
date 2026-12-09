@@ -12,17 +12,23 @@ from vllm_musa.optimization_contract import (
     prefers_feature,
     resolve_optimization_contract,
 )
+from vllm_musa.optimization_contract.policy import (
+    ExactIndexerMaterializationMode,
+    exact_indexer_materialization_mode,
+)
 
 from .test_deepseek_v4_optimization_contract import _flash_base_config
 
 FOLD = OptimizationFeature.DEEPSEEK_V41_SHARED_EXPERT_FOLD
 W4AFP8_OVERLAP = OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP
 BLOCK128 = OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128
+CAR_GUARD = OptimizationFeature.DEEPSEEK_V4_CAR_GRAPH_INPUT_CAPTURE_GUARD
 
 
 def _v41_flash_config(
     *,
     tp: int = 8,
+    pcp: int = 1,
     speculative_method: str | None = None,
     attention_backend: str = "FLASHMLA",
     **text_overrides,
@@ -65,6 +71,7 @@ def _v41_flash_config(
         model_config=model_config,
         parallel_config=SimpleNamespace(
             tensor_parallel_size=tp,
+            prefill_context_parallel_size=pcp,
             pipeline_parallel_size=1,
             data_parallel_size=1,
             decode_context_parallel_size=1,
@@ -102,6 +109,14 @@ def _v41_w4afp8_config(*, expert_dtype="fp4", **overrides):
     return config
 
 
+def test_v41_shares_glm5_exact_materialization_mode():
+    config = _v41_flash_config(index_n_heads=32, index_topk=512)
+    assert (
+        exact_indexer_materialization_mode(config)
+        is ExactIndexerMaterializationMode.STANDARD
+    )
+
+
 def test_v41_flash_tp8_prefers_the_shared_expert_fold() -> None:
     contract = resolve_optimization_contract(_v41_flash_config())
 
@@ -119,10 +134,12 @@ def test_v41_w4afp8_ep_prefers_external_shared_expert_overlap(expert_dtype) -> N
     )
 
     assert contract.model.family is ModelFamily.DEEPSEEK_V41
+    assert contract.profile == "deepseek_v4.1.tp8_ep8_w4afp8"
     assert contract.supported_features == {W4AFP8_OVERLAP, BLOCK128}
     assert contract.prefers(W4AFP8_OVERLAP)
     assert contract.preferred_features == {W4AFP8_OVERLAP, BLOCK128}
     assert not contract.prefers(FOLD)
+    assert not contract.supports(CAR_GUARD)
 
 
 @pytest.mark.parametrize("expert_dtype", ["int4", "fp4"])
@@ -147,6 +164,37 @@ def test_v41_w4afp8_overlap_fails_closed_on_unvalidated_execution(
 
     assert contract.supports(W4AFP8_OVERLAP)
     assert not contract.prefers(W4AFP8_OVERLAP)
+    assert not contract.prefers(BLOCK128)
+    assert contract.profile == "deepseek_v4.1.unvalidated"
+
+
+def test_v41_flash_fp8_disables_fold_and_block128_under_expert_parallel() -> None:
+    config = _v41_flash_config(speculative_method="dspark")
+    config.parallel_config.enable_expert_parallel = True
+
+    contract = resolve_optimization_contract(config)
+
+    assert contract.profile == "deepseek_v4.1.unvalidated"
+    assert not contract.prefers(BLOCK128)
+    assert not contract.prefers(FOLD)
+    assert not contract.supports(W4AFP8_OVERLAP)
+
+
+def test_v41_tp4_pcp2_prefers_dense_block128_and_w4afp8_overlap() -> None:
+    fp8_pcp = resolve_optimization_contract(
+        _v41_flash_config(tp=4, pcp=2, speculative_method="dspark")
+    )
+    assert fp8_pcp.profile == "deepseek_v4.1.tp4_pcp2_flash_dspark"
+    assert fp8_pcp.prefers(BLOCK128)
+    assert not fp8_pcp.prefers(FOLD)
+
+    w4_pcp = resolve_optimization_contract(
+        _v41_w4afp8_config(tp=4, pcp=2, speculative_method="dspark")
+    )
+    assert w4_pcp.profile == "deepseek_v4.1.tp4_pcp2_ep8_w4afp8_dspark"
+    assert w4_pcp.prefers(BLOCK128)
+    assert w4_pcp.prefers(W4AFP8_OVERLAP)
+    assert not w4_pcp.prefers(FOLD)
 
 
 @pytest.mark.parametrize("expert_dtype", ["fp8", "int8", None])
@@ -171,12 +219,10 @@ def test_v41_quantization_and_expert_dtype_must_match(
     )
     contract = resolve_optimization_contract(config)
 
-    assert contract.supports(FOLD) == (
-        quantization in ("fp8", "deepseek_v4_fp8") and expert_dtype == "fp8"
-    )
-    assert contract.supports(W4AFP8_OVERLAP) == (
-        quantization == "w4afp8" and expert_dtype in ("int4", "fp4")
-    )
+    is_fp8 = quantization in ("fp8", "deepseek_v4_fp8") and expert_dtype == "fp8"
+    is_w4afp8 = quantization == "w4afp8" and expert_dtype in ("int4", "fp4")
+    assert contract.supports(FOLD) == is_fp8
+    assert contract.supports(W4AFP8_OVERLAP) == is_w4afp8
 
 
 def test_v41_dspark_target_and_draft_prefer_the_fold() -> None:
@@ -297,6 +343,7 @@ def test_v41_stays_outside_the_deepseek_v4_family() -> None:
 
     assert contract.model.family is not ModelFamily.DEEPSEEK_V4
     assert contract.supported_features == {FOLD, BLOCK128}
+    assert not contract.supports(CAR_GUARD)
 
 
 @pytest.mark.parametrize("factory", [_v41_flash_config, _v41_w4afp8_config])
@@ -331,6 +378,7 @@ def test_dense_block128_excludes_unvalidated_speculative_paths(factory, method) 
     "field,value",
     [
         ("tensor_parallel_size", 4),
+        ("enable_expert_parallel", True),
         ("pipeline_parallel_size", 2),
         ("data_parallel_size", 2),
         ("decode_context_parallel_size", 2),
@@ -340,3 +388,14 @@ def test_dense_block128_excludes_unvalidated_parallel_layouts(field, value) -> N
     config = _v41_flash_config()
     setattr(config.parallel_config, field, value)
     assert not resolve_optimization_contract(config).prefers(BLOCK128)
+
+
+def test_v41_w4afp8_dspark_resolves_named_profile() -> None:
+    contract = resolve_optimization_contract(
+        _v41_w4afp8_config(speculative_method="dspark")
+    )
+
+    assert contract.profile == "deepseek_v4.1.tp8_ep8_w4afp8_dspark"
+    assert not contract.supports(CAR_GUARD)
+    assert contract.prefers(W4AFP8_OVERLAP)
+    assert contract.prefers(BLOCK128)
