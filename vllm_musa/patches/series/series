@@ -71,6 +71,7 @@
 # 01-components: operator & subsystem hooks (attention, moe, quantization, mamba, spec_decode)
 01-components/tests/kernels/quantization/test_triton_w4a16.py.patch
 01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch
+01-components/vllm/config/attention.py.patch
 01-components/vllm/config/kernel.py.patch
 01-components/vllm/config/model.py.patch
 01-components/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py.patch

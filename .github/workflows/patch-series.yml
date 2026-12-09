@@ -154,11 +154,11 @@ jobs:
           python -m pytest -q tests/test_*source.py \
             tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
             tests/test_deep_select_musa.py tests/test_glm53_prefill_deepselect.py \
-            tests/test_mhc_delayed_fusion.py \
+            tests/test_glm_optimization_contract.py tests/test_mhc_delayed_fusion.py \
             tests/test_deepseek_v41_mhc_first_layer.py
       - name: Check shared-expert overlap policies
         run: python -m pytest -q tests/test_musa_shared_experts_overlap.py
-      - name: Check DeepSeek V4.1 SWA contracts on CPU
+      - name: Check DeepSeek V4.1 SWA and paged MQA schedules on CPU
         env:
           PYTHONPATH: third_party/vllm
         run: |
@@ -167,6 +167,7 @@ jobs:
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
             numpy psutil pyzmq urllib3 msgspec regex pydantic
           python -m pytest -q tests/test_dsv41_swa_optimizations.py \
+            tests/test_paged_mqa_schedule.py \
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
             tests/test_deepseek_ocr_tokenizer_registry.py

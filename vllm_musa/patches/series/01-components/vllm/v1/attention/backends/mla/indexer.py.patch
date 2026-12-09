@@ -5,13 +5,21 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mla/indexer.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/mla/indexer.py.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 87 +++++++++++++++++++----
- 1 file changed, 75 insertions(+), 12 deletions(-)
+ vllm/v1/attention/backends/mla/indexer.py | 106 +++++++++++++++++++---
+ 1 file changed, 93 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index 2d797ae662..5c54f91fb1 100644
+index 2d797ae662..197c8a5b29 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ from typing import Any
+ 
+ import numpy as np
 @@ -56,6 +56,10 @@ logger = init_logger(__name__)
  DSA_INDEXER_KV_DTYPES = ("fp8", "mxfp4")
  
@@ -54,7 +62,17 @@ index 2d797ae662..5c54f91fb1 100644
          and dcp_world_size == 1
          and not use_pcp
          and tp_size > 1
-@@ -726,7 +733,7 @@ class DeepSeekV32IndexerDecodeMetadata:
+@@ -476,6 +483,9 @@ class DeepseekV32IndexerPrefillChunkMetadata:
+     max_local_total_seq_lens: int = 0
+ 
+     pcp_deinterleave_idx: torch.Tensor | None = None
++    paged_mqa_schedules: dict[tuple[int, ...], torch.Tensor] | None = field(
++        default=None, repr=False, compare=False
++    )
+ 
+ 
+ class BuildPrefillChunkMetadataKernel(
+@@ -726,7 +736,7 @@ class DeepSeekV32IndexerDecodeMetadata:
      seq_lens: torch.Tensor
      decode_lens: torch.Tensor
      requires_padding: bool
@@ -63,7 +81,7 @@ index 2d797ae662..5c54f91fb1 100644
      global_seq_lens: torch.Tensor | None = None
      per_req_decode_lens: torch.Tensor | None = None
      decode_is_uniform: bool = True
-@@ -938,6 +945,10 @@ def _supports_varlen_paged_mqa_logits() -> bool:
+@@ -938,6 +948,10 @@ def _supports_varlen_paged_mqa_logits() -> bool:
  
  
  def _supports_flattened_device_query_lens() -> bool:
@@ -74,9 +92,31 @@ index 2d797ae662..5c54f91fb1 100644
      return (
          current_platform.is_cuda()
          and current_platform.is_device_capability_family(90)
-@@ -1574,23 +1585,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1006,6 +1020,18 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+         self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
+         self.pcp_world_size = parallel_config.prefill_context_parallel_size
+         self.use_pcp = self.pcp_world_size > 1
++        self.reuse_prefill_schedule = False
++        if _is_musa_platform() and not self.use_pcp:
++            from vllm_musa.optimization_contract import (
++                OptimizationFeature,
++                resolve_optimization_contract,
++            )
++
++            contract = resolve_optimization_contract(self.vllm_config)
++            self.reuse_prefill_schedule = (
++                self.vllm_config.attention_config.sparse_indexer_reuse_prefill_schedule
++                and contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
++            )
+         self.pcp_rank = get_pcp_group().rank_in_group if self.use_pcp else 0
+         self.cp_kv_cache_interleave_size = parallel_config.cp_kv_cache_interleave_size
+         # KV compression (DeepseekV4). Default to 1 for no compression.
+@@ -1573,24 +1599,31 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                 )
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
++                    if self.reuse_prefill_schedule:
++                        metadata.paged_mqa_schedules = {}
                      chunks.append(metadata)
 +            max_prefill_seq_len = (
 +                int(seq_lens_cpu[num_decodes:].max().item()) if num_prefills > 0 else 0
@@ -108,7 +148,7 @@ index 2d797ae662..5c54f91fb1 100644
                  row_shard_sizes=row_shard_sizes,
              )
  
-@@ -1739,9 +1755,35 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1739,9 +1772,35 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              if seq_lens.dim() == 1:
                  seq_lens = seq_lens.unsqueeze(-1)
  
@@ -147,7 +187,7 @@ index 2d797ae662..5c54f91fb1 100644
                  metadata = get_paged_mqa_logits_metadata(
                      seq_lens,
                      self.kv_cache_spec.num_states,
-@@ -1823,7 +1865,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1823,7 +1882,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              decode.seq_lens.view(-1).copy_(metadata.seq_lens)
          decode.decode_lens.fill_(1)
  
