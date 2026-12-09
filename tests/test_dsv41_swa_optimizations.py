@@ -415,7 +415,8 @@ def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() ->
     assert "shared_prefill_compressed_kv_gather(" in prefill_text
     assert "in_place_reuse=single_chunk_prefill" in prefill_text
     assert (
-        "self._effective_prefill_chunk_size = min(self.PREFILL_CHUNK_SIZE, max_num_seqs)"
+        "self._effective_prefill_chunk_size = min(" in prefill_text
+        and "self.PREFILL_CHUNK_SIZE, vllm_config.scheduler_config.max_num_seqs"
         in prefill_text
     )
     assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
