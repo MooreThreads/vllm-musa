@@ -59,7 +59,7 @@ def _candidate_block_scores_kernel(
     stride_start,
     stride_end,
     stride_score,
-    WIDTH: tl.constexpr,
+    width,
     BLOCK_SIZE: tl.constexpr,
     HAS_STARTS: tl.constexpr,
     ROW_REPEAT: tl.constexpr,
@@ -67,7 +67,7 @@ def _candidate_block_scores_kernel(
 ):
     row = tl.program_id(0)
     start = tl.load(starts + row // ROW_REPEAT * stride_start) if HAS_STARTS else 0
-    end = tl.minimum(tl.load(ends + row // ROW_REPEAT * stride_end), WIDTH)
+    end = tl.minimum(tl.load(ends + row // ROW_REPEAT * stride_end), width)
     count = tl.cdiv(tl.maximum(end - start, 0), BLOCK_SIZE)
     if tl.program_id(1) == 0:
         tl.store(counts + row, count)
@@ -134,7 +134,7 @@ def _store_candidate_blocks_kernel(
     stride_column,
     stride_output_row,
     stride_output_col,
-    WIDTH: tl.constexpr,
+    width,
     TOPK: tl.constexpr,
     TILE: tl.constexpr,
 ):
@@ -142,7 +142,7 @@ def _store_candidate_blocks_kernel(
     row = tl.program_id(0)
     slots = tl.arange(0, TILE)
     column = tl.load(columns + row * stride_column + slots, slots < TOPK, other=-1)
-    valid = (slots < TOPK) & (column >= 0) & (column < WIDTH)
+    valid = (slots < TOPK) & (column >= 0) & (column < width)
     value = tl.load(scores + row * stride_score + column, valid, other=-float("inf"))
     selected = tl.where(valid & (value != -float("inf")), column, 2147483647).to(
         tl.int32
@@ -281,7 +281,7 @@ def _paged_candidate_mqa_kernel(
     HAS_REQUESTS: tl.constexpr,
     NUM_PAGES: tl.constexpr,
     TABLE_WIDTH: tl.constexpr,
-    WIDTH: tl.constexpr,
+    width,
     CACHE_BLOCK: tl.constexpr,
     CANDIDATE_BLOCK: tl.constexpr,
     NUM_CANDIDATES: tl.constexpr,
@@ -293,9 +293,9 @@ def _paged_candidate_mqa_kernel(
     row = tl.program_id(0)
     length = tl.load(lengths + row * stride_length)
     if SPARSE and FUSE_BOUNDS:
-        visible_width = WIDTH
+        visible_width = width
         if IDENTITY_WHEN_FULL:
-            visible_width = tl.minimum(length, WIDTH)
+            visible_width = tl.minimum(length, width)
             if tl.program_id(1) == 0:
                 tl.store(ends + row * stride_end, visible_width)
         elif tl.program_id(1) == 0:
@@ -311,14 +311,14 @@ def _paged_candidate_mqa_kernel(
                 tl.max(tl.where(valid, slots + 1, 0), 0) * CANDIDATE_BLOCK,
             )
     else:
-        visible_width = tl.minimum(tl.load(ends + row * stride_end), WIDTH)
+        visible_width = tl.minimum(tl.load(ends + row * stride_end), width)
     if tl.program_id(1) * TILE >= visible_width:
         return
     cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
     if SPARSE:
         block = tl.load(
             candidates + row * NUM_CANDIDATES + cols // CANDIDATE_BLOCK,
-            cols < WIDTH,
+            cols < width,
             other=-1,
         )
         token = tl.where(
@@ -326,7 +326,7 @@ def _paged_candidate_mqa_kernel(
         )
     else:
         token = cols
-    valid = (cols < WIDTH) & (token >= 0) & (token < length)
+    valid = (cols < width) & (token >= 0) & (token < length)
     valid = valid & (token // CACHE_BLOCK < TABLE_WIDTH)
     result = tl.full((TILE,), -float("inf"), tl.float32)
     if tl.sum(valid.to(tl.int32), 0) > 0:
@@ -364,7 +364,7 @@ def _paged_candidate_mqa_kernel(
         weight = tl.load(weights + row * stride_weight + heads * stride_weight_head)
         result = tl.sum(tl.maximum(score, 0.0) * weight[None, :], 1) * scales
         result = tl.where(valid, result, -float("inf"))
-    tl.store(logits + row * stride_logits + cols, result, cols < WIDTH)
+    tl.store(logits + row * stride_logits + cols, result, cols < width)
 
 
 @triton.jit
@@ -393,7 +393,7 @@ def _paged_grouped_mqa_kernel(
     TABLE_IS_EXPANDED: tl.constexpr,
     NUM_PAGES: tl.constexpr,
     TABLE_WIDTH: tl.constexpr,
-    WIDTH: tl.constexpr,
+    width,
     CACHE_BLOCK: tl.constexpr,
     NUM_HEADS: tl.constexpr,
     HEAD_DIM: tl.constexpr,
@@ -408,7 +408,7 @@ def _paged_grouped_mqa_kernel(
             cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
             for row in range(tl.maximum(group_end - row_offset, 0), rows):
                 tl.store(
-                    logits + row * stride_logits_row + cols, -float("inf"), cols < WIDTH
+                    logits + row * stride_logits_row + cols, -float("inf"), cols < width
                 )
     else:
         group_start = req * REQUEST_REPEAT
@@ -421,7 +421,7 @@ def _paged_grouped_mqa_kernel(
     max_len = tl.zeros((), dtype=tl.int32)
     for row in range(first, stop):
         max_len = tl.maximum(max_len, tl.load(lengths + row * stride_length))
-    max_len = tl.minimum(max_len, WIDTH)
+    max_len = tl.minimum(max_len, width)
     if tl.program_id(1) * TILE >= max_len:
         return
     cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
@@ -472,7 +472,7 @@ def _paged_grouped_mqa_kernel(
                 score = tl.sum(keys.to(tl.float32) * q[None, :].to(tl.float32), 1)
                 result += tl.maximum(score, 0.0) * w
         result = tl.where(row_valid, result * scales, -float("inf"))
-        tl.store(logits + row * stride_logits_row + cols, result, cols < WIDTH)
+        tl.store(logits + row * stride_logits_row + cols, result, cols < width)
 
 
 @triton.jit
@@ -484,7 +484,7 @@ def _remap_candidate_topk_kernel(
     stride_column,
     stride_output,
     stride_logits,
-    WIDTH: tl.constexpr,
+    width,
     NUM_CANDIDATES: tl.constexpr,
     CANDIDATE_BLOCK: tl.constexpr,
     TOPK: tl.constexpr,
@@ -494,7 +494,7 @@ def _remap_candidate_topk_kernel(
     row = tl.program_id(0)
     slots = tl.arange(0, TILE)
     column = tl.load(columns + row * stride_column + slots, slots < TOPK, other=-1)
-    valid = (slots < TOPK) & (column >= 0) & (column < WIDTH)
+    valid = (slots < TOPK) & (column >= 0) & (column < width)
     if SPARSE:
         block = tl.load(
             candidates + row * NUM_CANDIDATES + column // CANDIDATE_BLOCK,
@@ -746,7 +746,7 @@ def try_grouped_decode_logits(
         TABLE_IS_EXPANDED=block_table.shape[0] == total_rows,
         NUM_PAGES=cache.shape[0],
         TABLE_WIDTH=block_table.shape[1],
-        WIDTH=width,
+        width=width,
         CACHE_BLOCK=cache.shape[1],
         NUM_HEADS=query.shape[1],
         HEAD_DIM=query.shape[2],

@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/flashmla.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/flashmla.py.patch
 ---
- vllm/models/deepseek_v4/nvidia/flashmla.py | 52 +++++++++++++++++++---
- 1 file changed, 46 insertions(+), 6 deletions(-)
+ vllm/models/deepseek_v4/nvidia/flashmla.py | 61 +++++++++++++++++++---
+ 1 file changed, 53 insertions(+), 8 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/flashmla.py b/vllm/models/deepseek_v4/nvidia/flashmla.py
-index 0ae0d87a14..79eb5e4ac0 100644
+index 0ae0d87a14..03adf46779 100644
 --- a/vllm/models/deepseek_v4/nvidia/flashmla.py
 +++ b/vllm/models/deepseek_v4/nvidia/flashmla.py
 @@ -4,7 +4,13 @@
@@ -52,7 +52,7 @@ index 0ae0d87a14..79eb5e4ac0 100644
  
  
  class DeepseekSparseSWAFlashMLABackend(DeepseekSparseSWABackend):
-@@ -54,9 +58,12 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -54,9 +58,17 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
      backend_cls = DeepseekV4FlashMLABackend
      swa_backend_cls = DeepseekSparseSWAFlashMLABackend
  
@@ -64,10 +64,24 @@ index 0ae0d87a14..79eb5e4ac0 100644
 +        self._allow_sparse_direct_out = (
 +            current_platform.is_musa() and self.padded_heads == 64
 +        )
++        # MUSA: num_prefills <= max_num_seqs and get_prefill_chunk_plan caps
++        # chunk_size * chunk_M <= _effective_prefill_chunk_size * M.
++        self._effective_prefill_chunk_size = min(
++            self.PREFILL_CHUNK_SIZE, vllm_config.scheduler_config.max_num_seqs
++        )
  
      def _o_proj(self, o: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
          return deep_gemm_fp8_o_proj(
-@@ -206,8 +213,18 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -123,7 +135,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+                 top_k + self.window_size + self.max_image_tokens, 128
+             )
+             current_workspace_manager().get_simultaneous(
+-                ((self.PREFILL_CHUNK_SIZE, M, q.shape[-1]), torch.bfloat16),
++                ((self._effective_prefill_chunk_size, M, q.shape[-1]), torch.bfloat16),
+                 ((self.max_num_batched_tokens, combined_topk), torch.int32),
+                 ((self.max_num_batched_tokens,), torch.int32),
+             )
+@@ -206,8 +218,18 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
                  topk_indices = attn_metadata.c128a_global_decode_topk_indices
                  topk_lens = attn_metadata.c128a_decode_topk_lens
  
@@ -86,7 +100,16 @@ index 0ae0d87a14..79eb5e4ac0 100644
  
          # We treat queries in the same seq as different queries
          # and later we only attend by generated indices.
-@@ -355,6 +372,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -309,7 +331,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+             top_k = 0
+         chunk_plan = swa_metadata.get_prefill_chunk_plan(
+             compress_ratio=self.compress_ratio,
+-            prefill_chunk_size=self.PREFILL_CHUNK_SIZE,
++            prefill_chunk_size=self._effective_prefill_chunk_size,
+         )
+         assert chunk_plan, "prefill chunk plan must be non-empty when num_prefills > 0"
+         workspace_manager = current_workspace_manager()
+@@ -355,6 +377,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
              query_end = (
                  query_start_loc_cpu[num_decodes + chunk_end] - prefill_token_base
              )
@@ -115,7 +138,7 @@ index 0ae0d87a14..79eb5e4ac0 100644
              combined_indices_out = combined_indices_out[: query_end - query_start]
              combined_lens_out = combined_lens_out[: query_end - query_start]
  
-@@ -395,4 +434,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -395,4 +439,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
                  attn_sink=self.attn_sink,
                  topk_length=combined_lens,
                  out=output[query_start:query_end],

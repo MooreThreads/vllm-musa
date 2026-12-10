@@ -2,14 +2,19 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import contextlib
+import math
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+from vllm.utils.math_utils import round_up
 
 from vllm_musa.utils.graph import is_current_stream_capturing
+
+if TYPE_CHECKING:
+    from vllm.v1.worker.workspace import WorkspaceManager
 
 logger = init_logger(__name__)
 
@@ -262,18 +267,179 @@ def shared_global_topk(
     return result
 
 
+def get_prefill_workspace(
+    workspace_manager: "WorkspaceManager",
+    max_num_batched_tokens: int,
+    combined_topk: int,
+    kv_shape: tuple[int, int, int],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Place prefill indices and lengths at the front and KV at the workspace tail."""
+    idx_dtype = torch.int32
+    kv_dtype = torch.bfloat16
+    indices_bytes = max_num_batched_tokens * combined_topk * idx_dtype.itemsize
+    lens_bytes = max_num_batched_tokens * idx_dtype.itemsize
+    kv_bytes = math.prod(kv_shape) * kv_dtype.itemsize
+    tail_pad_bytes = max(
+        0,
+        workspace_manager.current_workspace_usable_bytes()
+        - round_up(indices_bytes, 256)
+        - round_up(lens_bytes, 256)
+        - round_up(kv_bytes, 256),
+    )
+    indices, lens, _, kv = workspace_manager.get_simultaneous(
+        ((max_num_batched_tokens, combined_topk), idx_dtype),
+        ((max_num_batched_tokens,), idx_dtype),
+        ((tail_pad_bytes,), torch.uint8),
+        (kv_shape, kv_dtype),
+    )
+    return indices, lens, kv
+
+
+def _tensor_view_signature(
+    tensor: torch.Tensor,
+) -> tuple[torch.device, torch.dtype, int, tuple[int, ...], tuple[int, ...]]:
+    return (
+        tensor.device,
+        tensor.dtype,
+        tensor.data_ptr(),
+        tuple(tensor.shape),
+        tuple(tensor.stride()),
+    )
+
+
+class CompressedPrefixLease:
+    """Zero-allocation lease tracking an unchanged compressed prefix of a KV workspace.
+
+    When multiple attention layers in one forward pass share the same compressed
+    KV source and write into the disjoint slice ``kv[:chunk_size, :chunk_N]``
+    (while SWA gathers overwrite only ``kv[:chunk_size, chunk_N:]``), consumer
+    layers reuse the already-dequantized compressed prefix in place without
+    cloning or D2D copying.
+    """
+
+    def __init__(self) -> None:
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        self._signature: tuple[object, ...] | None = None
+        # Keep the storage behind `_signature`'s `data_ptr()` alive across layers.
+        self._storage_owners: tuple[torch.Tensor, ...] | None = None
+        self._prefix_start_offset: int | None = None
+
+    def refresh(
+        self,
+        key: tuple[str, int, int, int, int],
+        kv_prefix: torch.Tensor,
+        populate: Callable[[torch.Tensor], None],
+        *,
+        source_written: bool = False,
+        capturing: bool = False,
+        prefix_start_offset: int | None = None,
+        intervening_high_water: int = 0,
+    ) -> bool:
+        """Populate ``kv_prefix`` on a miss; return ``True`` when reused in place.
+
+        ``kv_prefix`` must report a non-None byte ``prefix_start_offset`` from the
+        start of the shared ``WorkspaceManager`` buffer; missing introspection fails
+        closed by repopulating. Any intervening ``get_simultaneous`` call whose byte
+        footprint stays at or below ``prefix_start_offset`` leaves ``kv_prefix``
+        untouched in place.
+        """
+        if capturing:
+            self.invalidate()
+            populate(kv_prefix)
+            return False
+        signature = (key, _tensor_view_signature(kv_prefix))
+        region_untouched = prefix_start_offset is not None and (
+            self._prefix_start_offset == prefix_start_offset
+            and intervening_high_water <= prefix_start_offset
+        )
+        if not source_written and region_untouched and self._signature == signature:
+            return True
+        self.invalidate()
+        populate(kv_prefix)
+        self._signature = signature
+        self._storage_owners = (kv_prefix,)
+        self._prefix_start_offset = prefix_start_offset
+        return False
+
+
+def invalidate_prefill_compressed_kv_lease() -> None:
+    """Invalidate the active forward pass's in-place compressed KV prefix lease."""
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    if not is_forward_context_available():
+        return
+    context = get_forward_context()
+    lease = getattr(context, "_musa_prefill_compressed_kv_lease", None)
+    if lease is not None:
+        lease.invalidate()
+
+
+def _consume_workspace_intervening_high_water(
+    mgr: Any, kv_prefix: torch.Tensor
+) -> tuple[int | None, int]:
+    """Read and reset ``mgr.consume_intervening_high_water(kv_prefix)`` when
+    available; return ``(None, 0)`` so ``CompressedPrefixLease`` fails closed."""
+    consume = getattr(mgr, "consume_intervening_high_water", None)
+    if not callable(consume):
+        return None, 0
+    return consume(kv_prefix)
+
+
 def shared_prefill_compressed_kv_gather(
     key: tuple[str, int, int, int, int],
     kv_prefix: torch.Tensor,
     populate: Callable[[torch.Tensor], None],
+    *,
+    in_place_reuse: bool = False,
+    source_written: bool = False,
+    prefix_start_offset: int | None = None,
+    intervening_high_water: int = 0,
 ) -> None:
-    """Reuse compressed KV chunks that fit in the current source's byte budget."""
+    """Reuse compressed KV across same-source consumer layers.
+
+    When ``in_place_reuse=True`` (e.g. a single-chunk prefill step where no
+    intervening layer overwrites the workspace region holding ``kv_prefix``),
+    reuses ``kv_prefix`` in place via ``CompressedPrefixLease`` with zero extra
+    allocation and zero D2D copy. Otherwise falls back to the byte-budgeted
+    clone cache for multi-chunk prefill steps.
+    """
     from vllm.forward_context import get_forward_context, is_forward_context_available
 
     if kv_prefix.numel() == 0 or not is_forward_context_available():
         populate(kv_prefix)
         return
     context = get_forward_context()
+    if in_place_reuse:
+        if prefix_start_offset is None:
+            from vllm.v1.worker.workspace import (
+                current_workspace_manager,
+                is_workspace_manager_initialized,
+            )
+
+            if is_workspace_manager_initialized():
+                prefix_start_offset, intervening_high_water = (
+                    _consume_workspace_intervening_high_water(
+                        current_workspace_manager(), kv_prefix
+                    )
+                )
+        lease = getattr(context, "_musa_prefill_compressed_kv_lease", None)
+        if lease is None:
+            lease = CompressedPrefixLease()
+            context._musa_prefill_compressed_kv_lease = lease
+        lease.refresh(
+            key,
+            kv_prefix,
+            populate,
+            source_written=source_written,
+            capturing=is_current_stream_capturing(),
+            prefix_start_offset=prefix_start_offset,
+            intervening_high_water=intervening_high_water,
+        )
+        return
+
+    invalidate_prefill_compressed_kv_lease()
     cached = getattr(context, "_musa_prefill_compressed_kv", None)
     source = key[0]
     if cached is None or cached[0] != source:
