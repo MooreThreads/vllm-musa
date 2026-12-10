@@ -84,7 +84,11 @@ Engine (`mooncake.engine`) and the Store bindings (`mooncake.store`); no
 MUSA-specific constructor rebind is required. Use Mooncake's official
 `MC_TE_FILTERS` HCA allow-list for RDMA selection. The old
 `MOONCAKE_RDMA_DEVICES` variable is only a deprecated compatibility alias, and
-never overrides an explicitly set `MC_TE_FILTERS`.
+never overrides an explicitly set `MC_TE_FILTERS`. Mooncake's own default
+`MC_SLICE_SIZE` (64 KiB) throttles long-context KV hand-off, so vLLM-MUSA
+raises it to 1 MiB when the variable is unset; see
+`examples/disaggregated/disaggregated_serving/README.md` for the measurements and for how to
+override it.
 
 ### `utils/` – Utilities
 
