@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/cudagraph_utils.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/gpu/cudagraph_utils.py.patch
 ---
- vllm/v1/worker/gpu/cudagraph_utils.py | 22 +++++++++++++++++++++-
- 1 file changed, 21 insertions(+), 1 deletion(-)
+ vllm/v1/worker/gpu/cudagraph_utils.py | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index 73be62319a..d3747df128 100644
+index 73be62319a..fbcf1f8616 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -78,6 +78,7 @@ class BatchExecutionDescriptor:
@@ -48,29 +48,28 @@ index 73be62319a..d3747df128 100644
              descs.sort(key=lambda d: d.num_tokens, reverse=True)
              self._capture_descs[mode] = descs
  
-@@ -589,6 +597,13 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -589,6 +597,10 @@ class ModelCudaGraphManager(CudaGraphManager):
          varlen_decode: bool = False,
          ubatch_runner: "UBatchRunner | None" = None,
      ):
-+        threshold = 0
-+        if current_platform.is_musa():
-+            from vllm_musa.optimization_contract.policy import (
-+                sparse_indexer_context_threshold,
-+            )
++        from vllm_musa.optimization_contract.policy import (
++            sparse_indexer_context_threshold,
++        )
 +
-+            threshold = sparse_indexer_context_threshold(vllm_config)
          super().__init__(
              vllm_config,
              device,
-@@ -597,6 +612,7 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -597,6 +609,9 @@ class ModelCudaGraphManager(CudaGraphManager):
              lora_capture_cases=lora_capture_cases,
              varlen_decode=varlen_decode,
              ubatch_runner=ubatch_runner,
-+            sparse_indexer_context_threshold=threshold,
++            sparse_indexer_context_threshold=sparse_indexer_context_threshold(
++                vllm_config
++            ),
          )
          self.hidden_states: torch.Tensor | None = None
          self.aux_hidden_states: list[torch.Tensor] = []
-@@ -733,11 +749,15 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -733,11 +748,15 @@ class ModelCudaGraphManager(CudaGraphManager):
  
              def forward_fn(cg_mode: CUDAGraphMode) -> None:
                  batch_descriptor = None
