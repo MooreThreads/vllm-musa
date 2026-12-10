@@ -210,6 +210,57 @@ def test_materialized_prefill_and_decode_reject_non_block64_cache(block_size):
     )
 
 
+def test_block128_prefill_fp8_mqa_topk_matches_torch(musa_torch):
+    from vllm.model_executor.layers import sparse_attn_indexer as indexer
+
+    torch = musa_torch
+    block_size, head_dim, heads, topk = 128, 128, 32, 8
+    # Physical pages store all K bytes followed by all FP32 scales.
+    pos = torch.arange(2 * block_size)
+    gain = (1 << (pos // 64)).float()
+    keys = torch.zeros(2 * block_size, head_dim)
+    keys[:, 0] = gain
+    # The dequantized scores are a permutation of 1..256, all exact in BF16.
+    scales = ((67 * pos) % 256 + 1) / gain
+    pages = torch.cat(
+        (
+            keys.to(torch.float8_e4m3fn).view(torch.uint8).reshape(2, -1),
+            scales.view(torch.uint8).reshape(2, -1),
+        ),
+        dim=1,
+    )
+    cache = pages.reshape(2, block_size, head_dim + 4).to("musa")
+    block_table = torch.tensor([[1, 0]], dtype=torch.int32, device="musa")
+    starts = block_table.new_tensor([0, 60, 125])
+    ends = block_table.new_tensor([120, 230, 130])
+    cu_lens = block_table.new_tensor([0, 230])
+    chunk = SimpleNamespace(
+        block_table=block_table,
+        cu_seq_lens=cu_lens,
+        cu_seqlen_ks=starts,
+        cu_seqlen_ke=ends,
+    )
+    rows = starts.numel()
+    q = torch.ones(rows, heads, head_dim, dtype=torch.float8_e4m3fn, device="cpu").to(
+        "musa"
+    )
+    weights = torch.full((rows, heads), 1 / heads, dtype=torch.float32, device="musa")
+    actual = starts.new_full((rows, topk), -2)
+    expected = starts.new_full((rows, topk), -1)
+
+    assert indexer._musa_try_fill_prefill_topk_from_fp8_mqa_logits(
+        q, cache, weights, chunk, actual, topk, head_dim
+    )
+    k = indexer._musa_gather_indexer_fp8_cache(cache, block_table, cu_lens, head_dim)
+    indexer._musa_fill_topk_rows_from_indexer_logits(
+        q.float(), k, weights, starts, ends, expected, topk
+    )
+    # The top-k contract is a set of window-local indices with -1 padding.
+    assert torch.equal(
+        actual.cpu().sort(dim=1).values, expected.cpu().sort(dim=1).values
+    )
+
+
 def test_decode_only_short_prefill_falls_back_to_native():
     import numpy as np
 
