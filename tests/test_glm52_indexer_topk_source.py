@@ -182,7 +182,6 @@ def test_musa_native_inserts_cache_before_exact_shortcut(
     platform = SimpleNamespace(
         **{f"is_{name}": (lambda: False) for name in ("cuda", "xpu", "rocm", "cpu")},
         is_musa=lambda: True,
-        is_out_of_tree=lambda: True,
     )
     namespace = dict(
         os=os,

@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/v1/worker/gpu/cudagraph_utils.py.patch
  1 file changed, 21 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index 73be62319a..ea0cfe3a4d 100644
+index 73be62319a..d3747df128 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -78,6 +78,7 @@ class BatchExecutionDescriptor:
@@ -53,7 +53,7 @@ index 73be62319a..ea0cfe3a4d 100644
          ubatch_runner: "UBatchRunner | None" = None,
      ):
 +        threshold = 0
-+        if current_platform.is_out_of_tree() and current_platform.is_musa():
++        if current_platform.is_musa():
 +            from vllm_musa.optimization_contract.policy import (
 +                sparse_indexer_context_threshold,
 +            )
