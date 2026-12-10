@@ -6,38 +6,99 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch
 ---
- .../layers/fused_moe/experts/deep_gemm_moe.py          | 10 ++++++++--
- 1 file changed, 8 insertions(+), 2 deletions(-)
+ .../layers/fused_moe/experts/deep_gemm_moe.py | 61 ++++++++++++++-----
+ 1 file changed, 47 insertions(+), 14 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-index 0eef7a8335..7f593a96df 100644
+index 0eef7a8335..799dec7046 100644
 --- a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-@@ -402,9 +402,12 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+@@ -371,6 +371,10 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+             )
+             and activation in (MoEActivation.SILU, MoEActivation.SWIGLUOAI_UNINTERLEAVE)
+         )
++        threshold = self.moe_config.per_expert_gemm_token_threshold
++        use_per_expert = (
++            threshold is not None and not self.mxfp8 and topk_ids.size(0) > threshold
++        )
+         a1q, a1q_scale, grouped_layout, inv_perm, align_used = deepgemm_moe_permute(
+             aq=a1q,
+             aq_scale=a1q_scale,
+@@ -383,6 +387,7 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+             # FP8-block keeps the default (128) alignment.
+             block_size=self.block_shape[1] if self.mxfp8 else None,
+             use_psum_layout=use_psum_layout,
++            use_expert_counts=use_per_expert,
+         )
+         assert a1q.size(0) == M_sum
+ 
+@@ -402,13 +407,28 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
          # under cudagraph replay.
          with mk_alignment_scope(align_used):
              mm1_out = _resize_cache(workspace2, (M_sum, N))
+-            m_grouped_fp8_gemm_nt_contiguous(
+-                (a1q, a1q_scale),
+-                (w1, self.w1_scale),
+-                mm1_out,
+-                grouped_layout,
+-                **gemm_kwargs,
+-            )
 +            # MUSA mate ragged_moe_gemm_8bit asserts scale tensors are contiguous.
 +            a1q_scale = a1q_scale.contiguous()
 +            w1_scale = self.w1_scale.contiguous()
-             m_grouped_fp8_gemm_nt_contiguous(
-                 (a1q, a1q_scale),
--                (w1, self.w1_scale),
-+                (w1, w1_scale),
-                 mm1_out,
-                 grouped_layout,
-                 **gemm_kwargs,
-@@ -423,9 +426,12 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
++            if use_per_expert:
++                from mate.gemm import ragged_m_moe_gemm_8bit
++
++                ragged_m_moe_gemm_8bit(
++                    (a1q, a1q_scale),
++                    (w1, w1_scale),
++                    grouped_layout,
++                    mm1_out,
++                    gemm_mode="per_expert",
++                    backend="mubin",
++                )
++            else:
++                m_grouped_fp8_gemm_nt_contiguous(
++                    (a1q, a1q_scale),
++                    (w1, w1_scale),
++                    mm1_out,
++                    grouped_layout,
++                    **gemm_kwargs,
++                )
+ 
+             activation_out_dim = self.adjust_N_for_activation(N, activation)
+             quant_out = _resize_cache(
+@@ -423,13 +443,26 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
              )
  
              mm2_out = _resize_cache(workspace2, (M_sum, K))
+-            m_grouped_fp8_gemm_nt_contiguous(
+-                (a2q, a2q_scale),
+-                (w2, self.w2_scale),
+-                mm2_out,
+-                grouped_layout,
+-                **gemm_kwargs,
+-            )
 +            # MUSA mate ragged_moe_gemm_8bit asserts scale tensors are contiguous.
 +            a2q_scale = a2q_scale.contiguous()
 +            w2_scale = self.w2_scale.contiguous()
-             m_grouped_fp8_gemm_nt_contiguous(
-                 (a2q, a2q_scale),
--                (w2, self.w2_scale),
-+                (w2, w2_scale),
-                 mm2_out,
-                 grouped_layout,
-                 **gemm_kwargs,
++            if use_per_expert:
++                ragged_m_moe_gemm_8bit(
++                    (a2q, a2q_scale),
++                    (w2, w2_scale),
++                    grouped_layout,
++                    mm2_out,
++                    gemm_mode="per_expert",
++                    backend="mubin",
++                )
++            else:
++                m_grouped_fp8_gemm_nt_contiguous(
++                    (a2q, a2q_scale),
++                    (w2, w2_scale),
++                    mm2_out,
++                    grouped_layout,
++                    **gemm_kwargs,
++                )
+ 
+         if apply_router_weight_on_input:
+             topk_weights = torch.ones_like(topk_weights)

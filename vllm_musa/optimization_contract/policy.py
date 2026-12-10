@@ -168,6 +168,23 @@ def prefers_feature(vllm_config: Any, feature: OptimizationFeature) -> bool:
     return resolve_optimization_contract(vllm_config).prefers(feature)
 
 
+def per_expert_fp8_gemm_token_threshold() -> int | None:
+    from vllm.compilation.backends import model_tag
+    from vllm.config import get_current_vllm_config_or_none
+    from vllm.platforms import current_platform
+
+    config = get_current_vllm_config_or_none()
+    if (
+        config is not None
+        and config.kernel_config.enable_moe_per_expert_gemm
+        and model_tag == "backbone"
+        and prefers_feature(config, OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
+        and current_platform.is_device_capability(31)
+    ):
+        return config.kernel_config.moe_per_expert_gemm_token_threshold
+    return None
+
+
 def deepseek_v4_mtp_car_graph_guard_enabled(vllm_config: Any) -> bool:
     """Guard eligible DSV4 MTP graph CAR even when no arena plan exists."""
     return resolve_optimization_contract(vllm_config).supports(
