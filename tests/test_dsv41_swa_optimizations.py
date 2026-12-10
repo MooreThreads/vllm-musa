@@ -259,18 +259,17 @@ def test_shared_prefill_compressed_kv_queries_workspace_manager_high_water(
         mgr = current_workspace_manager()
         # Reserve 2048 bytes in the workspace slot.
         mgr.get_simultaneous(((2048,), torch.uint8))
+        mgr.lock()
         populate = Mock()
         key = ("src", 1, 0, 1, 4)
 
         def step(source_written: bool, fill_value: float) -> torch.Tensor:
-            usable = mgr.current_workspace_usable_bytes()
-            kv_bytes = 256
-            pad = usable - kv_bytes - 256
-            _, _, kv = mgr.get_simultaneous(
-                ((64,), torch.int32),
-                ((pad,), torch.uint8),
-                ((1, 8, 16), torch.bfloat16),
+            indices, lens, kv = flashmla.get_prefill_workspace(
+                mgr, max_num_batched_tokens=3, combined_topk=23, kv_shape=(1, 7, 16)
             )
+            # Aligned sizes are 512 B for indices, 256 B for lens and 256 B for KV.
+            assert lens.data_ptr() - indices.data_ptr() == 512
+            assert kv.data_ptr() - indices.data_ptr() == 1792
             prefix = kv[:, :4]
             populate.side_effect = lambda view: view.fill_(fill_value)
             flashmla.shared_prefill_compressed_kv_gather(
@@ -607,7 +606,7 @@ def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() ->
         in prefill_text
     )
     assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
-    assert "workspace_manager.current_workspace_usable_bytes()" in prefill_text
+    assert "combined_lens_out, kv = get_prefill_workspace(" in prefill_text
     assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
     assert "if current_platform.is_rocm() or current_platform.is_musa()" in prefill_text
 

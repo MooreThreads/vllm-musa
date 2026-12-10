@@ -2,14 +2,19 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import contextlib
+import math
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+from vllm.utils.math_utils import round_up
 
 from vllm_musa.utils.graph import is_current_stream_capturing
+
+if TYPE_CHECKING:
+    from vllm.v1.worker.workspace import WorkspaceManager
 
 logger = init_logger(__name__)
 
@@ -260,6 +265,34 @@ def shared_global_topk(
         result = compute()
         results[key] = result
     return result
+
+
+def get_prefill_workspace(
+    workspace_manager: "WorkspaceManager",
+    max_num_batched_tokens: int,
+    combined_topk: int,
+    kv_shape: tuple[int, int, int],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Place prefill indices and lengths at the front and KV at the workspace tail."""
+    idx_dtype = torch.int32
+    kv_dtype = torch.bfloat16
+    indices_bytes = max_num_batched_tokens * combined_topk * idx_dtype.itemsize
+    lens_bytes = max_num_batched_tokens * idx_dtype.itemsize
+    kv_bytes = math.prod(kv_shape) * kv_dtype.itemsize
+    tail_pad_bytes = max(
+        0,
+        workspace_manager.current_workspace_usable_bytes()
+        - round_up(indices_bytes, 256)
+        - round_up(lens_bytes, 256)
+        - round_up(kv_bytes, 256),
+    )
+    indices, lens, _, kv = workspace_manager.get_simultaneous(
+        ((max_num_batched_tokens, combined_topk), idx_dtype),
+        ((max_num_batched_tokens,), idx_dtype),
+        ((tail_pad_bytes,), torch.uint8),
+        (kv_shape, kv_dtype),
+    )
+    return indices, lens, kv
 
 
 def _tensor_view_signature(
