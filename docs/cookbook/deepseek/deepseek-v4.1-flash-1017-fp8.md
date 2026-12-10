@@ -114,7 +114,7 @@ export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
 | `--max-num-seqs` | `16` | `1` | Single-sequence 1M budget (clamps the sparse-prefill workspace to 1 slice) |
 | `--max-num-batched-tokens` | `8192` | `4096` | Bounded chunked-prefill batch size within 80 GiB |
 | `--gpu-memory-utilization 0.935` | `0.935` | Replace with `--kv-cache-memory 2415919104` | Explicitly reserves 2.25 GiB FP8 KV cache (~1.19M tokens) while leaving >2 GiB runtime activation headroom |
-| `--compilation-config` | `max_cudagraph_capture_size: 80`, `sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":5,"cudagraph_capture_sizes":[4,5],"cudagraph_copy_inputs":false}'` | Captures only the single-request Fixed-4 decode graphs (`[4, 5]` tokens) |
+| `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":5,"cudagraph_capture_sizes":[4,5],"cudagraph_copy_inputs":false}'` | Captures only the single-request Fixed-4 decode graphs (`[4, 5]` tokens) |
 
 ## Verify the endpoint
 

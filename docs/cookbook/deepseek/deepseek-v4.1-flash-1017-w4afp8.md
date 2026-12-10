@@ -113,9 +113,9 @@ export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
 | Parameter | Default (135K) | 1M override | Notes |
 |---|---|---|---|
 | `--max-model-len` | `135168` | `1048576` | Full 1M context window |
-| `--max-num-seqs` | `16` | `4` | Up to 4 concurrent sequences (or `1` for single-stream 1M evaluation) |
+| `--max-num-seqs` | `16` | `4` | Up to 4 concurrent sequences (`min(4, max_num_seqs) == 4` keeps the 4-slice workspace reservation; use `1` to shrink it for single-stream runs) |
 | `--gpu-memory-utilization` | `0.935` | `0.90` | Allocates ~26.3 GiB FP8 KV cache (~12.5M tokens) while leaving headroom for 1M sparse-prefill workspace (`--max-num-batched-tokens 8192` remains unchanged) |
-| `--compilation-config` | `max_cudagraph_capture_size: 80`, `sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Matches Fixed-4 decode graph capture sizes up to 4 sequences (`5 * max_num_seqs = 20`) |
+| `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Matches Fixed-4 decode graph capture sizes up to 4 sequences (`5 * max_num_seqs = 20`) |
 
 ## Verify the endpoint
 
