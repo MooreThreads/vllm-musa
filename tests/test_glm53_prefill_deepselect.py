@@ -152,6 +152,64 @@ def test_prefill_routes_current_tile(mode, backend, start, leaf):
     np.testing.assert_array_equal(output, [[-1, -1], [7, 7], [7, 7]])
 
 
+@pytest.mark.parametrize("block_size", [32, 128, 256])
+def test_materialized_prefill_and_decode_reject_non_block64_cache(block_size):
+    import numpy as np
+
+    source = Path(__file__).resolve().parents[1] / (
+        "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+    )
+    helpers = {
+        "_musa_try_fill_prefill_topk_from_materialized_logits",
+        "_musa_try_fill_decode_topk_from_materialized_logits",
+    }
+    nodes = [
+        node
+        for node in ast.parse(source.read_text()).body
+        if getattr(node, "name", None) in helpers
+    ]
+    namespace = dict(
+        torch=SimpleNamespace(
+            Tensor=np.ndarray,
+            int32=np.int32,
+            bfloat16=np.float16,
+        ),
+        ExactIndexerMaterializationMode=ExactIndexerMaterializationMode,
+        _musa_indexer_logits_width=lambda w: w,
+    )
+    exec(compile(ast.Module(nodes, []), str(source), "exec"), namespace)
+    offsets = MagicMock()
+    offsets.numel.return_value = 2
+    chunk = SimpleNamespace(
+        num_reqs=1,
+        total_seq_lens=128,
+        cu_seqlen_ks=offsets,
+        cu_seqlen_ke=offsets,
+    )
+    q = np.empty((2, 32, 128), dtype=np.int8)
+    kv = np.empty((4, block_size, 132), dtype=np.uint8)
+    w = np.empty((2, 32), dtype=np.float32)
+    out = np.empty((2, 64), dtype=np.int32)
+    decode_meta = SimpleNamespace(
+        schedule_metadata=object(),
+        seq_lens=np.array([[10], [20]], dtype=np.int32),
+        block_table=np.zeros((2, 4), dtype=np.int32),
+    )
+    assert not namespace["_musa_try_fill_prefill_topk_from_materialized_logits"](
+        q, kv, w, chunk, out, 64, ExactIndexerMaterializationMode.STANDARD
+    )
+    assert not namespace["_musa_try_fill_decode_topk_from_materialized_logits"](
+        q,
+        kv,
+        w,
+        decode_meta,
+        out,
+        64,
+        256,
+        ExactIndexerMaterializationMode.STANDARD,
+    )
+
+
 def test_decode_only_short_prefill_falls_back_to_native():
     import numpy as np
 
