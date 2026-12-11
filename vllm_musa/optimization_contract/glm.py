@@ -40,6 +40,11 @@ def resolve_glm_contract(
         preferred.add(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
         if execution.decode_context_parallel_size == 1 and not execution.enable_dbo:
             preferred.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+        if (
+            execution.decode_context_parallel_size == 1
+            and execution.prefill_context_parallel_size == 1
+        ):
+            preferred.add(OptimizationFeature.SPARSE_MLA_SHARD_Q)
 
     return MusaOptimizationContract(
         model=model,

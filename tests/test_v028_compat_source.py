@@ -5,6 +5,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_pp_transport_has_no_model_specific_topk_policy() -> None:
+    upstream = ROOT / "third_party" / "vllm" / "vllm"
+    for module in [
+        "distributed/parallel_state.py",
+        "distributed/stateless_coordinator.py",
+        "v1/worker/gpu_worker.py",
+        "v1/worker/gpu_model_runner.py",
+    ]:
+        source = (upstream / module).read_text()
+        for retired in [
+            "whole_rows",
+            "pp_send_all_gather_tensors",
+            "pp_recv_all_gather_tensors",
+        ]:
+            assert retired not in source, f"{module} still contains {retired}"
+
+
 def test_triton_gluon_is_optional_for_musa_triton_32() -> None:
     source = (
         ROOT / "third_party" / "vllm" / "vllm" / "triton_utils" / "__init__.py"
@@ -354,7 +371,7 @@ MUSA_SYNC_TOOL = ROOT / "tools" / "musa_sync.py"
 MODULE_DRIFT_DIR = ROOT / "vllm_musa" / "patches" / "module-drift"
 
 
-def test_mla_drift_tripwire_matches_its_two_sources() -> None:
+def test_mla_drift_tripwire_matches_its_two_sources(tmp_path) -> None:
     """The stored cat-4a tripwire must equal the diff of its two pinned inputs.
 
     `tools/musa_sync.py verify` marks the row `drifted-copy` whenever the stored
@@ -383,7 +400,14 @@ def test_mla_drift_tripwire_matches_its_two_sources() -> None:
     entry = entries[0]
 
     stored = (MODULE_DRIFT_DIR / f"{entry.id}.diff").read_text()
-    recomputed = tool._module_tripwire(ROOT / "third_party" / "vllm", entry)
+    upstream = tmp_path / entry.upstream_path
+    upstream.parent.mkdir(parents=True)
+    pinned = tool._git(
+        tool.WORKDIR, "show", f"{tool._default_target()}:{entry.upstream_path}"
+    )
+    pinned.check_returncode()
+    upstream.write_text(pinned.stdout)
+    recomputed = tool._module_tripwire(tmp_path, entry)
     assert recomputed is not None, f"cannot recompute the {entry.id} tripwire"
     assert stored == recomputed, (
         f"{MODULE_DRIFT_DIR.name}/{entry.id}.diff is stale: it is not the diff of "

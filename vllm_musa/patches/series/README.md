@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **184 patches** (+ **4 upstream entries** in `99-upstream/`)
+Currently **184 patches** (+ **5 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -25,7 +25,7 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
 - `02-models/` (42 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (4 PR entries): multi-file upstream vLLM cherry-picks
+- `99-upstream/` (5 PR entries): multi-file upstream vLLM cherry-picks
   predating `VLLM_COMMIT`, automatically dropped on pin bumps once present
   upstream. `index-cache-dsv4.patch` is the exception: it is a MUSA-context
   port of an upstream PR that is still open, so it carries MUSA-side edits and
@@ -227,4 +227,5 @@ commits directly), then verify with
 | `99-upstream/pp-shared-indexer-topk.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pp-shared-indexer-topk.patch`) |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
+| `99-upstream/sparse-mla-shardq.patch` | `99-upstream` | Partial v0.32 backport of vLLM #63956: public MLA exchange, positions-aware scorer metadata and FlashMLA row/head handling |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation |

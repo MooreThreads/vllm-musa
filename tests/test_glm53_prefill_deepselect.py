@@ -34,7 +34,7 @@ def test_prefill_and_mixed_forward_backend_to_correct_rows(decode_rows):
     chunk = SimpleNamespace(token_start=decode_rows, token_end=len(rows))
     metadata = SimpleNamespace(
         num_prefills=1,
-        prefill=SimpleNamespace(chunks=[chunk]),
+        prefill=SimpleNamespace(chunks=[chunk], shardq_gather_indices=None),
         num_decodes=decode_rows,
         num_decode_tokens=decode_rows,
         decode=object(),
