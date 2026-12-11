@@ -8,6 +8,7 @@ Registers the sparse-MLA backend so the MLA selector can pick it for DSA
 `flash_mla` library.
 """
 
+from dataclasses import dataclass
 from os import getenv
 
 import torch
@@ -176,6 +177,14 @@ def install_hooks() -> None:
 
 @register_backend(AttentionBackendEnum.FLASHMLA_SPARSE)
 class MUSAFlashMLASparseBackend(FlashMLASparseBackend):
+    @staticmethod
+    def get_builder_cls() -> type["MUSAFlashMLASparseMetadataBuilder"]:
+        return MUSAFlashMLASparseMetadataBuilder
+
+    @staticmethod
+    def get_impl_cls() -> type["MUSAFlashMLASparseImpl"]:
+        return MUSAFlashMLASparseImpl
+
     @classmethod
     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
         return capability.major == 3 and is_flashmla_sparse_supported()[0]
@@ -194,3 +203,55 @@ class MUSAFlashMLASparseBackend(FlashMLASparseBackend):
         device_capability: DeviceCapability,
     ) -> str | None:
         return is_flashmla_sparse_supported()[1]
+
+
+@dataclass(kw_only=True)
+class MUSAFlashMLASparseMetadata(_core_sparse.FlashMLASparseMetadata):
+    pp_topk_rows: torch.Tensor | None = None
+
+
+class MUSAFlashMLASparseMetadataBuilder(_core_sparse.FlashMLASparseMetadataBuilder):
+    metadata_cls = MUSAFlashMLASparseMetadata
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        layers = self.vllm_config.compilation_config.static_forward_context
+        self.reads_full_topk = self.use_shardq and any(
+            getattr(layers[name].impl, "reads_full_topk", False)
+            for name in self.layer_names
+        )
+
+    def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
+        metadata = super().build(common_prefix_len, common_attn_metadata, fast_build)
+        plan = metadata.shardq
+        if self.reads_full_topk and plan is not None:
+            plan.attn_metadata.pp_topk_rows = (
+                plan.local_token_ids + plan.num_decode_tokens
+            )
+        return metadata
+
+
+class MUSAFlashMLASparseImpl(_core_sparse.FlashMLASparseImpl):
+    reads_full_topk = False
+
+    def __init__(self, *args, **kwargs):
+        from vllm.distributed import get_tensor_model_parallel_world_size
+
+        super().__init__(*args, **kwargs)
+        self.use_shardq = (
+            self.use_shardq
+            and self.kv_cache_dtype == "fp8_ds_mla"
+            and self.num_heads * get_tensor_model_parallel_world_size() <= 128
+            and self.q_head_size == 576
+        )
+
+    def _forward_fp8_kv_mixed_batch(
+        self, q, kv_c_and_k_pe_cache, topk_indices, attn_metadata, kernel_metadata=None
+    ):
+        if self.reads_full_topk and attn_metadata.pp_topk_rows is not None:
+            topk_indices = self.topk_indices_buffer.index_select(
+                0, attn_metadata.pp_topk_rows
+            )
+        return super()._forward_fp8_kv_mixed_batch(
+            q, kv_c_and_k_pe_cache, topk_indices, attn_metadata, kernel_metadata
+        )

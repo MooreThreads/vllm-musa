@@ -25,6 +25,36 @@ different; see the GLM-5.2 section below.
 | CUDAGraph mode | `FULL_DECODE_ONLY` |
 | Capture sizes | 1, 2, 4, 8 |
 
+## ShardQ for long FP8 KV prefill
+
+On compatible GLM-5 DSA layers, ShardQ assigns prefill query rows to TP ranks.
+The indexer normally scores only its local rows; attention exchanges Q and
+output within the TP group. When a sharing group crosses a pipeline boundary,
+the sending stage gathers each owner's Top-K rows into original token order.
+Replicated rows, including decode, use TP rank zero's ordering. The ordinary
+PP sender partitions this identical table across TP ranks. For a ShardQ step,
+the exporter pads the row count to a TP multiple so each rank sends whole
+rows and the group transfers one padded table in total. The receiver drops
+the trailing padding when it copies the step's input rows, then reads
+its own prefill rows by token ID; decode rows remain head-sharded.
+
+The launch examples below use `auto` KV and do not demonstrate ShardQ. To try
+ShardQ, pass `--kv-cache-dtype fp8` on both stages. Eligible prefill steps use
+ShardQ by default; no enable flag is needed. To compare with ShardQ off, keep
+FP8 KV and the other settings unchanged and add
+`--attention-config '{"sparse_mla_shard_q": false}'` to both stage commands.
+If a command already has `--attention-config`, merge the key into its existing
+JSON object. DeepSelect and prefill schedule reuse keep their own settings.
+
+The tested layout is TP8 with FP8 KV. ShardQ requires TP greater than one,
+PCP1/DCP1, and the FP8 mixed-batch kernel (fewer than 32 query heads per TP
+rank). Full mixed-batch capture is excluded. Enabling DBO does not disable
+ShardQ, but this combination has not been validated on MUSA. Speculative decoding
+does not disqualify the target model; MTP draft layers do not use ShardQ.
+HiSparse uses a separate prefill path that is not yet adapted.
+Steps below the minimum (1024 prefill rows by default) or without a context
+longer than `index_topk` keep the existing attention and indexer policies.
+
 ## Prerequisites
 
 - The checkpoint mounted at `/models/zai-org/GLM-5.3` on both nodes.

@@ -80,6 +80,7 @@ def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+    assert not contract.prefers(OptimizationFeature.SPARSE_MLA_SHARD_Q)
 
 
 @pytest.mark.parametrize(
@@ -170,3 +171,39 @@ def test_per_expert_threshold_requires_eligible_layer(
     }.items():
         monkeypatch.setitem(sys.modules, module, SimpleNamespace(**attrs))
     assert per_expert_fp8_gemm_token_threshold() == expected
+
+
+@pytest.mark.parametrize("dcp", [1, 2])
+@pytest.mark.parametrize("pcp", [1, 2])
+@pytest.mark.parametrize("dbo", [False, True])
+def test_shardq_requires_no_context_parallelism(dcp, pcp, dbo):
+    config = _config()
+    config.parallel_config.decode_context_parallel_size = dcp
+    config.parallel_config.prefill_context_parallel_size = pcp
+    config.parallel_config.enable_dbo = dbo
+    contract = resolve_optimization_contract(config)
+    assert contract.prefers(OptimizationFeature.SPARSE_MLA_SHARD_Q) == (
+        dcp == 1 and pcp == 1
+    )
+
+
+@pytest.mark.parametrize("cache_dtype", ["auto", "fp8", "fp8_ds_mla"])
+def test_shardq_model_preference_defers_runtime_eligibility(cache_dtype):
+    config = _config()
+    config.cache_config.cache_dtype = cache_dtype
+    config.parallel_config.tensor_parallel_size = 4
+    config.model_config.hf_text_config.num_attention_heads = 32
+    config.speculative_config = SimpleNamespace(num_speculative_tokens=2)
+    assert resolve_optimization_contract(config).prefers(
+        OptimizationFeature.SPARSE_MLA_SHARD_Q
+    )
+
+
+@pytest.mark.parametrize("async_scheduling", [False, True])
+def test_shardq_contract_preserves_requested_async_mode(async_scheduling):
+    config = _config()
+    config.cache_config.cache_dtype = "fp8"
+    config.scheduler_config.async_scheduling = async_scheduling
+    assert resolve_optimization_contract(config).prefers(
+        OptimizationFeature.SPARSE_MLA_SHARD_Q
+    )

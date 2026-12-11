@@ -187,3 +187,8 @@ jobs:
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
             tests/test_deepseek_ocr_tokenizer_registry.py
+      - name: Test ShardQ mixed batches and Gloo exchange on CPU
+        env:
+          PYTHONPATH: third_party/vllm
+          SHARDQ_OFFLINE_CPU: '1'
+        run: python -m pytest -v -rs tests/test_sparse_mla_shardq.py
