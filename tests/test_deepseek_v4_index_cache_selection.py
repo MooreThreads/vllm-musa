@@ -139,9 +139,12 @@ def test_ubatching_allows_full_layers_and_plain_runs():
 
 def test_forward_skip_call_sites_survive_in_the_applied_module():
     # The helpers above can stay correct while the wiring that calls them
-    # disappears in a rebase; pin the call sites in the applied source too.
+    # disappears in a rebase; pin every call site by count, so deleting the
+    # guard call or one of the two forward gates fails this case.
     source = Path(attention_module.__file__).read_text()
-    assert "self.skip_topk = _resolve_skip_topk(" in source
-    assert "_validate_index_cache_ubatching(" in source
-    assert "if self.skip_topk:" in source
-    assert "if self.indexer is not None and not self.skip_topk:" in source
+    # One assignment in __init__, one DBO-guard definition plus one call, the
+    # logging branch plus the eager forward gate, and the parallel-input gate.
+    assert source.count("self.skip_topk = _resolve_skip_topk(") == 1
+    assert source.count("_validate_index_cache_ubatching(") == 2
+    assert source.count("if self.skip_topk:") == 2
+    assert source.count("if self.indexer is not None and not self.skip_topk:") == 1
