@@ -1,8 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-repository contract checks for torchada's in-place source porter."""
 
+import importlib.util
 import re
 from pathlib import Path
+
+import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 from tests._series_test_utils import series_patch_files
 
@@ -16,7 +22,6 @@ SUPPORTED_MUSA_STACKS = {
             "torchaudio==2.9.1+musa5.2.0",
             "deep_ep==1.1.0+musa5.2.0torch2.9.1.post1s5000",
         ),
-        "torchada": "torchada==0.1.117",
     },
     "torch==2.11.0.post2+musa5.2.0": {
         "private": (
@@ -25,7 +30,6 @@ SUPPORTED_MUSA_STACKS = {
             "torchaudio==2.11.0.post2+musa5.2.0",
             "deep_ep==1.1.0+musa5.2.0torch2.11.0.post2",
         ),
-        "torchada": "torchada==0.1.117",
     },
     "torch==2.13.0.post1+musa5.2.0": {
         "private": (
@@ -34,7 +38,6 @@ SUPPORTED_MUSA_STACKS = {
             "torchaudio==2.11.0.post2+musa5.2.0",
             "deep_ep==1.1.0+musa5.2.0torch2.13.0.post1",
         ),
-        "torchada": "torchada==0.1.117",
     },
 }
 
@@ -53,9 +56,11 @@ def _declared_musa_stack():
     private_requirements = set(
         (ROOT / "requirements" / "musa_private.txt").read_text().splitlines()
     )
-    common_requirements = set(
-        (ROOT / "requirements" / "common.txt").read_text().splitlines()
-    )
+    common_requirements = [
+        Requirement(line)
+        for raw in (ROOT / "requirements" / "common.txt").read_text().splitlines()
+        if (line := raw.split("#", 1)[0].strip())
+    ]
     return (
         private_requirements,
         common_requirements,
@@ -70,24 +75,12 @@ def test_supported_musa_stack_contract_cases_are_explicit():
         "torch==2.13.0.post1+musa5.2.0",
     }
     assert (
-        SUPPORTED_MUSA_STACKS["torch==2.9.1.post1+musa5.2.0"]["torchada"]
-        == "torchada==0.1.117"
-    )
-    assert (
-        SUPPORTED_MUSA_STACKS["torch==2.11.0.post2+musa5.2.0"]["torchada"]
-        == "torchada==0.1.117"
-    )
-    assert (
         "torchvision==0.24.1.post1+musa5.2.0"
         in SUPPORTED_MUSA_STACKS["torch==2.9.1.post1+musa5.2.0"]["private"]
     )
     assert (
         "torchvision==0.26.0.post2+musa5.2.0"
         in SUPPORTED_MUSA_STACKS["torch==2.11.0.post2+musa5.2.0"]["private"]
-    )
-    assert (
-        SUPPORTED_MUSA_STACKS["torch==2.13.0.post1+musa5.2.0"]["torchada"]
-        == "torchada==0.1.117"
     )
     assert (
         "torchvision==0.28.0.post1+musa5.2.0"
@@ -97,14 +90,53 @@ def test_supported_musa_stack_contract_cases_are_explicit():
         assert _select_musa_stack({torch_pin}) is expected
 
 
-def test_torchada_floor_is_consistent():
+def test_public_musa_dependencies_are_pinned():
     assert '"dependencies"' in (ROOT / "pyproject.toml").read_text()
     private_requirements, common_requirements, expected = _declared_musa_stack()
     assert set(expected["private"]).issubset(private_requirements)
-    assert expected["torchada"] in common_requirements
-    for readme_name in ("README.md", "README_CN.md"):
-        readme = (ROOT / readme_name).read_text()
-        assert "torchada 0.1.117" in readme
+    for package, minimum in (("torchada", "0.1.117"), ("mthreads-ml-py", "2.4.3")):
+        matches = [
+            requirement
+            for requirement in common_requirements
+            if canonicalize_name(requirement.name) == package
+        ]
+        assert len(matches) == 1, f"expected one declaration for {package}"
+        requirement = matches[0]
+        assert requirement.marker is None
+        assert requirement.url is None
+        specifiers = list(requirement.specifier)
+        assert len(specifiers) == 1
+        pin = specifiers[0]
+        assert pin.operator == "==" and "*" not in pin.version, package
+        assert Version(pin.version) >= Version(minimum), package
+
+
+@pytest.mark.parametrize(
+    ("distribution", "module"), [("torchada", "torchada"), ("mthreads-ml-py", "pymtml")]
+)
+def test_public_dependency_verifier_checks_exact_installed_version(
+    monkeypatch, distribution, module
+):
+    spec = importlib.util.spec_from_file_location(
+        "verify_installed_dependencies",
+        ROOT / "docker/verify_installed_dependencies.py",
+    )
+    assert spec is not None and spec.loader is not None
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    # The other cohort entries include TileLang's pin from installed MATE metadata.
+    monkeypatch.setattr(verifier, "mate_pin", lambda _: "0.1.0")
+    pinned = verifier.requirement_prefix(distribution)
+    assert (distribution, module, pinned) in verifier.expected()
+    imported = []
+    monkeypatch.setattr(verifier.importlib, "import_module", imported.append)
+    monkeypatch.setattr(verifier, "version", lambda _: pinned)
+    verifier.check(distribution, module, pinned)
+    assert imported == [module]
+
+    monkeypatch.setattr(verifier, "version", lambda _: f"{pinned}+unexpected")
+    with pytest.raises(RuntimeError, match="expected exactly"):
+        verifier.check(distribution, module, pinned)
 
 
 def _dockerfile_run_commands(dockerfile: str) -> list[str]:
@@ -173,6 +205,7 @@ def test_musa_image_runtime_dependency_contract():
     assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
     exact_import_gates = (
         ("torchada", "torchada"),
+        ("mthreads-ml-py", "pymtml"),
         ("torch", "torch"),
         ("torch_musa", "torch_musa"),
         ("torchvision", "torchvision"),
@@ -186,7 +219,14 @@ def test_musa_image_runtime_dependency_contract():
     exact_version_gate = verifier.split("EXACT_VERSION_DISTS = frozenset(", 1)[1].split(
         ")", 1
     )[0]
-    for dist_name in ("torchada", "torch", "torch_musa", "torchvision", "deep_ep"):
+    for dist_name in (
+        "torchada",
+        "mthreads-ml-py",
+        "torch",
+        "torch_musa",
+        "torchvision",
+        "deep_ep",
+    ):
         assert f'"{dist_name}"' in exact_version_gate, dist_name
     torchada_gate = '("torchada", "torchada", requirement_prefix("torchada"))'
     torch_gate = '("torch", "torch", requirement_prefix("torch"))'

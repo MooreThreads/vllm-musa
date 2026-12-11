@@ -7,6 +7,7 @@ on:
       - '.claude/**'
       - '.dockerignore'
       - '.gitignore'
+      - '.github/dependabot.yml'
       - '.github/workflows/patch-series.yml'
       - 'AGENTS.md'
       - 'CLAUDE.md'
@@ -40,6 +41,7 @@ on:
       - '.claude/**'
       - '.dockerignore'
       - '.gitignore'
+      - '.github/dependabot.yml'
       - '.github/workflows/patch-series.yml'
       - 'AGENTS.md'
       - 'CLAUDE.md'
@@ -80,6 +82,17 @@ jobs:
           python-version: '3.12'
       - name: Install offline test runner
         run: python -m pip install 'pytest>=8,<9' 'ruff==0.15.1' build packaging 'transformers==5.19.0'
+      - name: Check public MUSA wheels at the default image build index
+        shell: bash
+        run: |
+          # Extract the literal default from the build script.
+          # shellcheck disable=SC2016
+          index=$(sed -n 's/^PYPI_INDEX_URL="${PYPI_INDEX_URL:-\(.*\)}"$/\1/p' docker/build_image.sh)
+          test -n "$index"
+          mapfile -t pins < <(sed -nE '/^(torchada|mthreads-ml-py)==/ {s/[[:space:]]*#.*$//; p;}' requirements/common.txt)
+          test "${#pins[@]}" -eq 2
+          python -m pip --isolated download --no-cache-dir --no-deps --only-binary=:all: \
+            --index-url "$index" --dest "$RUNNER_TEMP/public-musa-wheels" "${pins[@]}"
       - name: Build and verify the source distribution without Git
         run: python -m pytest -q tests/test_packaging_sources.py -k sdist
       - name: Test metadata, manifest, and lineage

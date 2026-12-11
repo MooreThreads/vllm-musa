@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /requirements
+    schedule:
+      interval: daily
+    versioning-strategy: increase
+    allow:
+      - dependency-name: torchada
+      - dependency-name: mthreads-ml-py

@@ -29,6 +29,7 @@ SKIP_IMPORT = frozenset({"flashinfer-python", "flash_mla", "tilelang_musa"})
 EXACT_VERSION_DISTS = frozenset(
     {
         "torchada",
+        "mthreads-ml-py",
         "torch",
         "torch_musa",
         "torchvision",
@@ -85,6 +86,7 @@ def expected() -> tuple[tuple[str, str, str], ...]:
     """Return ``(distribution, module, expected version)`` for the cohort."""
     return (
         ("torchada", "torchada", requirement_prefix("torchada")),
+        ("mthreads-ml-py", "pymtml", requirement_prefix("mthreads-ml-py")),
         ("numpy", "numpy", "<2"),
         ("torch", "torch", requirement_prefix("torch")),
         ("torch_musa", "torch_musa", requirement_prefix("torch_musa")),
