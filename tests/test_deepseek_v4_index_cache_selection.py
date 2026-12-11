@@ -15,9 +15,11 @@ repository; run them with ``tools/run_applied_tests.py`` and
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import vllm.models.deepseek_v4.attention as attention_module
 from vllm.models.deepseek_v4.attention import (
     _resolve_skip_topk,
     _validate_index_cache_ubatching,
@@ -133,3 +135,13 @@ def test_ubatching_rejects_the_shared_buffer():
 def test_ubatching_allows_full_layers_and_plain_runs():
     _validate_index_cache_ubatching(False, True)
     _validate_index_cache_ubatching(True, False)
+
+
+def test_forward_skip_call_sites_survive_in_the_applied_module():
+    # The helpers above can stay correct while the wiring that calls them
+    # disappears in a rebase; pin the call sites in the applied source too.
+    source = Path(attention_module.__file__).read_text()
+    assert "self.skip_topk = _resolve_skip_topk(" in source
+    assert "_validate_index_cache_ubatching(" in source
+    assert "if self.skip_topk:" in source
+    assert "if self.indexer is not None and not self.skip_topk:" in source
