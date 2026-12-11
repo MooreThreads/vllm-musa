@@ -152,6 +152,115 @@ def test_prefill_routes_current_tile(mode, backend, start, leaf):
     np.testing.assert_array_equal(output, [[-1, -1], [7, 7], [7, 7]])
 
 
+@pytest.mark.parametrize("block_size", [32, 128, 256])
+def test_materialized_prefill_and_decode_reject_non_block64_cache(block_size):
+    import numpy as np
+
+    source = Path(__file__).resolve().parents[1] / (
+        "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+    )
+    helpers = {
+        "_musa_try_fill_prefill_topk_from_materialized_logits",
+        "_musa_try_fill_decode_topk_from_materialized_logits",
+    }
+    nodes = [
+        node
+        for node in ast.parse(source.read_text()).body
+        if getattr(node, "name", None) in helpers
+    ]
+    namespace = dict(
+        torch=SimpleNamespace(
+            Tensor=np.ndarray,
+            int32=np.int32,
+            bfloat16=np.float16,
+        ),
+        ExactIndexerMaterializationMode=ExactIndexerMaterializationMode,
+        _musa_indexer_logits_width=lambda w: w,
+    )
+    exec(compile(ast.Module(nodes, []), str(source), "exec"), namespace)
+    offsets = MagicMock()
+    offsets.numel.return_value = 2
+    chunk = SimpleNamespace(
+        num_reqs=1,
+        total_seq_lens=128,
+        cu_seqlen_ks=offsets,
+        cu_seqlen_ke=offsets,
+    )
+    q = np.empty((2, 32, 128), dtype=np.int8)
+    kv = np.empty((4, block_size, 132), dtype=np.uint8)
+    w = np.empty((2, 32), dtype=np.float32)
+    out = np.empty((2, 64), dtype=np.int32)
+    decode_meta = SimpleNamespace(
+        schedule_metadata=object(),
+        seq_lens=np.array([[10], [20]], dtype=np.int32),
+        block_table=np.zeros((2, 4), dtype=np.int32),
+    )
+    assert not namespace["_musa_try_fill_prefill_topk_from_materialized_logits"](
+        q, kv, w, chunk, out, 64, ExactIndexerMaterializationMode.STANDARD
+    )
+    assert not namespace["_musa_try_fill_decode_topk_from_materialized_logits"](
+        q,
+        kv,
+        w,
+        decode_meta,
+        out,
+        64,
+        256,
+        ExactIndexerMaterializationMode.STANDARD,
+    )
+
+
+def test_block128_prefill_fp8_mqa_topk_matches_torch(musa_torch):
+    from vllm.model_executor.layers import sparse_attn_indexer as indexer
+
+    torch = musa_torch
+    block_size, head_dim, heads, topk = 128, 128, 32, 8
+    # Physical pages store all K bytes followed by all FP32 scales.
+    pos = torch.arange(2 * block_size)
+    gain = (1 << (pos // 64)).float()
+    keys = torch.zeros(2 * block_size, head_dim)
+    keys[:, 0] = gain
+    # The dequantized scores are a permutation of 1..256, all exact in BF16.
+    scales = ((67 * pos) % 256 + 1) / gain
+    pages = torch.cat(
+        (
+            keys.to(torch.float8_e4m3fn).view(torch.uint8).reshape(2, -1),
+            scales.view(torch.uint8).reshape(2, -1),
+        ),
+        dim=1,
+    )
+    cache = pages.reshape(2, block_size, head_dim + 4).to("musa")
+    block_table = torch.tensor([[1, 0]], dtype=torch.int32, device="musa")
+    starts = block_table.new_tensor([0, 60, 125])
+    ends = block_table.new_tensor([120, 230, 130])
+    cu_lens = block_table.new_tensor([0, 230])
+    chunk = SimpleNamespace(
+        block_table=block_table,
+        cu_seq_lens=cu_lens,
+        cu_seqlen_ks=starts,
+        cu_seqlen_ke=ends,
+    )
+    rows = starts.numel()
+    q = torch.ones(rows, heads, head_dim, dtype=torch.float8_e4m3fn, device="cpu").to(
+        "musa"
+    )
+    weights = torch.full((rows, heads), 1 / heads, dtype=torch.float32, device="musa")
+    actual = starts.new_full((rows, topk), -2)
+    expected = starts.new_full((rows, topk), -1)
+
+    assert indexer._musa_try_fill_prefill_topk_from_fp8_mqa_logits(
+        q, cache, weights, chunk, actual, topk, head_dim
+    )
+    k = indexer._musa_gather_indexer_fp8_cache(cache, block_table, cu_lens, head_dim)
+    indexer._musa_fill_topk_rows_from_indexer_logits(
+        q.float(), k, weights, starts, ends, expected, topk
+    )
+    # The top-k contract is a set of window-local indices with -1 padding.
+    assert torch.equal(
+        actual.cpu().sort(dim=1).values, expected.cpu().sort(dim=1).values
+    )
+
+
 def test_decode_only_short_prefill_falls_back_to_native():
     import numpy as np
 

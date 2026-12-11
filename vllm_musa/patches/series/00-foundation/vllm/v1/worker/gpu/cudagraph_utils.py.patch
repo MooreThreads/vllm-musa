@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/v1/worker/gpu/cudagraph_utils.py.patch
  1 file changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index 73be62319a..92c4a83886 100644
+index 73be62319a..fbcf1f8616 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -78,6 +78,7 @@ class BatchExecutionDescriptor:
@@ -20,23 +20,23 @@ index 73be62319a..92c4a83886 100644
  
  
  def make_cudagraph_stats(
-@@ -161,6 +162,15 @@ class CudaGraphManager:
+@@ -152,6 +153,7 @@ class CudaGraphManager:
+         lora_capture_cases: list[int] | None = None,
+         varlen_decode: bool = False,
+         ubatch_runner: "UBatchRunner | None" = None,
++        sparse_indexer_context_threshold: int = 0,
+     ):
+         self.vllm_config = vllm_config
+         self.device = device
+@@ -161,6 +163,7 @@ class CudaGraphManager:
          self.cudagraph_mode = cudagraph_mode
          self.decode_query_len = decode_query_len
          self.varlen_decode = varlen_decode
-+        self.sparse_indexer_context_threshold = 0
-+        if current_platform.is_out_of_tree() and current_platform.is_musa():
-+            from vllm_musa.optimization_contract.policy import (
-+                sparse_indexer_context_threshold,
-+            )
-+
-+            self.sparse_indexer_context_threshold = (
-+                sparse_indexer_context_threshold(vllm_config)
-+            )
++        self.sparse_indexer_context_threshold = sparse_indexer_context_threshold
          # DBO supports FULL CUDA graphs only.
          self.ubatch_runner = ubatch_runner
  
-@@ -369,6 +379,11 @@ class CudaGraphManager:
+@@ -369,6 +372,11 @@ class CudaGraphManager:
                      descs_by_mode[mixed_mode].append(ubatch_desc)
  
          for mode, descs in descs_by_mode.items():
@@ -48,6 +48,27 @@ index 73be62319a..92c4a83886 100644
              descs.sort(key=lambda d: d.num_tokens, reverse=True)
              self._capture_descs[mode] = descs
  
+@@ -589,6 +597,10 @@ class ModelCudaGraphManager(CudaGraphManager):
+         varlen_decode: bool = False,
+         ubatch_runner: "UBatchRunner | None" = None,
+     ):
++        from vllm_musa.optimization_contract.policy import (
++            sparse_indexer_context_threshold,
++        )
++
+         super().__init__(
+             vllm_config,
+             device,
+@@ -597,6 +609,9 @@ class ModelCudaGraphManager(CudaGraphManager):
+             lora_capture_cases=lora_capture_cases,
+             varlen_decode=varlen_decode,
+             ubatch_runner=ubatch_runner,
++            sparse_indexer_context_threshold=sparse_indexer_context_threshold(
++                vllm_config
++            ),
+         )
+         self.hidden_states: torch.Tensor | None = None
+         self.aux_hidden_states: list[torch.Tensor] = []
 @@ -733,11 +748,15 @@ class ModelCudaGraphManager(CudaGraphManager):
  
              def forward_fn(cg_mode: CUDAGraphMode) -> None:

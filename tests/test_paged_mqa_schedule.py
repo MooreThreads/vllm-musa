@@ -87,7 +87,7 @@ def test_provider_builds_metadata_but_always_scores(
         total_seq_lens=limit,
         _MUSA_INDEXER_LOGITS_DTYPE="bf16-sentinel",
         materialized_chunk_rows=512,
-        paged_block_size=64,
+        block_size=64,
         work_context_lens=tensor,
         work_q=tensor,
         work_weights=tensor,

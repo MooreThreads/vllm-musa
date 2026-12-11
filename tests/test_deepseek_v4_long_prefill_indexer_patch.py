@@ -46,11 +46,12 @@ def test_long_prefill_uses_bounded_materialized_logits() -> None:
     )
     assert "use_bounded_long_prefill" not in added
     assert "_musa_custom_ops.sparse_indexer_topk(" in added
-    assert "pages_per_block = block_size // 64" in added
-    assert "paged_kv_cache = kv_cache.view(-1, 64" in added
+    assert "pages_per_block" not in added
+    assert "kv_cache.view(-1, 64" not in added
     assert "needed_src_pages" in added
     assert "chunk.block_table[:1, : max(1, needed_src_pages)]" in added
-    assert "if block_size != 64:" in added
+    assert "if block_size != 64:\n        return False" in added
+    assert "or int(kv_cache.shape[1]) != 64" in added
     assert "deepseek_v4_long_prefill_tp_partition_min_seq_len()" in added
     assert "tp_partition_rows = (" in added
     assert "and not row_sharded" in added
@@ -71,12 +72,11 @@ def test_long_prefill_routes_before_the_4k_native_kernel_gate() -> None:
     assert router.count("_musa_try_fill_prefill_topk_from_materialized_logits(") == 1
 
 
-def test_page64_view_is_initialized_inside_the_prefill_helper() -> None:
+def test_materialized_prefill_rejects_non_block64_before_schedule() -> None:
     added = _diff_lines(_text(), "+")
-    initialized = added.index("paged_block_size = block_size")
-    used_meta = added.index("context_chunk, paged_block_size", initialized)
-    used_view = added.index("paged_kv_cache = kv_cache.view(-1, 64", initialized)
-    assert initialized < used_view < used_meta
+    guard = added.index("if block_size != 64:\n        return False")
+    used_meta = added.index("context_chunk, block_size", guard)
+    assert guard < used_meta
 
 
 def test_long_prefill_patch_only_changes_sparse_indexer() -> None:
