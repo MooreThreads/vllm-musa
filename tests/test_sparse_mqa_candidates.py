@@ -1085,6 +1085,7 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
         "get_forward_context": lambda: context,
         "current_platform": SimpleNamespace(
             fp8_dtype=lambda: "fp8",
+            is_out_of_tree=lambda: True,
             is_musa=lambda: True,
         ),
         "_resolve_layer_name": lambda name: name,
@@ -1203,7 +1204,7 @@ def test_musa_long_prefill_row_shard_engages_via_builder() -> None:
     )
     namespace = {
         "torch": torch,
-        "current_platform": SimpleNamespace(is_musa=lambda: True),
+        "_is_musa_platform": lambda: True,
         "envs": SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=64),
         "tp_prefill_row_sharding_supported": lambda *args: True,
         "split_decodes_and_prefills": lambda *args, **kwargs: (0, 1, 0, 4096),
@@ -1281,9 +1282,8 @@ def test_update_draft_decode_metadata_refreshes_musa_schedule_metadata(
         "DeepseekV32IndexerMetadataBuilder",
     )
     namespace = {
-        "current_platform": SimpleNamespace(
-            is_cuda=lambda: False, is_musa=lambda: True
-        ),
+        "_is_musa_platform": lambda: True,
+        "current_platform": SimpleNamespace(is_cuda=lambda: False),
         "has_deep_gemm": lambda: False,
         "get_compressed_slot_mapping": Mock(),
         "logger": Mock(),
@@ -1367,7 +1367,7 @@ def test_upstream_candidate_blocks_dispatches_bf16_logits_on_musa(
         SimpleNamespace(select_candidate_blocks=musa_select),
     )
     namespace = {
-        "current_platform": SimpleNamespace(is_musa=lambda: True),
+        "_is_musa_platform": lambda: True,
         "torch": SimpleNamespace(float32="fp32", bfloat16="bf16"),
         "triton": SimpleNamespace(cdiv=lambda a, b: (a + b - 1) // b),
         "_block_scores_kernel": MagicMock(),

@@ -6,14 +6,14 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py.patch
 ---
- .../kernels/attention/dsa/candidate_blocks.py     | 15 +++++++++++++++
- 1 file changed, 15 insertions(+)
+ .../kernels/attention/dsa/candidate_blocks.py | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
 
 diff --git a/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py b/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
-index b9cdc923b1..9c86eb8c37 100644
+index b9cdc923b1..374f8e03d3 100644
 --- a/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
 +++ b/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
-@@ -3,6 +3,7 @@
+@@ -3,9 +3,14 @@
  
  import torch
  
@@ -21,12 +21,19 @@ index b9cdc923b1..9c86eb8c37 100644
  from vllm.triton_utils import tl, triton
  
  
-@@ -159,6 +160,20 @@ def select_candidate_blocks(
++def _is_musa_platform() -> bool:
++    return current_platform.is_out_of_tree() and current_platform.is_musa()
++
++
+ @triton.jit
+ def _max_with_nan(a, b):
+     return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
+@@ -159,6 +164,20 @@ def select_candidate_blocks(
      if not width:
          out.fill_(-1)
          return
 +    if (
-+        current_platform.is_musa()
++        _is_musa_platform()
 +        and logits.dtype in (torch.float32, torch.bfloat16)
 +        and logits.stride(1) == 1
 +        and topk_blocks <= 2048

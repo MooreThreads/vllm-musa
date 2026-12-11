@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/sparse_attn_indexer.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
 ---
- .../layers/sparse_attn_indexer.py             | 1838 ++++++++++++++++-
- 1 file changed, 1835 insertions(+), 3 deletions(-)
+ .../layers/sparse_attn_indexer.py             | 1843 ++++++++++++++++-
+ 1 file changed, 1840 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 935e4c0d2d..36d1fb5b00 100644
+index 935e4c0d2d..3be936a7c8 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
 @@ -2,10 +2,14 @@
@@ -1769,11 +1769,16 @@ index 935e4c0d2d..36d1fb5b00 100644
          )
      attn_metadata_narrowed = attn_metadata[k_cache_prefix]
      assert isinstance(attn_metadata_narrowed, DeepseekV32IndexerMetadata)
-@@ -564,6 +2266,46 @@ def sparse_attn_indexer(
+@@ -564,6 +2266,51 @@ def sparse_attn_indexer(
      # fill.
      if not skip_topk_buffer_clear:
          topk_indices_buffer[: hidden_states.shape[0]] = -1
-+    if current_platform.is_musa() and candidate_blocks is not None and not use_pcp:
++    if (
++        current_platform.is_out_of_tree()
++        and current_platform.is_musa()
++        and candidate_blocks is not None
++        and not use_pcp
++    ):
 +        from vllm_musa.kernels.sparse_mqa import try_candidate_indexer
 +        from vllm_musa.kernels.sparse_mqa_dispatch import candidate_path_enabled
 +
@@ -1816,7 +1821,7 @@ index 935e4c0d2d..36d1fb5b00 100644
      if has_prefill:
          prefill_metadata = attn_metadata_narrowed.prefill
          assert prefill_metadata is not None
-@@ -927,6 +2669,7 @@ def sparse_attn_indexer_fake(
+@@ -927,6 +2674,7 @@ def sparse_attn_indexer_fake(
      candidate_block_size: int = 0,
      candidate_write: bool = False,
      topk_backend: str = "auto",
@@ -1824,7 +1829,7 @@ index 935e4c0d2d..36d1fb5b00 100644
  ) -> torch.Tensor:
      return topk_indices_buffer
  
-@@ -969,6 +2712,8 @@ class SparseAttnIndexer(CustomOp):
+@@ -969,6 +2717,8 @@ class SparseAttnIndexer(CustomOp):
          candidate_blocks: torch.Tensor | None = None,
          candidate_block_size: int = 0,
          candidate_write: bool = False,
@@ -1833,7 +1838,7 @@ index 935e4c0d2d..36d1fb5b00 100644
      ):
          super().__init__()
          self.k_cache = k_cache
-@@ -997,9 +2742,17 @@ class SparseAttnIndexer(CustomOp):
+@@ -997,9 +2747,17 @@ class SparseAttnIndexer(CustomOp):
          self._parallel_config = parallel_config
          self.dcp_world_size = parallel_config.decode_context_parallel_size
          self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
@@ -1852,13 +1857,13 @@ index 935e4c0d2d..36d1fb5b00 100644
          if current_platform.is_cuda() and not has_deep_gemm():
              raise RuntimeError(
                  "Sparse Attention Indexer CUDA op requires DeepGEMM support in "
-@@ -1049,7 +2802,18 @@ class SparseAttnIndexer(CustomOp):
+@@ -1049,7 +2807,18 @@ class SparseAttnIndexer(CustomOp):
          k: torch.Tensor | None,
          weights: torch.Tensor,
      ):
 -        if current_platform.is_cuda() or current_platform.is_xpu():
 +        use_candidates = False
-+        if current_platform.is_musa():
++        if current_platform.is_out_of_tree() and current_platform.is_musa():
 +            from vllm_musa.kernels.sparse_mqa_dispatch import candidate_path_enabled
 +
 +            use_candidates = (
@@ -1872,7 +1877,7 @@ index 935e4c0d2d..36d1fb5b00 100644
              return self.forward_cuda(hidden_states, q_quant, k, weights)
          elif current_platform.is_rocm():
              if self.use_pcp and self.dcp_world_size > 1:
-@@ -1059,6 +2823,73 @@ class SparseAttnIndexer(CustomOp):
+@@ -1059,6 +2828,73 @@ class SparseAttnIndexer(CustomOp):
              return self.forward_hip(hidden_states, q_quant, k, weights)
          elif current_platform.is_cpu():
              return self.forward_cpu(hidden_states, q_quant, k, weights)
@@ -1946,7 +1951,7 @@ index 935e4c0d2d..36d1fb5b00 100644
          else:
              raise NotImplementedError(
                  "SparseAttnIndexer native forward is only implemented for "
-@@ -1106,6 +2937,7 @@ class SparseAttnIndexer(CustomOp):
+@@ -1106,6 +2942,7 @@ class SparseAttnIndexer(CustomOp):
              candidate_block_size=self.candidate_block_size,
              candidate_write=self.candidate_write,
              topk_backend=self.topk_backend,

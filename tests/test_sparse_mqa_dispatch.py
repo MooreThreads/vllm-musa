@@ -321,6 +321,7 @@ def test_short_context_uses_original_indexer_without_candidate_work(
     namespace = dict(
         current_platform=SimpleNamespace(
             is_musa=lambda: True,
+            is_out_of_tree=lambda: True,
             is_cuda=lambda: False,
             is_xpu=lambda: False,
             is_rocm=lambda: False,
@@ -386,7 +387,9 @@ def test_v41_candidate_miss_uses_standard_exact_mode(monkeypatch, enabled, accep
         get_forward_context=lambda: SimpleNamespace(
             attn_metadata={"layer": metadata}, cudagraph_runtime_mode=_GraphMode.NONE
         ),
-        current_platform=SimpleNamespace(fp8_dtype=lambda: None, is_musa=lambda: True),
+        current_platform=SimpleNamespace(
+            fp8_dtype=lambda: None, is_out_of_tree=lambda: True, is_musa=lambda: True
+        ),
         _resolve_layer_name=lambda name: name,
         CUDAGraphMode=_GraphMode,
         DeepseekV32IndexerMetadata=SimpleNamespace,

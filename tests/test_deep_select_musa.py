@@ -49,7 +49,7 @@ def test_series_resolves_deep_select_on_s5000() -> None:
             "01-components/vllm/model_executor/layers/indexer_topk.py.patch",
         )
     )
-    assert "self._is_musa = current_platform.is_musa()" in added
+    assert "current_platform.is_out_of_tree() and current_platform.is_musa()" in added
     assert "self._is_musa and current_platform.is_device_capability(31)" in added
     assert "if not (self._is_cuda or self._is_musa):" in added
     assert 'input.device.type != "musa"' in added and "storage_offset()" in added

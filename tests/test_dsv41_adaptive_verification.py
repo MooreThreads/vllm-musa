@@ -31,7 +31,7 @@ def test_series_declares_the_flattened_indexer_trimmable_on_musa() -> None:
     text = patch_section(PATCH.read_text(), "vllm/v1/attention/backends/mla/indexer.py")
     hook = text[text.index("def _supports_flattened_device_query_lens") :]
     hook = hook[: hook.index("current_platform.is_cuda()")]
-    assert "+    if current_platform.is_musa():" in hook
+    assert "+    if _is_musa_platform():" in hook
     assert "+        return True" in hook
 
 
