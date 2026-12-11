@@ -195,3 +195,4 @@
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/deepencoder-log2e-constexpr.patch
 99-upstream/sparse-mla-shardq.patch
+99-upstream/index-cache-dsv4.patch
