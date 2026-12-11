@@ -12,3 +12,8 @@ updates:
     allow:
       - dependency-name: torchada
       - dependency-name: mthreads-ml-py
+    groups:
+      musa-packages:
+        patterns:
+          - torchada
+          - mthreads-ml-py
