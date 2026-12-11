@@ -207,25 +207,36 @@ def test_contract_context_cutoff():
     config = SimpleNamespace(
         model_config=SimpleNamespace(
             hf_text_config=SimpleNamespace(
-                model_type="deepseek_v41", candidate_topk_blocks=2048
+                model_type="deepseek_v41",
+                candidate_source_layer_id=20,
+                candidate_topk_blocks=2048,
             )
         ),
         speculative_config=None,
-        use_v2_model_runner=True,
         parallel_config=SimpleNamespace(use_ubatching=False, data_parallel_size=1),
     )
     assert deepseek_v41_indexer_context_threshold(config) == 32768
+    config.speculative_config = SimpleNamespace(method="dspark")
+    assert deepseek_v41_indexer_context_threshold(config) == 32768
+
+
+def test_dspark_short_and_long_verify_batches_follow_cutoff():
+    assert not dispatch.use_candidate_indexer([4095], 32768, [5])
+    assert not dispatch.use_candidate_indexer([32762], 32768, [5])
+    assert dispatch.use_candidate_indexer([32763], 32768, [5])
+    assert dispatch.use_candidate_indexer([4095, 32762], 32768, [5, 6])
 
 
 def test_other_models_retain_unspecialized_routing():
     config = SimpleNamespace(
         model_config=SimpleNamespace(
             hf_text_config=SimpleNamespace(
-                model_type="deepseek_v41", candidate_topk_blocks=2048
+                model_type="deepseek_v41",
+                candidate_source_layer_id=20,
+                candidate_topk_blocks=2048,
             )
         ),
         speculative_config=None,
-        use_v2_model_runner=True,
         parallel_config=SimpleNamespace(use_ubatching=False, data_parallel_size=1),
     )
     config.model_config.hf_text_config.model_type = "deepseek_v4"
@@ -233,27 +244,45 @@ def test_other_models_retain_unspecialized_routing():
 
 
 @pytest.mark.parametrize(
-    "unsupported", ["speculation", "v1", "no_candidates", "ubatching", "dp"]
+    "unsupported", ["no_source_layer", "no_candidates", "ubatching", "dp"]
 )
 def test_threshold_does_not_specialize_other_execution_paths(unsupported):
     config = SimpleNamespace(
         model_config=SimpleNamespace(
             hf_text_config=SimpleNamespace(
-                model_type="deepseek_v41", candidate_topk_blocks=2048
+                model_type="deepseek_v41",
+                candidate_source_layer_id=-1
+                if unsupported == "no_source_layer"
+                else 20,
+                candidate_topk_blocks=0 if unsupported == "no_candidates" else 2048,
             )
         ),
-        speculative_config=object() if unsupported == "speculation" else None,
-        use_v2_model_runner=unsupported != "v1",
+        speculative_config=None,
         parallel_config=SimpleNamespace(
             use_ubatching=unsupported == "ubatching",
             data_parallel_size=2 if unsupported == "dp" else 1,
         ),
     )
-    if unsupported == "no_candidates":
-        config.model_config.hf_text_config.candidate_topk_blocks = 0
     threshold = deepseek_v41_indexer_context_threshold(config)
     assert threshold == 0
     assert dispatch.use_candidate_indexer([4095], threshold)
+
+
+def test_only_model_cudagraph_manager_queries_sparse_indexer_threshold():
+    filename = VLLM / "v1/worker/gpu/cudagraph_utils.py"
+    classes = {
+        node.name: ast.unparse(node)
+        for node in ast.parse(filename.read_text()).body
+        if isinstance(node, ast.ClassDef)
+    }
+    assert (
+        "sparse_indexer_context_threshold(vllm_config)"
+        not in classes["CudaGraphManager"]
+    )
+    assert (
+        "sparse_indexer_context_threshold(vllm_config)"
+        in classes["ModelCudaGraphManager"]
+    )
 
 
 @pytest.mark.parametrize("enabled", [False, True])

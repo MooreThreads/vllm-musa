@@ -1709,6 +1709,28 @@ def test_unsupported_fused_remap_uses_unfused_topk(scoring_calls):
     scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_called_once()
 
 
+def test_candidate_triton_kernels_do_not_specialize_width_as_constexpr() -> None:
+    tree = ast.parse(MODULE.read_text())
+    kernel_names = {
+        "_candidate_block_scores_kernel",
+        "_store_candidate_blocks_kernel",
+        "_paged_candidate_mqa_kernel",
+        "_paged_grouped_mqa_kernel",
+        "_remap_candidate_topk_kernel",
+    }
+    found = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in kernel_names:
+            found.add(node.name)
+            arg_names = [arg.arg for arg in node.args.args]
+            assert "width" in arg_names, f"{node.name} must accept runtime width"
+            assert "WIDTH" not in arg_names, f"{node.name} must not specialize WIDTH"
+            for arg in node.args.args:
+                if arg.arg == "width":
+                    assert arg.annotation is None
+    assert found == kernel_names
+
+
 @pytest.fixture
 def musa():
     pytest.importorskip("torchada")

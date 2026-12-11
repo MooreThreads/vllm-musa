@@ -126,6 +126,7 @@ def use_forward_context(
         from vllm import forward_context
     except Exception:
         forward_context = ModuleType("vllm.forward_context")
+        forward_context.ForwardContext = object  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "vllm.forward_context", forward_context)
         monkeypatch.setattr(vllm, "forward_context", forward_context, raising=False)
 

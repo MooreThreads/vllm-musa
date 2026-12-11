@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **181 patches** (+ **4 upstream entries** in `99-upstream/`)
+Currently **184 patches** (+ **4 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -13,13 +13,13 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (66 single-file patches): `csrc/` LibTorch Stable ABI and
+- `00-foundation/` (67 single-file patches): `csrc/` LibTorch Stable ABI and
   `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral V1/V2 worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (73 single-file patches): shared operator and subsystem
+- `01-components/` (75 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (42 single-file patches): model-family adaptations mirroring
@@ -106,6 +106,7 @@ commits directly), then verify with
 | `00-foundation/vllm/v1/worker/gpu_worker.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu_worker.py` |
 | `00-foundation/vllm/v1/worker/mamba_utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/mamba_utils.py` |
 | `00-foundation/vllm/v1/worker/utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/utils.py` |
+| `00-foundation/vllm/v1/worker/workspace.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/workspace.py` |
 | `01-components/tests/kernels/quantization/test_triton_w4a16.py.patch` | `01-components` | MUSA source adaptation for `tests/kernels/quantization/test_triton_w4a16.py` |
 | `01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/sample/test_diffusion_gemma_reads.py` |
 | `01-components/vllm/config/attention.py.patch` | `01-components` | MUSA sparse indexer prefill schedule configuration |
@@ -122,7 +123,9 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/kernels/mhc/tilelang.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/kernels/mhc/tilelang.py` |
 | `01-components/vllm/model_executor/layers/attention/attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/attention/attention.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/activation.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/activation.py` |
-| `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py` |
+| `01-components/vllm/model_executor/layers/fused_moe/config.py.patch` | `01-components` | Select per-expert GEMM eligibility at layer construction. |
+| `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
+| `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | Dispatch eligible large-M gate/up and down projections using aligned per-expert row counts. |
 | `01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/fused_moe.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/routed_experts.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/routed_experts.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/router/gate_linear.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/router/gate_linear.py` |

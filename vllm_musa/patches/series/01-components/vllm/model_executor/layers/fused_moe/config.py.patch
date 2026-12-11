@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/config.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/config.py.patch
+---
+ vllm/model_executor/layers/fused_moe/config.py | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/vllm/model_executor/layers/fused_moe/config.py b/vllm/model_executor/layers/fused_moe/config.py
+index f20af8a6f8..f404e588e2 100644
+--- a/vllm/model_executor/layers/fused_moe/config.py
++++ b/vllm/model_executor/layers/fused_moe/config.py
+@@ -1333,10 +1333,18 @@ class FusedMoEConfig:
+     # for any other model type. Resolved here, not in the forward path,
+     # because get_current_vllm_config() isn't set there.
+     use_mxfp4_w4a4_dsv4: bool = False
++    per_expert_gemm_token_threshold: int | None = field(default=None, init=False)
+ 
+     def __post_init__(self):
+         from vllm._aiter_ops import rocm_aiter_ops
+ 
++        if current_platform.device_type == "musa":
++            from vllm_musa.optimization_contract.policy import (
++                per_expert_fp8_gemm_token_threshold,
++            )
++
++            self.per_expert_gemm_token_threshold = per_expert_fp8_gemm_token_threshold()
++
+         tp_size = self.moe_parallel_config.tp_size
+         assert self.intermediate_size % tp_size == 0
+         self.intermediate_size_per_partition = self.intermediate_size // tp_size

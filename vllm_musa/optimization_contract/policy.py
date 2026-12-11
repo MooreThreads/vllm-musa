@@ -153,9 +153,8 @@ def deepseek_v41_indexer_context_threshold(vllm_config: Any) -> int:
     config = vllm_config.model_config.hf_text_config
     if (
         getattr(config, "model_type", None) != "deepseek_v41"
+        or getattr(config, "candidate_source_layer_id", -1) < 0
         or getattr(config, "candidate_topk_blocks", 0) <= 0
-        or vllm_config.speculative_config is not None
-        or not vllm_config.use_v2_model_runner
         or vllm_config.parallel_config.use_ubatching
         or vllm_config.parallel_config.data_parallel_size != 1
     ):
@@ -166,6 +165,23 @@ def deepseek_v41_indexer_context_threshold(vllm_config: Any) -> int:
 def prefers_feature(vllm_config: Any, feature: OptimizationFeature) -> bool:
     """Return whether a config's frozen contract prefers ``feature``."""
     return resolve_optimization_contract(vllm_config).prefers(feature)
+
+
+def per_expert_fp8_gemm_token_threshold() -> int | None:
+    from vllm.compilation.backends import model_tag
+    from vllm.config import get_current_vllm_config_or_none
+    from vllm.platforms import current_platform
+
+    config = get_current_vllm_config_or_none()
+    if (
+        config is not None
+        and config.kernel_config.enable_moe_per_expert_gemm
+        and model_tag == "backbone"
+        and prefers_feature(config, OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
+        and current_platform.is_device_capability(31)
+    ):
+        return config.kernel_config.moe_per_expert_gemm_token_threshold
+    return None
 
 
 def deepseek_v4_mtp_car_graph_guard_enabled(vllm_config: Any) -> bool:

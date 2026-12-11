@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/workspace.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/workspace.py.patch
+---
+ vllm/v1/worker/workspace.py | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
+index a05534281c..c60c4532a8 100644
+--- a/vllm/v1/worker/workspace.py
++++ b/vllm/v1/worker/workspace.py
+@@ -73,6 +73,8 @@ class WorkspaceManager:
+         self._persistent_resources: list[dict[Hashable, object]] = [
+             {} for _ in self._current_workspaces
+         ]
++        self._intervening_high_water: list[int] = [0] * len(self._current_workspaces)
++        self._last_request_bytes: list[int] = [0] * len(self._current_workspaces)
+         self._locked: bool = False
+ 
+     @staticmethod
+@@ -197,6 +199,12 @@ class WorkspaceManager:
+         # Calculate cumulative offsets using itertools.accumulate
+         offsets = list(accumulate([0] + aligned_bytes[:-1]))
+ 
++        workspace_id = self._get_workspace_id()
++        prev_bytes = self._last_request_bytes[workspace_id]
++        if prev_bytes > self._intervening_high_water[workspace_id]:
++            self._intervening_high_water[workspace_id] = prev_bytes
++        self._last_request_bytes[workspace_id] = total_bytes
++
+         current_workspace = self._ensure_workspace_size(total_bytes)
+ 
+         return [
+@@ -206,6 +214,29 @@ class WorkspaceManager:
+             for i in range(len(shapes_and_dtypes))
+         ]
+ 
++    def current_workspace_usable_bytes(self) -> int:
++        """Return 256-byte aligned usable capacity of the active workspace slot."""
++        workspace = self._current_workspaces[self._get_workspace_id()]
++        return (self._workspace_size_bytes(workspace) // 256) * 256
++
++    def consume_intervening_high_water(
++        self, view: torch.Tensor
++    ) -> tuple[int | None, int]:
++        """Return ``(byte_offset, intervening_high_water)`` for ``view`` and reset."""
++        workspace_id = self._get_workspace_id()
++        base = self._current_workspaces[workspace_id]
++        if base is None or base.device != view.device:
++            return None, 0
++        base_size = self._workspace_size_bytes(base)
++        offset = view.data_ptr() - base.data_ptr()
++        view_end = offset + view.numel() * view.element_size()
++        if offset < 0 or view_end > base_size:
++            return None, 0
++        intervening = self._intervening_high_water[workspace_id]
++        self._intervening_high_water[workspace_id] = 0
++        self._last_request_bytes[workspace_id] = 0
++        return offset, intervening
++
+     def _ensure_workspace_size(self, required_bytes: int) -> torch.Tensor:
+         """Ensure workspace is allocated and large enough, return current workspace.
+ 

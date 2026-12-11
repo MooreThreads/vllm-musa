@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /requirements
+    schedule:
+      interval: daily
+    # These two packages are maintained and reviewed by the same project owners.
+    cooldown:
+      default-days: 0
+    # Omit target-branch so updates follow the repository's default branch.
+    versioning-strategy: increase
+    allow:
+      - dependency-name: torchada
+      - dependency-name: mthreads-ml-py

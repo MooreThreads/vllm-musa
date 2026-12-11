@@ -80,6 +80,248 @@ def test_shared_prefill_compressed_kv_caps_retained_bytes(
     assert populate.call_count == 6
 
 
+def test_shared_prefill_compressed_kv_in_place_lease_reuses_without_cloning(
+    use_forward_context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_forward_context(SimpleNamespace())
+    monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: False)
+    workspace = torch.full((1, 8, 4), -1.0, dtype=torch.bfloat16)
+    populate = Mock()
+
+    def gather(
+        source: str,
+        width: int,
+        value: float,
+        *,
+        source_written: bool,
+        swa_value: float,
+        prefix_start_offset: int | None = None,
+        intervening_high_water: int = 0,
+    ) -> torch.Tensor:
+        key = (source, 1, 0, 1, width)
+        prefix = workspace[:, :width]
+        populate.side_effect = lambda view: view.fill_(value)
+        with patch.object(torch.Tensor, "clone", side_effect=AssertionError):
+            flashmla.shared_prefill_compressed_kv_gather(
+                key,
+                prefix,
+                populate,
+                in_place_reuse=True,
+                source_written=source_written,
+                prefix_start_offset=prefix_start_offset,
+                intervening_high_water=intervening_high_water,
+            )
+        # Disjoint SWA suffix write must not disturb the compressed prefix.
+        workspace[:, width:].fill_(swa_value)
+        return prefix
+
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            1.0,
+            source_written=True,
+            swa_value=10.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 1.0
+    )
+    assert populate.call_count == 1
+    assert torch.all(workspace[:, 5:] == 10.0)
+
+    # Consumer layers reuse in place even when an intervening caller (e.g. W4AFP8 MoE)
+    # writes up to 1024 bytes below the tail-aligned prefix_start_offset.
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            9.0,
+            source_written=False,
+            swa_value=20.0,
+            prefix_start_offset=1024,
+            intervening_high_water=512,
+        )
+        == 1.0
+    )
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            8.0,
+            source_written=False,
+            swa_value=30.0,
+            prefix_start_offset=1024,
+            intervening_high_water=1024,
+        )
+        == 1.0
+    )
+    assert populate.call_count == 1
+    assert torch.all(workspace[:, 5:] == 30.0)
+
+    # An intervening caller whose high-water mark overlaps prefix_start_offset
+    # (> 1024) automatically forces repopulation.
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            1.5,
+            source_written=False,
+            swa_value=35.0,
+            prefix_start_offset=1024,
+            intervening_high_water=1280,
+        )
+        == 1.5
+    )
+    assert populate.call_count == 2
+
+    # An intervening SWA-only layer invalidates the lease so consumers repopulate.
+    flashmla.invalidate_prefill_compressed_kv_lease()
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            2.0,
+            source_written=False,
+            swa_value=40.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 2.0
+    )
+    assert populate.call_count == 3
+
+    # Missing workspace introspection (prefix_start_offset=None) fails closed
+    # and repopulates instead of trusting an unchecked data_ptr().
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            2.5,
+            source_written=False,
+            swa_value=45.0,
+            prefix_start_offset=None,
+            intervening_high_water=0,
+        )
+        == 2.5
+    )
+    assert populate.call_count == 4
+
+    # A new KV-source layer refreshes the prefix even if key/shape and offset match.
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            3.0,
+            source_written=True,
+            swa_value=50.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 3.0
+    )
+    assert populate.call_count == 5
+
+    # Stream capture always records the dequantize write and invalidates the lease.
+    monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: True)
+    assert torch.all(
+        gather(
+            "src",
+            5,
+            4.0,
+            source_written=False,
+            swa_value=60.0,
+            prefix_start_offset=1024,
+            intervening_high_water=0,
+        )
+        == 4.0
+    )
+    assert populate.call_count == 6
+
+
+def test_shared_prefill_compressed_kv_queries_workspace_manager_high_water(
+    use_forward_context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vllm.v1.worker.workspace import (
+        current_workspace_manager,
+        init_workspace_manager,
+        reset_workspace_manager,
+    )
+
+    if hasattr(torch, "accelerator") and not torch.accelerator.is_available():
+        monkeypatch.setattr(torch.accelerator, "empty_cache", lambda: None)
+
+    reset_workspace_manager()
+    init_workspace_manager(torch.device("cpu"))
+    try:
+        use_forward_context(SimpleNamespace())
+        monkeypatch.setattr(flashmla, "is_current_stream_capturing", lambda: False)
+        mgr = current_workspace_manager()
+        # Reserve 2048 bytes in the workspace slot.
+        mgr.get_simultaneous(((2048,), torch.uint8))
+        mgr.lock()
+        populate = Mock()
+        key = ("src", 1, 0, 1, 4)
+
+        def step(source_written: bool, fill_value: float) -> torch.Tensor:
+            indices, lens, kv = flashmla.get_prefill_workspace(
+                mgr, max_num_batched_tokens=3, combined_topk=23, kv_shape=(1, 7, 16)
+            )
+            # Aligned sizes are 512 B for indices, 256 B for lens and 256 B for KV.
+            assert lens.data_ptr() - indices.data_ptr() == 512
+            assert kv.data_ptr() - indices.data_ptr() == 1792
+            prefix = kv[:, :4]
+            populate.side_effect = lambda view: view.fill_(fill_value)
+            flashmla.shared_prefill_compressed_kv_gather(
+                key,
+                prefix,
+                populate,
+                in_place_reuse=True,
+                source_written=source_written,
+            )
+            kv[:, 4:].fill_(-9.0)
+            return prefix
+
+        # Source layer populates tail-aligned prefix at offset 1792.
+        assert torch.all(step(True, 1.0) == 1.0)
+        assert populate.call_count == 1
+
+        # Intervening head-aligned scratch (1024 B <= 1792 B) preserves reuse.
+        (moe_scratch,) = mgr.get_simultaneous(((1024,), torch.uint8))
+        moe_scratch.fill_(7)
+        assert torch.all(step(False, 2.0) == 1.0)
+        assert populate.call_count == 1
+
+        # Overlapping intervening scratch (2048 B > 1792 B) forces repopulation.
+        (big_scratch,) = mgr.get_simultaneous(((2048,), torch.uint8))
+        big_scratch.fill_(9)
+        assert torch.all(step(False, 3.0) == 3.0)
+        assert populate.call_count == 2
+
+        # A tensor outside WorkspaceManager returns (None, 0) and fails closed.
+        outside = torch.full((1, 4, 16), -1.0, dtype=torch.bfloat16)
+        populate.side_effect = lambda view: view.fill_(4.0)
+        flashmla.shared_prefill_compressed_kv_gather(
+            key,
+            outside,
+            populate,
+            in_place_reuse=True,
+            source_written=False,
+        )
+        assert torch.all(outside == 4.0)
+        assert populate.call_count == 3
+        flashmla.shared_prefill_compressed_kv_gather(
+            key,
+            outside,
+            populate,
+            in_place_reuse=True,
+            source_written=False,
+        )
+        assert populate.call_count == 4
+    finally:
+        reset_workspace_manager()
+
+
 def test_swa_only_pack8_routes_aligned_single_request_to_mate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -357,9 +599,22 @@ def test_v41_swa_patches_wire_direct_out_one_pass_gather_and_kv_only_insert() ->
     )
     assert "allow_sparse_direct_out=self._allow_sparse_direct_out" in prefill_text
     assert "shared_prefill_compressed_kv_gather(" in prefill_text
+    assert "in_place_reuse=single_chunk_prefill" in prefill_text
+    assert (
+        "self._effective_prefill_chunk_size = min(" in prefill_text
+        and "self.PREFILL_CHUNK_SIZE, vllm_config.scheduler_config.max_num_seqs"
+        in prefill_text
+    )
     assert "maybe_flash_mla_swa_only_prefill_pack8(" in prefill_text
+    assert "combined_lens_out, kv = get_prefill_workspace(" in prefill_text
     assert "needs_paged_prefill_swa_indices: ClassVar[bool] = False" in prefill_text
     assert "if current_platform.is_rocm() or current_platform.is_musa()" in prefill_text
+
+    ws_text = (SERIES / "00-foundation/vllm/v1/worker/workspace.py.patch").read_text(
+        encoding="utf-8"
+    )
+    assert "def current_workspace_usable_bytes(" in ws_text
+    assert "def consume_intervening_high_water(" in ws_text
 
     kv_text = (
         SERIES / "02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch"

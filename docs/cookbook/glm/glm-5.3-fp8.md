@@ -202,6 +202,16 @@ clean answer content with zero reasoning tokens. The GLM-5.3 workaround is
 needed because its original template does not read `enable_thinking`, as
 documented in [vLLM issue #54744](https://github.com/vllm-project/vllm/issues/54744#issuecomment-5506461377).
 
+## Large-M FP8 grouped MoE
+
+On MP31, GLM-5 DSA models (including GLM-5.2 and GLM-5.3) use MATE's
+per-expert GEMM for both routed projections when a block-FP8 DeepGEMM step
+processes more than 512 input rows by default. To tune the cutoff, pass e.g.
+`--kernel-config '{"moe_per_expert_gemm_token_threshold": 1024}'`: 1024 rows
+use the original path, 1025 use per-expert GEMM. Zero allows every nonempty
+eligible step. Draft layers and unsupported models keep the original path.
+To disable it regardless of row count, pass `--kernel-config '{"enable_moe_per_expert_gemm": false}'`.
+
 ## Verification
 
 The startup log should include:

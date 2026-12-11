@@ -126,6 +126,11 @@ def resolve_deepseek_v41_contract(
     flash_fp8 = _has_complete_identity(model) and _matches_flash_fp8_shape(model)
     w4afp8 = _has_complete_identity(model) and _matches_w4afp8_shape(model)
 
+    if flash_fp8 or w4afp8:
+        supported.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+        if execution.decode_context_parallel_size == 1 and not execution.enable_dbo:
+            preferred.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+
     if flash_fp8:
         # The folded shared expert rides the small-M FP8 MoE kernel after the
         # native expert block is refined to the 32x32 TP8 shard shape. DSpark
