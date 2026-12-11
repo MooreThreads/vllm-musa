@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /requirements
+    schedule:
+      interval: daily
+    versioning-strategy: increase
+    allow:
+      - dependency-name: torchada
+      - dependency-name: mthreads-ml-py
+    exclude-paths:
+      - build.txt
+      - dev.txt
+      - musa.txt
+      - musa_private.txt
+      - test.txt
+      - vllm_runtime_transitive.txt
