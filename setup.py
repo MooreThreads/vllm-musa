@@ -244,6 +244,7 @@ VLLM_MUSA_CSRC_SOURCES = [
     "csrc/musa/quantization/fused_add_rms_norm_per_token_group_fp8_quant.cu",
     "csrc/musa/quantization/per_token_group_quant_8bit_vec.cu",
     "csrc/musa/sampler.mu",
+    "csrc/musa/min_p_sampler.mu",
     "csrc/musa/top_k_renorm.mu",
     "csrc/musa/top_k_mask_logits.mu",
     "csrc/musa/top_p_mask_logits.mu",

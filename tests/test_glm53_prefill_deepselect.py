@@ -211,7 +211,7 @@ def test_materialized_prefill_and_decode_reject_non_block64_cache(block_size):
 
 
 def test_block128_prefill_fp8_mqa_topk_matches_torch(musa_torch):
-    from vllm.model_executor.layers import sparse_attn_indexer as indexer
+    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
 
     torch = musa_torch
     block_size, head_dim, heads, topk = 128, 128, 32, 8
@@ -489,7 +489,7 @@ def test_glm_materialized_prefill_selector(
 
 @pytest.mark.parametrize("output_offset", [0, 1])
 def test_window_returns_relative_indices(musa_torch, output_offset):
-    from vllm.model_executor.layers import sparse_attn_indexer as indexer
+    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
 
     torch = musa_torch
     scores = torch.tensor([[99, 88, 2, 8, 3, 77]], device="musa", dtype=torch.float32)

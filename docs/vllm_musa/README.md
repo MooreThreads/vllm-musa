@@ -19,7 +19,7 @@ For developer guidance on adding IR providers, OOT layers, Torch custom ops, and
 
 Implements `MUSAPlatform` (`MUSAPlatformBase`, an out-of-tree `Platform` subclass) with two variants auto-selected at import:
 
-- **`MtmlMUSAPlatform`** – Uses MTML (`pymtml`) for device queries without initializing a MUSA context (with device-name architecture inference fallback when MTML capability reporting is unavailable).
+- **`MtmlMUSAPlatform`** – Uses MTML (`pymtml`) for device queries without initializing a MUSA context.
 - **`NonMtmlMUSAPlatform`** – Falls back to `torch.musa` / `torchada` runtime queries when MTML is unavailable.
 
 Key platform responsibilities:
@@ -51,7 +51,7 @@ Registers MUSA-native operator implementations (`rms_norm`, `rotary_embedding`, 
 ### `jit_kernel/` & `kernels/` – JIT and Triton/TileLang Kernels
 
 - **`jit_kernel/`** – On-demand `mcc` / TVM-FFI and TileLang JIT kernels cached under `~/.cache/vllm_musa_jit/` (RoPE, RMSNorm, MoE glue, FA3 metadata lookup, QSA fast top-k, custom all-reduce).
-- **`kernels/`** – MUSA Triton, TileLang, and MATE adapter kernels (fine-block FP8 GEMV/GEMM, mHC pre-norm, DeepSeek-V4 RoPE+KV pack, sparse MQA dispatch, MATE QSA adapters).
+- **`kernels/`** – MUSA Triton, TileLang, and MATE adapter kernels (fine-block FP8 GEMV/GEMM, mHC pre-norm, DeepSeek-V4 RoPE+KV pack, sparse MQA dispatch).
 
 ### `optimization_contract/` – Model & Topology Capability Contracts
 
@@ -71,7 +71,6 @@ Custom `forward_oot` layers and linear kernel adapters registered via `register_
 | `layers/musa_sparse_attn_indexer.py` | Extracted MUSA sparse-attention indexer scoring, paged MQA materialization, and DeepSelect / radix top-k helpers |
 | `layers/quantization/` | FP8 quantization methods, input quantization, and block-scale utilities |
 | `kernels/linear/scaled_mm/` | MUSA DeepGEMM, fine-block FP8 GEMV, and `torch._scaled_mm` linear kernels |
-| `kernels/linear/mixed_precision/` | MATE Marlin W4A16 linear kernel with `TritonW4A16LinearKernel` fallback |
 | `warmup/deep_gemm_warmup.py` | DeepGEMM and paged MQA metadata startup warmup |
 
 #### FP8 MoE backend dispatch
@@ -85,8 +84,8 @@ On S5000, block-128 E4M3 MoE layers use a shape-keyed `auto` policy. Offline-cal
 
 ### `v1/` – Attention Backends, Speculative Decode & Sampling
 
-- `v1/attention/backends/flash_attn.py` – `MUSAFlashAttentionBackend` (MATE FA3 varlen + kvcache decode/verify, Qwen direct decode schedule, and opt-in per-window AOT scheduler metadata via `VLLM_MUSA_FA3_AOT_PER_WINDOW=1`).
-- `v1/attention/backends/mla/` – `MUSAFlashMLABackend` and `MUSAFlashMLASparseBackend` (MATE FlashMLA dense & sparse attention, shared-pool block-64 FP8 KV flattening, batch-invariant single-split scheduling).
+- `v1/attention/backends/flash_attn.py` – `MUSAFlashAttentionBackend` (MATE FA3 varlen + kvcache decode/verify and the Qwen direct decode schedule).
+- `v1/attention/backends/mla/` – `MUSAFlashMLABackend` and `MUSAFlashMLASparseBackend` (MATE FlashMLA dense & sparse attention).
 - `v1/attention/backends/turboquant.py` – TurboQuant KV-cache compression backend (`turboquant_k8v4`, `turboquant_4bit_nc`, `turboquant_k3v4_nc`, `turboquant_3bit_nc`).
 - `v1/sample/` – MUSA logits-domain radix top-k/top-p masking, FlashInfer probability-domain sampling, and CPU-state uniform Gumbel fast paths.
 

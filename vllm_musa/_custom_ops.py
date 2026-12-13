@@ -3,6 +3,8 @@ from functools import cache
 
 import torch
 
+_QWEN_MIN_P_VOCABS = (151936, 248320)
+_QWEN_MIN_P_MAX_BATCH = 64
 _QWEN_TOP_K_RADIX_K = 50
 _QWEN_TOP_K_RADIX_MAX_BATCH = 256
 _QWEN_TOP_K_RADIX_VOCABS = (151936, 248320)
@@ -224,6 +226,66 @@ def _is_validated_musa_device(device: torch.device) -> bool:
         # A device query can fail while the platform is still initializing.
         # Falling back is safer than selecting an architecture-specialized op.
         return False
+
+
+def _is_supported_musa_generator(
+    generator: torch.Generator | None, device: torch.device
+) -> bool:
+    """Check that a seeded generator belongs to the sampled MUSA device."""
+    if generator is None:
+        return True
+    try:
+        generator_device = generator.device
+        if getattr(generator_device, "type", None) != "musa":
+            return False
+        tensor_device_id = _musa_device_index(device)
+        generator_device_id = _musa_device_index(generator_device)
+        return (
+            tensor_device_id is not None
+            and generator_device_id is not None
+            and tensor_device_id == generator_device_id
+        )
+    except Exception:
+        return False
+
+
+def _can_use_chunked_min_p_sampler(
+    probs: torch.Tensor,
+    indices: torch.Tensor | None,
+    maybe_min_p_arr: torch.Tensor | None,
+    deterministic: bool,
+    generator: torch.Generator | None,
+) -> bool:
+    """Gate the chunked min-p kernel to its validated production contract."""
+    return (
+        deterministic
+        and probs.device.type == "musa"
+        and _is_validated_musa_device(probs.device)
+        and probs.dtype == torch.float32
+        and probs.ndim == 2
+        and 0 < probs.shape[0] <= _QWEN_MIN_P_MAX_BATCH
+        and probs.shape[1] in _QWEN_MIN_P_VOCABS
+        and probs.is_contiguous()
+        and _is_supported_musa_generator(generator, probs.device)
+        and (
+            indices is None
+            or (
+                indices.dtype == torch.int32
+                and indices.device == probs.device
+                and indices.is_contiguous()
+                and indices.numel() >= probs.shape[0]
+            )
+        )
+        and (
+            maybe_min_p_arr is None
+            or (
+                maybe_min_p_arr.device == probs.device
+                and maybe_min_p_arr.dtype == torch.float32
+                and maybe_min_p_arr.is_contiguous()
+                and maybe_min_p_arr.numel() >= probs.shape[0]
+            )
+        )
+    )
 
 
 def _top_k_renorm_probs_internal(
@@ -548,10 +610,24 @@ def _min_p_sampling_from_probs_internal(
     generator: torch.Generator | None,
 ) -> torch.Tensor:
     device = probs.device
+    input_probs = probs
+    input_min_p_arr = maybe_min_p_arr
     probs = probs.float()
     maybe_min_p_arr = maybe_min_p_arr.float() if maybe_min_p_arr is not None else None
     samples = torch.empty(probs.size(0), dtype=torch.int32, device=device)
-    torch.ops._C_musa_ops.min_p_sampling_from_probs.default(
+    use_chunked = _can_use_chunked_min_p_sampler(
+        input_probs,
+        indices,
+        input_min_p_arr,
+        deterministic,
+        generator,
+    )
+    op = (
+        torch.ops._C_musa_ops.musa_chunked_min_p_sampling_from_probs.default
+        if use_chunked
+        else torch.ops._C_musa_ops.min_p_sampling_from_probs.default
+    )
+    op(
         probs,
         samples,
         indices,

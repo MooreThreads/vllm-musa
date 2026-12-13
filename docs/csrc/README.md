@@ -38,6 +38,7 @@ Registered in `csrc/musa/torch_bindings.cpp` and declared in `csrc/musa/musa_ops
 | Operator | Source File | Description |
 |---|---|---|
 | `musa_top_k_top_p_sampling_from_probs` | `sampler.mu` | Joint top-k/top-p rejection sampling from probabilities (FlashInfer MUSA port) |
+| `musa_chunked_min_p_sampling_from_probs` | `min_p_sampler.mu` | Chunked radix min-p sampling from probabilities on S5000 for Qwen vocabularies |
 | `musa_top_k_mask_logits` | `top_k_mask_logits.mu` | In-place logits-domain radix top-k masking without full-vocab sort |
 | `musa_top_p_mask_logits` | `top_p_mask_logits.mu` | In-place fused logits-domain radix top-k + top-p masking |
 | `musa_rubymine_top_k_renorm_probs` | `top_k_renorm.mu` | Specialized radix `top_k=50` probability renormalization for Qwen vocabularies |
@@ -57,4 +58,4 @@ Registered in `csrc/musa/torch_bindings.cpp` and declared in `csrc/musa/musa_ops
 | `glm52_indexer_topk_decode`, `glm52_indexer_topk_prefill` | `attention/glm52_indexer_topk.mu` | Native 32-head FP8 sparse-indexer score + top-k for GLM-5 |
 | `deepseek_v4_mhc_pre` | `mhc/deepseek_v4_mhc_pre.mu` | Fused multi-stream HyperConnection pre-norm and Sinkhorn mixing |
 
-Supporting headers under `csrc/musa/`: `musa_ops.h`, `dtype.muh` (`mp_31` vector types and cache-hinted loads/stores), `utils.muh`, and `core/`.
+Supporting headers under `csrc/musa/`: `musa_ops.h`, `common.muh`, `dtype.muh` (`mp_31` vector types and cache-hinted loads/stores), `vec_utils.muh`, and `include/`.
