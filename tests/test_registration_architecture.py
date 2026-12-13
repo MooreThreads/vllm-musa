@@ -39,7 +39,6 @@ IR_LAYERNORM_PATH = REPO_ROOT / "vllm_musa" / "ir" / "layernorm.py"
 KERNELS_INIT_PATH = REPO_ROOT / "vllm_musa" / "kernels" / "__init__.py"
 
 MODEL_EXECUTOR_ADAPTER_MODULES = (
-    "vllm_musa/model_executor/kernels/linear/mixed_precision/__init__.py",
     "vllm_musa/model_executor/layers/fused_moe/fused_moe.py",
     "vllm_musa/model_executor/layers/fused_moe/router/fused_topk_bias_router.py",
     "vllm_musa/model_executor/layers/fused_moe/router/fused_topk_router.py",
@@ -231,8 +230,7 @@ def test_all_compat_adapters_are_wired_into_package_registrars() -> None:
     v1_src = V1_INIT.read_text(encoding="utf-8")
 
     for rel_path in MODEL_EXECUTOR_ADAPTER_MODULES:
-        p = Path(rel_path)
-        mod_stem = p.parent.name if p.name == "__init__.py" else p.stem
+        mod_stem = Path(rel_path).stem
         assert f", {mod_stem})" in me_src, (
             f"{rel_path} is not wired into register_model_executor_adapters()"
         )

@@ -19,6 +19,11 @@ except (ImportError, ModuleNotFoundError):
     _mate_qsa_mqa_decode = None
     _mate_qsa_sparse_attention = None
 
+# Minimum prefill token count to route QSA sparse attention to MATE: cold-cache
+# S5000 A/B measures 0.95x at 8 rows (0.557 ms vs 0.529 ms on Triton), 2.20x at
+# 64 rows, and 4.37x at 256 rows, so 1..15 row prefills stay on Triton.
+_MATE_QSA_PREFILL_MIN_ROWS = 16
+
 __all__ = [
     "mate_qsa_available",
     "mate_qsa_mqa_decode_eligible",
@@ -104,11 +109,17 @@ def try_mate_qsa_sparse_attention(
     v_scale: float | None = None,
 ) -> bool:
     """Dispatch QSA sparse attention to MATE when eligible; return True if handled."""
-    # Only route QSA sparse attention to MATE on prefill batches where S5000
-    # cold-cache A/B benchmarks show 2.04x-4.04x speedups over Triton; small-batch
-    # decode stays on the lower-latency Triton split-k decode kernel unless
-    # VLLM_MUSA_MATE_QSA_DECODE=1 is set explicitly.
-    if not use_prefill_config and os.environ.get("VLLM_MUSA_MATE_QSA_DECODE") != "1":
+    # Route QSA sparse attention to MATE on prefill batches of at least
+    # _MATE_QSA_PREFILL_MIN_ROWS tokens: cold-cache S5000 A/B measures 2.20x at
+    # 64 rows and 4.37x at 256 rows over Triton, while 8-row prefill measures
+    # 0.95x and stays on Triton. Small-batch decode stays on the Triton split-k
+    # kernel unless VLLM_MUSA_MATE_QSA_DECODE=1 is set explicitly.
+    decode_forced = os.environ.get("VLLM_MUSA_MATE_QSA_DECODE") == "1"
+    if not use_prefill_config and not decode_forced:
+        return False
+
+    num_tokens = int(query.shape[0])
+    if use_prefill_config and 0 < num_tokens < _MATE_QSA_PREFILL_MIN_ROWS:
         return False
 
     if not mate_qsa_sparse_eligible(
@@ -120,7 +131,6 @@ def try_mate_qsa_sparse_attention(
     ):
         return False
 
-    num_tokens = int(query.shape[0])
     if num_tokens == 0:
         return True
 
@@ -319,7 +329,7 @@ def warmup_mate_qsa(
         q_probe = torch.zeros((1, num_heads, head_dim), device=device, dtype=dtype)
         if width > 0 and mate_qsa_sparse_eligible(q_probe, key_cache, value_cache):
             max_pages = max(1, min(int(main_block_table.shape[-1]), 4))
-            row_profiles = (8,) if width == 2051 else (8, 64)
+            row_profiles = (16,) if width == 2051 else (16, 64)
             for rows in row_profiles:
                 q_dummy = torch.zeros(
                     (rows, num_heads, head_dim), device=device, dtype=dtype

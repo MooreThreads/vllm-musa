@@ -740,7 +740,7 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
 
         # ==================== MUSA ADAPTATION ====================
         split_attn_metadata = common_attn_metadata
-        is_prefilling = getattr(common_attn_metadata, "is_prefilling", None)
+        is_prefilling = common_attn_metadata.is_prefilling
         if is_prefilling is not None and is_prefilling.shape[0] < num_reqs:
             padded_is_prefilling = torch.zeros(
                 num_reqs,
@@ -758,7 +758,7 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                 require_uniform=False,
                 treat_short_extends_as_decodes=(
                     self.num_speculative_tokens == 0
-                    or getattr(split_attn_metadata, "is_prefilling", None) is None
+                    or split_attn_metadata.is_prefilling is None
                 ),
             )
         )
@@ -1068,7 +1068,8 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                 self.scheduler_metadata[n:] = 0
             scheduler_metadata = self.scheduler_metadata[:n]
 
-        # ==================== MUSA ADAPTATION ====================
+        # MUSA: build one scheduler_metadata slot per distinct sliding window
+        # when VLLM_MUSA_FA3_AOT_PER_WINDOW=1 is enabled on a hybrid model.
         kind_scheduler_metadata: dict[tuple[int, int], torch.Tensor] | None = None
         if (
             scheduler_metadata is not None
@@ -1104,7 +1105,6 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                     slot[m:] = 0
                     window_metadata = slot[:m]
                 kind_scheduler_metadata[window] = window_metadata
-        # ========================== END ==========================
 
         attn_metadata = FlashAttentionMetadata(
             num_actual_tokens=num_actual_tokens,

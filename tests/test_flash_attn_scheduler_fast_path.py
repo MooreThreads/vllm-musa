@@ -149,6 +149,7 @@ def _make_graph_size_64_metadata():
         block_table_tensor=torch.zeros((64, 1), dtype=torch.int32),
         slot_mapping=torch.zeros(64, dtype=torch.int64),
         causal=True,
+        is_prefilling=None,
     )
 
 

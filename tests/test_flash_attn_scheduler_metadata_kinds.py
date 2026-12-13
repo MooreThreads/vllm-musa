@@ -50,6 +50,7 @@ def _common_metadata(*, num_reqs=2, num_actual_tokens=2, max_seq_len=4096, causa
         block_table_tensor=torch.zeros((num_reqs, 64), dtype=torch.int32),
         slot_mapping=torch.zeros(num_actual_tokens, dtype=torch.int64),
         causal=causal,
+        is_prefilling=None,
     )
 
 

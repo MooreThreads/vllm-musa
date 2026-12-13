@@ -7,7 +7,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,7 +52,7 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
     monkeypatch.setattr(mate_qsa, "_mate_qsa_mqa_decode", lambda *a, **kw: None)
     monkeypatch.setattr(mate_qsa, "mate_qsa_sparse_eligible", lambda *a, **kw: True)
 
-    rows = 8
+    rows = 16
     query = torch.zeros((rows, 24, 256), dtype=torch.bfloat16)
     key_cache = torch.zeros((4, 16, 2, 256), dtype=torch.bfloat16)
     value_cache = torch.zeros((4, 16, 2, 256), dtype=torch.bfloat16)
@@ -89,6 +90,25 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
     assert captured["gate"] is None
     assert captured["warp_specialized"] is True
     torch.testing.assert_close(out, torch.ones_like(out))
+
+    # Sub-threshold 8-row prefill stays on Triton (where 8-row A/B is 0.95x).
+    assert (
+        mate_qsa.try_mate_qsa_sparse_attention(
+            query=query[:8],
+            key_cache=key_cache,
+            value_cache=value_cache,
+            logical_indices=logical_indices[:8],
+            block_table=block_table,
+            seq_lens=seq_lens,
+            token_to_req=token_to_req[:8],
+            logical_positions=logical_positions[:8],
+            use_prefill_config=True,
+            out=out[:8],
+            output_gate=gate[:8],
+            scale=256**-0.5,
+        )
+        is False
+    )
 
     # Decode defaults back to Triton split-k unless VLLM_MUSA_MATE_QSA_DECODE=1
     assert (

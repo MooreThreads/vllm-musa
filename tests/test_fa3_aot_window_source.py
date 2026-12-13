@@ -24,7 +24,7 @@ def _source() -> str:
 
 
 def test_the_model_wide_aot_kill_switch_is_gone() -> None:
-    """A second attention window must not disable AOT for the whole model."""
+    """``_get_sliding_window_configs`` is replaced by per-window layout scanning."""
     assert "_get_sliding_window_configs" not in _source()
 
 
