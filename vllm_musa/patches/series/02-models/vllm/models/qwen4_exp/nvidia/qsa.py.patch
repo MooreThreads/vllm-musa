@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
  1 file changed, 237 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index 9f0934d5a0..315d247333 100644
+index 9f0934d5a0..37ae5fe089 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -4,6 +4,7 @@
@@ -235,11 +235,11 @@ index 9f0934d5a0..315d247333 100644
 +                logical_positions=logical_positions,
 +                use_prefill_config=use_prefill_config,
 +                out=out,
-+                output_gate=gate,
 +                scale=self.scale,
 +                k_scale=k_scale,
 +                v_scale=v_scale,
 +            ):
++                _apply_qsa_output_gate(out, gate)
 +                logger.info_once(
 +                    "QSA sparse attention routed to MATE: q=%s cache=%s",
 +                    tuple(query.shape),

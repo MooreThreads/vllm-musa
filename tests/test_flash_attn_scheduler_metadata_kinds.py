@@ -22,10 +22,17 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tests.conftest import ensure_offline_vllm_imports
+flash_attn = None
 
-ensure_offline_vllm_imports()
-from vllm_musa.v1.attention.backends import flash_attn  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _load_flash_attn():
+    global flash_attn
+    if flash_attn is None:
+        from vllm_musa.v1.attention.backends import flash_attn as _fa
+
+        flash_attn = _fa
+
 
 FULL = (-1, -1)
 SWA_128 = (127, 0)

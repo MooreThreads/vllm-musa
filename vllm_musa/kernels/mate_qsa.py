@@ -102,7 +102,6 @@ def try_mate_qsa_sparse_attention(
     logical_positions: torch.Tensor | None,
     use_prefill_config: bool,
     out: torch.Tensor,
-    output_gate: torch.Tensor,
     scale: float,
     k_scale: float | None = None,
     v_scale: float | None = None,
@@ -170,8 +169,9 @@ def try_mate_qsa_sparse_attention(
     )
 
     assert _mate_qsa_sparse_attention is not None
-    # Pass gate=None because MATE's gate parameter is per-head [rows, Hq],
-    # whereas Qwen4Exp's output_gate is elementwise [rows, Hq, D].
+    # Pass gate=None because MATE's gate parameter is per-head [rows, Hq];
+    # the caller applies Qwen4Exp's elementwise [rows, Hq, D] output gate via
+    # _apply_qsa_output_gate after attention rounds to storage dtype.
     _mate_qsa_sparse_attention(
         query,
         key_cache,
@@ -187,7 +187,6 @@ def try_mate_qsa_sparse_attention(
         warp_specialized=use_ws,
         out=out,
     )
-    out.mul_(torch.sigmoid(output_gate.float()))
     return True
 
 
@@ -334,7 +333,6 @@ def warmup_mate_qsa(
                     (rows, num_heads, head_dim), device=device, dtype=dtype
                 )
                 out_dummy = torch.empty_like(q_dummy)
-                gate_dummy = torch.zeros_like(q_dummy)
                 idx_dummy = torch.full(
                     (rows, width + 1), -1, device=device, dtype=torch.int32
                 )
@@ -357,7 +355,6 @@ def warmup_mate_qsa(
                     logical_positions=pos_dummy,
                     use_prefill_config=True,
                     out=out_dummy,
-                    output_gate=gate_dummy,
                     scale=head_dim**-0.5,
                 )
                 warmed.append(f"sparse_attn(rows={rows},prefill=True)")

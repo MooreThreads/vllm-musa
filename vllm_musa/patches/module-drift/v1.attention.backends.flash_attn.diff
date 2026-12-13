@@ -63,7 +63,7 @@
  import vllm.envs as envs
  from vllm.config import (
      VllmConfig,
-@@ -60,340 +18,276 @@
+@@ -60,340 +18,275 @@
      get_layers_from_vllm_config,
  )
  from vllm.config.cache import CacheDType
@@ -158,10 +158,9 @@
 +# `(-1, -1)` is MATE's spelling of full attention and the default layer window.
 +FULL_ATTENTION_WINDOW: tuple[int, int] = (-1, -1)
 +
-+# One AOT scheduler slot per attention kind is opt-in. Building the extra plan is
-+# cheap (~65 us per step), while consuming a prebuilt plan in a sliding-window
-+# layer can lose to MATE's internal self-scheduling on small-window models, so
-+# the extra slot defaults to off unless explicitly enabled.
++# One AOT scheduler slot per attention kind is opt-in: consuming a prebuilt
++# plan in a sliding-window layer can lose to MATE's internal self-scheduling on
++# small-window models, so the extra slot defaults to off unless enabled.
 +_AOT_PER_WINDOW_ENABLED = os.environ.get("VLLM_MUSA_FA3_AOT_PER_WINDOW", "0") != "0"
 +
 +
@@ -645,7 +644,7 @@
          return True
 
      @classmethod
-@@ -408,8 +302,9 @@
+@@ -408,8 +301,9 @@
 
      @classmethod
      def supports_per_head_quant_scales(cls) -> bool:
@@ -657,7 +656,7 @@
 
      @staticmethod
      def get_impl_cls() -> type["FlashAttentionImpl"]:
-@@ -419,29 +314,60 @@
+@@ -419,29 +313,60 @@
      def get_builder_cls() -> type["FlashAttentionMetadataBuilder"]:
          return FlashAttentionMetadataBuilder
 
@@ -734,7 +733,7 @@
 
      @classmethod
      def supports_sink(cls) -> bool:
-@@ -451,7 +377,7 @@
+@@ -451,7 +376,7 @@
 
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -743,7 +742,7 @@
 
      @classmethod
      def supports_combination(
-@@ -466,46 +392,11 @@
+@@ -466,46 +391,11 @@
          use_mm_prefix: bool,
          device_capability: DeviceCapability,
      ) -> str | None:
@@ -793,7 +792,7 @@
          return None
 
 
-@@ -527,69 +418,97 @@
+@@ -527,69 +417,97 @@
      block_table: torch.Tensor
      slot_mapping: torch.Tensor
 
@@ -943,7 +942,7 @@
 
 
  class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetadata]):
-@@ -618,18 +537,148 @@
+@@ -618,18 +536,148 @@
      )
      supports_update_block_table: bool = True
 
@@ -1095,7 +1094,7 @@
          batch_size: int,
          cu_query_lens: torch.Tensor,
          max_query_len: int,
-@@ -637,13 +686,18 @@
+@@ -637,13 +685,18 @@
          max_seq_len: int,
          causal: bool | torch.Tensor,
          max_num_splits: int,
@@ -1119,7 +1118,7 @@
          else:
              qkv_dtype = self.kv_cache_dtype
          return get_scheduler_metadata(
-@@ -658,153 +712,11 @@
+@@ -658,153 +711,11 @@
              cu_seqlens_q=cu_query_lens,
              page_size=self.block_size,
              causal=causal,
@@ -1276,7 +1275,7 @@
 
      def build(
          self,
-@@ -812,7 +724,8 @@
+@@ -812,7 +723,8 @@
          common_attn_metadata: CommonAttentionMetadata,
          fast_build: bool = False,
      ) -> FlashAttentionMetadata:
@@ -1286,7 +1285,7 @@
          iterations i.e. spec-decode
          """
          num_reqs = common_attn_metadata.num_reqs
-@@ -825,27 +738,70 @@
+@@ -825,27 +737,70 @@
          slot_mapping = common_attn_metadata.slot_mapping
          causal = common_attn_metadata.causal
 
@@ -1377,7 +1376,7 @@
 
          max_num_splits = 0  # 0 means use FA3's heuristics, not CG compatible
          if (
-@@ -857,100 +813,298 @@
+@@ -857,100 +812,298 @@
              # usage, because the intermediate buffers of size [num_splits,
              # num_heads, num_tokens, head_size] are allocated. Therefore,
              # we only set num_splits when using cuda graphs.
@@ -1750,7 +1749,7 @@
 
          attn_metadata = FlashAttentionMetadata(
              num_actual_tokens=num_actual_tokens,
-@@ -958,63 +1112,109 @@
+@@ -958,63 +1111,109 @@
              query_start_loc=query_start_loc,
              max_seq_len=max_seq_len,
              seq_lens=seq_lens,
@@ -1909,7 +1908,7 @@
 
      def update_block_table(
          self,
-@@ -1024,34 +1224,18 @@
+@@ -1024,34 +1223,18 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1949,7 +1948,7 @@
 
      def __init__(
          self,
-@@ -1090,51 +1274,21 @@
+@@ -1090,51 +1273,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -2005,7 +2004,7 @@
              )
 
          self.sinks = sinks
-@@ -1147,32 +1301,33 @@
+@@ -1147,32 +1300,33 @@
                  "heads in the layer"
              )
 
@@ -2060,7 +2059,7 @@
 
      def forward(
          self,
-@@ -1182,33 +1337,28 @@
+@@ -1182,33 +1336,28 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -2099,7 +2098,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1248,181 +1398,699 @@
+@@ -1248,181 +1397,699 @@
                  layer,
              )
 
@@ -2967,7 +2966,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1437,9 +2105,7 @@
+@@ -1437,9 +2104,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2978,7 +2977,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1460,182 +2126,6 @@
+@@ -1460,182 +2125,6 @@
              layer._v_scale,
          )
 
@@ -3161,7 +3160,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1654,14 +2144,13 @@
+@@ -1654,14 +2143,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -3177,7 +3176,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1672,203 +2161,198 @@
+@@ -1672,203 +2160,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 

@@ -73,10 +73,9 @@ logger = init_logger(__name__)
 # `(-1, -1)` is MATE's spelling of full attention and the default layer window.
 FULL_ATTENTION_WINDOW: tuple[int, int] = (-1, -1)
 
-# One AOT scheduler slot per attention kind is opt-in. Building the extra plan is
-# cheap (~65 us per step), while consuming a prebuilt plan in a sliding-window
-# layer can lose to MATE's internal self-scheduling on small-window models, so
-# the extra slot defaults to off unless explicitly enabled.
+# One AOT scheduler slot per attention kind is opt-in: consuming a prebuilt
+# plan in a sliding-window layer can lose to MATE's internal self-scheduling on
+# small-window models, so the extra slot defaults to off unless enabled.
 _AOT_PER_WINDOW_ENABLED = os.environ.get("VLLM_MUSA_FA3_AOT_PER_WINDOW", "0") != "0"
 
 

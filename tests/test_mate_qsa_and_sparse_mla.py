@@ -8,10 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import ensure_offline_vllm_imports
-
 torch = pytest.importorskip("torch")
-ensure_offline_vllm_imports()
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +65,6 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
     token_to_req = torch.zeros((rows,), dtype=torch.int32)
     logical_positions = torch.arange(rows, dtype=torch.int64)
     out = torch.empty_like(query)
-    gate = torch.zeros_like(query)  # sigmoid(0) == 0.5 -> out becomes 1.0
 
     handled = mate_qsa.try_mate_qsa_sparse_attention(
         query=query,
@@ -81,7 +77,6 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
         logical_positions=logical_positions,
         use_prefill_config=True,
         out=out,
-        output_gate=gate,
         scale=256**-0.5,
     )
 
@@ -92,7 +87,7 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
     assert captured["seq_lens_k"].shape == (2,)
     assert captured["gate"] is None
     assert captured["warp_specialized"] is True
-    torch.testing.assert_close(out, torch.ones_like(out))
+    torch.testing.assert_close(out, torch.full_like(out, 2.0))
 
     # Sub-threshold 8-row prefill stays on Triton (where 8-row A/B is 0.95x).
     assert (
@@ -107,7 +102,6 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
             logical_positions=logical_positions[:8],
             use_prefill_config=True,
             out=out[:8],
-            output_gate=gate[:8],
             scale=256**-0.5,
         )
         is False
@@ -126,7 +120,6 @@ def test_mate_qsa_sparse_adapter_strips_trailing_count_and_casts_positions(
             logical_positions=logical_positions[:1],
             use_prefill_config=False,
             out=out[:1],
-            output_gate=gate[:1],
             scale=256**-0.5,
         )
         is False
