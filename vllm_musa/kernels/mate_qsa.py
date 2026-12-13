@@ -110,10 +110,10 @@ def try_mate_qsa_sparse_attention(
 ) -> bool:
     """Dispatch QSA sparse attention to MATE when eligible; return True if handled."""
     # Route QSA sparse attention to MATE on prefill batches of at least
-    # _MATE_QSA_PREFILL_MIN_ROWS tokens: cold-cache S5000 A/B measures 2.20x at
-    # 64 rows and 4.37x at 256 rows over Triton, while 8-row prefill measures
-    # 0.95x and stays on Triton. Small-batch decode stays on the Triton split-k
-    # kernel unless VLLM_MUSA_MATE_QSA_DECODE=1 is set explicitly.
+    # _MATE_QSA_PREFILL_MIN_ROWS tokens: kernel-level cold-cache S5000 A/B
+    # measures 1.36x at 16 rows, 2.35x at 64 rows, and 4.30x at 256 rows over
+    # Triton, while 8-row prefill stays on Triton. Small-batch decode stays on
+    # Triton split-k unless VLLM_MUSA_MATE_QSA_DECODE=1 is set explicitly.
     decode_forced = os.environ.get("VLLM_MUSA_MATE_QSA_DECODE") == "1"
     if not use_prefill_config and not decode_forced:
         return False

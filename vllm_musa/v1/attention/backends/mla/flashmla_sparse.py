@@ -164,20 +164,23 @@ def _musa_backend_sparse_fwd(
     )
 
 
+_ORIG_FP8_KV_PAGES = _core_sparse._fp8_kv_pages
+
+
 def _musa_fp8_kv_pages(
     kv_cache: torch.Tensor, block_size: int
 ) -> tuple[torch.Tensor, int | None]:
-    """Flatten block-outermost 64-token FP8 sparse MLA caches to row views.
+    """Flatten non-contiguous 64-token FP8 sparse MLA caches to row views.
 
     Upstream short-circuits ``block_size == 64`` assuming contiguous blocks,
     which breaks shared block-outermost (BLHNC/BLNHC) pools where consecutive
     blocks are separated by other layers' pages and ``kv_cache.view(-1, 1, 656)``
     fails on non-contiguous outer strides.
     """
-    if block_size == 64 and kv_cache.is_contiguous():
-        return kv_cache, None
-    rows, block_stride_rows = flat_kv_row_view(kv_cache, block_size)
-    return rows.view(-1, 64, rows.shape[-1]), block_stride_rows
+    if block_size == 64 and not kv_cache.is_contiguous():
+        rows, block_stride_rows = flat_kv_row_view(kv_cache, block_size)
+        return rows.view(-1, 64, rows.shape[-1]), block_stride_rows
+    return _ORIG_FP8_KV_PAGES(kv_cache, block_size)
 
 
 _HOOKS_INSTALLED = False
