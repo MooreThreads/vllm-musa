@@ -152,7 +152,7 @@ def _default_non_musa_platform_method(
     try:
         from vllm.platforms import current_platform
         from vllm.platforms.interface import Platform
-    except Exception:
+    except ModuleNotFoundError:
         return
     if not callable(getattr(current_platform, "is_musa", None)):
         monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)

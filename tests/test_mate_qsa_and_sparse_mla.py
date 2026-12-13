@@ -192,11 +192,125 @@ def test_qsa_patches_and_flashmla_sparse_oot_wire_musa_hooks() -> None:
     ).read_text(encoding="utf-8")
 
     assert "try_mate_qsa_sparse_attention" in qsa_patch
+    assert "_apply_qsa_output_gate(out, gate)" in qsa_patch
     assert "logical_positions=side_metadata.logical_positions" in qsa_patch
     assert "try_mate_qsa_mqa_decode" in idx_patch
     assert "warmup_mate_qsa" in warmup_patch
     assert "_core_sparse._fp8_kv_pages = _musa_fp8_kv_pages" in sparse_mla_oot
     assert "align_blocks_to_rows(spec, rows=64)" in sparse_mla_oot
+
+
+def test_qsa_mate_caller_applies_output_gate_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ast
+    from types import SimpleNamespace
+
+    import vllm_musa.kernels.mate_qsa as mate_qsa
+
+    applied_qsa = REPO_ROOT / "third_party/vllm/vllm/models/qwen4_exp/nvidia/qsa.py"
+    if not applied_qsa.is_file():
+        pytest.skip("requires applied third_party/vllm tree")
+
+    tree = ast.parse(applied_qsa.read_text(encoding="utf-8"))
+    apply_gate_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_apply_qsa_output_gate"
+    )
+    impl_cls = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and node.name == "Qwen4ExpQSAFlashAttentionImpl"
+    )
+    forward_node = next(
+        node
+        for node in impl_cls.body
+        if isinstance(node, ast.FunctionDef) and node.name == "forward_qsa"
+    )
+    # Verify all three custom MUSA branches (TileLang prefill, TileLang decode,
+    # MATE QSA) call _apply_qsa_output_gate(out, gate) before returning.
+    gate_calls = [
+        node
+        for node in ast.walk(forward_node)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_apply_qsa_output_gate"
+    ]
+    assert len(gate_calls) == 3
+
+    fake_platform = SimpleNamespace(is_musa=lambda: True)
+    ns: dict[str, object] = {
+        "torch": torch,
+        "os": __import__("os"),
+        "current_platform": fake_platform,
+        "logger": SimpleNamespace(info_once=lambda *a, **kw: None),
+        "FlashAttentionMetadata": object,
+    }
+    exec(
+        compile(
+            ast.Module(body=[apply_gate_node, forward_node], type_ignores=[]),
+            str(applied_qsa),
+            "exec",
+        ),
+        ns,
+    )
+    forward_qsa = ns["forward_qsa"]
+
+    monkeypatch.setattr(
+        mate_qsa,
+        "_mate_qsa_sparse_attention",
+        lambda *_a, out=None, **_kw: out.fill_(2.0),
+    )
+    monkeypatch.setattr(mate_qsa, "_mate_qsa_mqa_decode", lambda *a, **kw: None)
+    monkeypatch.setattr(mate_qsa, "mate_qsa_sparse_eligible", lambda *a, **kw: True)
+
+    rows = 16
+    impl = SimpleNamespace(
+        alibi_slopes=None,
+        sinks=None,
+        sliding_window=(-1, -1),
+        head_size=256,
+        kv_cache_dtype="bfloat16",
+        scale=256**-0.5,
+        _musa_tilelang_ok=lambda *_a, **_kw: False,
+    )
+    layer = SimpleNamespace(
+        topk_indices_buffer=torch.zeros((rows, 2052), dtype=torch.int32)
+    )
+    attn_metadata = SimpleNamespace(
+        num_actual_tokens=rows,
+        max_seq_len=4096,
+        max_query_len=rows,
+        query_start_loc=torch.tensor([0, rows], dtype=torch.int32),
+        seq_lens=torch.tensor([rows], dtype=torch.int32),
+        block_table=torch.zeros((1, 4), dtype=torch.int32),
+    )
+    query = torch.zeros((rows, 24, 256), dtype=torch.bfloat16)
+    dummy_kv = torch.zeros((rows, 2, 256), dtype=torch.bfloat16)
+    kv_cache = torch.zeros((4, 2, 16, 512), dtype=torch.bfloat16)
+    output = torch.empty_like(query)
+    # gate=0 -> sigmoid(0)=0.5 -> 2.0 * 0.5 == 1.0 (twice: 0.5; un-gated: 2.0)
+    output_gate = torch.zeros_like(query)
+    token_to_req = torch.zeros((rows,), dtype=torch.int32)
+    logical_positions = torch.arange(rows, dtype=torch.int32)
+
+    res = forward_qsa(
+        impl,
+        layer,
+        query,
+        dummy_kv,
+        dummy_kv,
+        kv_cache,
+        attn_metadata,
+        output,
+        token_to_req,
+        True,
+        output_gate,
+        logical_positions=logical_positions,
+    )
+    torch.testing.assert_close(res, torch.ones_like(res))
 
 
 def test_musa_fp8_kv_pages_flattens_non_contiguous_block64_shared_pool() -> None:

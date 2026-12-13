@@ -295,6 +295,11 @@ def test_layouts_resolve_on_first_aot_build_not_on_fast_build(monkeypatch, stub)
 # --------------------------------------------------------------------------- #
 # builder: paths that must stay single-slot
 # --------------------------------------------------------------------------- #
+def test_per_window_aot_defaults_to_disabled():
+    """``VLLM_MUSA_FA3_AOT_PER_WINDOW`` must default to disabled on import."""
+    assert flash_attn._AOT_PER_WINDOW_ENABLED is False
+
+
 def test_multi_window_aot_is_opt_in(monkeypatch, stub):
     """Default behaviour must match upstream: one window schedule only."""
     monkeypatch.setattr(flash_attn, "_AOT_PER_WINDOW_ENABLED", False)
