@@ -75,19 +75,19 @@ def test_collect_env_handles_empty_minidump_dir(
     assert str(dump_file) in captured_with_dump.err
 
 
-def test_rotary_embedding_oot_falls_back_to_native_on_cpu() -> None:
+def test_rotary_embedding_oot_falls_back_to_native_on_cpu(
+    offline_vllm_imports,
+) -> None:
     pytest.importorskip("torch")
     import torch
 
-    from tests.conftest import ensure_offline_vllm_imports
-
-    ensure_offline_vllm_imports(stub_model_executor_pkg=True)
+    offline_vllm_imports(stub_model_executor_pkg=True)
     from vllm_musa.model_executor.layers.rotary_embedding.base import (
         MusaRotaryEmbedding,
     )
 
     layer = object.__new__(MusaRotaryEmbedding)
-    layer._musa_use_native_quantized_piecewise = False
+    layer._musa_quant_piecewise_native = False
     called: dict[str, object] = {}
 
     def fake_forward_native(positions, query, key=None):
@@ -105,11 +105,11 @@ def test_rotary_embedding_oot_falls_back_to_native_on_cpu() -> None:
     assert k_out is not None and torch.equal(k_out, torch.full_like(key, 2.0))
 
 
-def test_flash_attn_builder_disables_cascade_attention() -> None:
+def test_flash_attn_builder_disables_cascade_attention(
+    offline_vllm_imports,
+) -> None:
     pytest.importorskip("torch")
-    from tests.conftest import ensure_offline_vllm_imports
-
-    ensure_offline_vllm_imports()
+    offline_vllm_imports()
     from vllm_musa.v1.attention.backends.flash_attn import (
         FlashAttentionMetadataBuilder,
     )
@@ -133,13 +133,12 @@ def test_flash_attn_builder_disables_cascade_attention() -> None:
 
 def test_flashmla_batch_invariant_builds_single_split_schedule(
     monkeypatch: pytest.MonkeyPatch,
+    offline_vllm_imports,
 ) -> None:
     pytest.importorskip("torch")
     import torch
 
-    from tests.conftest import ensure_offline_vllm_imports
-
-    ensure_offline_vllm_imports()
+    offline_vllm_imports()
     import vllm_musa.v1.attention.backends.mla.flashmla as flashmla_mod
 
     captured: dict[str, object] = {}

@@ -101,12 +101,11 @@ def test_resolver_normalizes_int_enum_by_member_name() -> None:
 
 
 def test_mtml_get_device_capability_with_musa_visible_devices(
-    monkeypatch, mock_pymtml
+    monkeypatch, mock_pymtml, offline_torchada_stub
 ) -> None:
     pytest.importorskip("torch")
-    from tests.conftest import ensure_offline_torchada_stub
+    import sys
 
-    ensure_offline_torchada_stub()
     import vllm_musa.platform as musa_platform
     from vllm_musa.platform import MtmlMUSAPlatform
 
@@ -174,3 +173,7 @@ def test_mtml_get_device_capability_with_musa_visible_devices(
         assert MtmlMUSAPlatform.get_device_capability(3) is None
     finally:
         MtmlMUSAPlatform.get_device_capability.cache_clear()
+        if "pymtml" not in sys.modules or isinstance(
+            sys.modules["pymtml"], type(mock_pymtml)
+        ):
+            sys.modules.pop("vllm_musa.platform", None)
