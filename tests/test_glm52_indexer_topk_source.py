@@ -55,20 +55,22 @@ def test_glm52_indexer_dispatch_has_shortcut_and_safe_fallback_boundary():
     series = _read(
         "vllm_musa/patches/series/01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
     )
+    oot = _read("vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py")
 
-    assert "VLLM_MUSA_GLM52_INDEXER_TOPK_NATIVE" in series
-    assert "_musa_try_fill_all_sparse_indexer_indices" in series
-    assert "int(metadata.max_seq_len) > int(topk_tokens)" in series
-    assert "_musa_custom_ops.sparse_indexer_fill_all(" in series
     assert "exact_indexer_materialization_mode(vllm_config)" in series
-    assert 'VLLM_MUSA_GLM52_INDEXER_TOPK_FUSED", "0"' in series
-    assert "q_quant.shape[1] == 32" in series
-    assert "topk_tokens <= 2048" in series
-    assert "<= 8192" in series
-    assert "_musa_custom_ops.glm52_indexer_topk_decode(" in series
-    assert "_musa_custom_ops.glm52_indexer_topk_prefill(" in series
-    assert "_musa_custom_ops.sparse_indexer_topk_decode(" in series
-    assert "decode_metadata.schedule_metadata" in series
+    assert "_musa_fill_exact_sparse_indexer_indices(" in series
+    assert "VLLM_MUSA_GLM52_INDEXER_TOPK_NATIVE" in oot
+    assert "_musa_try_fill_all_sparse_indexer_indices" in oot
+    assert "int(metadata.max_seq_len) > int(topk_tokens)" in oot
+    assert "_musa_custom_ops.sparse_indexer_fill_all(" in oot
+    assert 'VLLM_MUSA_GLM52_INDEXER_TOPK_FUSED", "0"' in oot
+    assert "q_quant.shape[1] == 32" in oot
+    assert "topk_tokens <= 2048" in oot
+    assert "<= 8192" in oot
+    assert "_musa_custom_ops.glm52_indexer_topk_decode(" in oot
+    assert "_musa_custom_ops.glm52_indexer_topk_prefill(" in oot
+    assert "_musa_custom_ops.sparse_indexer_topk_decode(" in oot
+    assert "decode_metadata.schedule_metadata" in oot
 
 
 def test_musa_decode_schedule_metadata_is_precomputed_for_graph_capture():
@@ -85,14 +87,12 @@ def test_musa_decode_schedule_metadata_is_precomputed_for_graph_capture():
 
 
 def test_deepseek_v4_dispatch_stays_shape_isolated():
-    series = _read(
-        "vllm_musa/patches/series/01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
-    )
+    oot = _read("vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py")
 
-    assert "q_quant.shape[1] != 64" in series
-    assert "topk_tokens > 512" in series
-    assert "_musa_custom_ops.deepseek_v4_indexer_topk_decode(" in series
-    assert "_musa_custom_ops.deepseek_v4_indexer_topk_prefill(" in series
+    assert "q_quant.shape[1] != 64" in oot
+    assert "topk_tokens > 512" in oot
+    assert "_musa_custom_ops.deepseek_v4_indexer_topk_decode(" in oot
+    assert "_musa_custom_ops.deepseek_v4_indexer_topk_prefill(" in oot
 
 
 def test_sparse_mla_sanitizes_indices_before_kv_loads():

@@ -24,7 +24,7 @@ def test_prefill_and_mixed_forward_backend_to_correct_rows(decode_rows):
     import numpy as np
 
     root = Path(__file__).resolve().parents[1]
-    source = root / "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+    source = root / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
     node = next(
         item
         for item in ast.parse(source.read_text()).body
@@ -97,7 +97,7 @@ def test_prefill_routes_current_tile(mode, backend, start, leaf):
     from vllm_musa.kernels.sparse_mqa_dispatch import use_deep_select
 
     root = Path(__file__).resolve().parents[1]
-    source = root / "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+    source = root / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
     helpers = {
         "_musa_fill_chunk_from_logits",
         "_musa_select_indexer_topk",
@@ -157,7 +157,7 @@ def test_materialized_prefill_and_decode_reject_non_block64_cache(block_size):
     import numpy as np
 
     source = Path(__file__).resolve().parents[1] / (
-        "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+        "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
     )
     helpers = {
         "_musa_try_fill_prefill_topk_from_materialized_logits",
@@ -265,7 +265,7 @@ def test_decode_only_short_prefill_falls_back_to_native():
     import numpy as np
 
     source = Path(__file__).resolve().parents[1] / (
-        "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+        "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
     )
     helpers = {
         "_musa_try_fill_prefill_topk_from_indexer_cache_native",
@@ -321,7 +321,7 @@ def test_deepseek_v4_prefill_unifies_on_materialized_path(seq_len, backend):
     import numpy as np
 
     source = Path(__file__).resolve().parents[1] / (
-        "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+        "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
     )
     node = next(
         item
@@ -381,10 +381,11 @@ def test_glm_materialized_prefill_selector(
     monkeypatch, musa_torch, backend, output_offset, split_request, route, width
 ):
     from mate import deep_gemm
-    from vllm.model_executor.layers import sparse_attn_indexer as indexer
     from vllm.v1.attention.backends.mla.indexer import (
         DeepseekV32IndexerPrefillChunkMetadata,
     )
+
+    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
 
     torch = musa_torch
     if torch.musa.get_device_capability() != (3, 1):

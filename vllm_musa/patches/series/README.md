@@ -19,10 +19,10 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (75 single-file patches): shared operator and subsystem
+- `01-components/` (71 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
-- `02-models/` (42 single-file patches): model-family adaptations mirroring
+- `02-models/` (46 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
 - `99-upstream/` (4 PR entries): multi-file upstream vLLM cherry-picks
@@ -147,13 +147,9 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/rotary_embedding/mrope.py` |
 | `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/sparse_attn_indexer.py` |
 | `01-components/vllm/parser/engine/registered_adapters.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/engine/registered_adapters.py` |
-| `01-components/vllm/parser/qwen4.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/qwen4.py` |
 | `01-components/vllm/reasoning/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/__init__.py` |
-| `01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/qwen4_engine_reasoning_parser.py` |
-| `01-components/vllm/renderers/qwen4.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/qwen4.py` |
 | `01-components/vllm/renderers/registry.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/registry.py` |
 | `01-components/vllm/tool_parsers/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/tool_parsers/__init__.py` |
-| `01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch` | `01-components` | MUSA source adaptation for `vllm/tool_parsers/qwen4_engine_tool_parser.py` |
 | `01-components/vllm/transformers_utils/config.py.patch` | `01-components` | MUSA source adaptation for `vllm/transformers_utils/config.py` |
 | `01-components/vllm/utils/deep_gemm.py.patch` | `01-components` | MUSA source adaptation for `vllm/utils/deep_gemm.py` |
 | `01-components/vllm/v1/attention/backends/gdn_attn.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/gdn_attn.py` |
@@ -221,7 +217,11 @@ commits directly), then verify with
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/qsa.py` |
+| `02-models/vllm/parser/qwen4.py.patch` | `02-models` | MUSA source adaptation for `vllm/parser/qwen4.py` |
+| `02-models/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch` | `02-models` | MUSA source adaptation for `vllm/reasoning/qwen4_engine_reasoning_parser.py` |
+| `02-models/vllm/renderers/qwen4.py.patch` | `02-models` | MUSA source adaptation for `vllm/renderers/qwen4.py` |
 | `02-models/vllm/tokenizers/registry.py.patch` | `02-models` | MUSA source adaptation for `vllm/tokenizers/registry.py` |
+| `02-models/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch` | `02-models` | MUSA source adaptation for `vllm/tool_parsers/qwen4_engine_tool_parser.py` |
 | `99-upstream/pp-shared-indexer-topk.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pp-shared-indexer-topk.patch`) |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |

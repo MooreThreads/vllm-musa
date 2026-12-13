@@ -5,16 +5,19 @@ SERIES = ROOT / "vllm_musa" / "patches" / "series"
 INDEXER_PATCH = (
     SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
+OOT_INDEXER = ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
 ATTENTION_PATCH = SERIES / "02-models/vllm/models/deepseek_v4/attention.py.patch"
 
 
 def test_dsv4_native_indexer_does_not_select_metadata_only_recent_path() -> None:
     """No-MTP DSV4 must retain learned-indexer semantics during graph capture."""
     patch = INDEXER_PATCH.read_text()
+    oot = OOT_INDEXER.read_text()
     assert "uses_musa_recent_indices" not in patch
     assert "forward_musa_recent" not in patch
     assert "_musa_fill_recent_sparse_indexer_indices" not in patch
-    assert "def _musa_fill_exact_sparse_indexer_indices_capture(" in patch
+    assert "_musa_fill_recent_sparse_indexer_indices" not in oot
+    assert "def _musa_fill_exact_sparse_indexer_indices_capture(" in oot
 
 
 def test_dsv4_attention_and_graph_decode_are_learned_only() -> None:

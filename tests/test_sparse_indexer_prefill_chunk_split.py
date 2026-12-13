@@ -15,12 +15,11 @@ PATCH = (
 )
 
 
-def _added_lines() -> list[str]:
-    return [
-        line[1:].strip()
-        for line in PATCH.read_text().splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
+OOT_INDEXER = ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
+
+
+def _oot_lines() -> list[str]:
+    return [line.strip() for line in OOT_INDEXER.read_text().splitlines()]
 
 
 def test_patch_only_changes_the_sparse_indexer() -> None:
@@ -33,11 +32,11 @@ def test_patch_only_changes_the_sparse_indexer() -> None:
 
 
 def test_refused_chunks_are_split_before_the_row_loop() -> None:
-    added = _added_lines()
-    split = added.index("sub_chunks = _musa_split_prefill_chunk_per_request(chunk)")
-    requeue = added.index("chunks[:0] = sub_chunks")
+    lines = _oot_lines()
+    split = lines.index("sub_chunks = _musa_split_prefill_chunk_per_request(chunk)")
+    requeue = lines.index("chunks[:0] = sub_chunks")
     assert split < requeue
-    assert "num_reqs=1," in added
+    assert "num_reqs=1," in lines
 
 
 def _chunk(seq_lens: list[int], query_lens: list[int]):

@@ -15,6 +15,7 @@ SERIES_PATCH = (
     / "vllm_musa/patches/series"
     / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
+OOT_INDEXER = ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
 
 
 def test_radix_topk_lives_in_its_own_dsv4_kernel_file() -> None:
@@ -37,13 +38,8 @@ def test_radix_topk_lives_in_its_own_dsv4_kernel_file() -> None:
 
 
 def test_series_routes_small_topk_to_the_staged_radix_op() -> None:
-    text = SERIES_PATCH.read_text()
-    added_block = "\n".join(
-        line[1:]
-        for line in text.splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    )
-    select = added_block[added_block.index("def _musa_select_indexer_topk(") :]
+    text = OOT_INDEXER.read_text()
+    select = text[text.index("def _musa_select_indexer_topk(") :]
     select = select[: select.index("\ndef ", 1)]
     assert "if topk <= 512:" in select
     assert "_musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode(" in select

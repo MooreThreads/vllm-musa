@@ -3,7 +3,7 @@ From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt vllm/reasoning/qwen4_engine_reasoning_parser.py
 
-Musa-Series: 01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch
+Musa-Series: 02-models/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch
 ---
  vllm/reasoning/qwen4_engine_reasoning_parser.py | 6 ++++++
  1 file changed, 6 insertions(+)

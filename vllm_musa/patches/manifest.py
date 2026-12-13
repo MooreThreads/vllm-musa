@@ -125,10 +125,20 @@ _FOUNDATION_EXACT_PATHS = frozenset(
 )
 
 
+_MODELS_EXACT_PATHS = frozenset(
+    {
+        "vllm/parser/qwen4.py",
+        "vllm/reasoning/qwen4_engine_reasoning_parser.py",
+        "vllm/renderers/qwen4.py",
+        "vllm/tool_parsers/qwen4_engine_tool_parser.py",
+    }
+)
+
+
 def tier_for_upstream_path(upstream_rel: str) -> str:
     """Return the canonical MUSA tier owning adaptations to ``upstream_rel``."""
     path = upstream_rel.lstrip("/")
-    if path.startswith(_MODELS_PREFIXES):
+    if path.startswith(_MODELS_PREFIXES) or path in _MODELS_EXACT_PATHS:
         return "02-models"
     if (
         path.startswith("vllm/model_executor/warmup/")
@@ -556,6 +566,12 @@ _SHADOW_MODULES = [
         "vllm_musa/model_executor/layers/rotary_embedding/base.py",
         "vllm/model_executor/layers/rotary_embedding/base.py",
         "OOT subclass/register seam",
+    ),
+    (
+        "5",
+        "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py",
+        "vllm/model_executor/layers/sparse_attn_indexer.py",
+        "OOT sparse attention indexer scoring, materialization, and top-k helpers",
     ),
     (
         "5",
