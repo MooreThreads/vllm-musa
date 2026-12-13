@@ -22,7 +22,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from vllm_musa.v1.attention.backends import flash_attn
+from tests.conftest import ensure_offline_vllm_imports
+
+ensure_offline_vllm_imports()
+from vllm_musa.v1.attention.backends import flash_attn  # noqa: E402
 
 FULL = (-1, -1)
 SWA_128 = (127, 0)

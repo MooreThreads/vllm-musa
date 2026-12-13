@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import ensure_offline_vllm_imports
+
 torch = pytest.importorskip("torch")
+ensure_offline_vllm_imports()
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

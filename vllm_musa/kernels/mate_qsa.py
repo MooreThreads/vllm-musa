@@ -19,9 +19,8 @@ except (ImportError, ModuleNotFoundError):
     _mate_qsa_mqa_decode = None
     _mate_qsa_sparse_attention = None
 
-# Minimum prefill token count to route QSA sparse attention to MATE: cold-cache
-# S5000 A/B measures 0.95x at 8 rows (0.557 ms vs 0.529 ms on Triton), 2.20x at
-# 64 rows, and 4.37x at 256 rows, so 1..15 row prefills stay on Triton.
+# Minimum prefill token count to route QSA sparse attention to MATE; 1..15 row
+# prefills stay on Triton (see kernel-level A/B in try_mate_qsa_sparse_attention).
 _MATE_QSA_PREFILL_MIN_ROWS = 16
 
 __all__ = [
