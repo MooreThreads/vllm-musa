@@ -28,16 +28,20 @@ requires_musa = pytest.mark.skipif(
 )
 
 
+def test_worker_verify_and_decode_use_musa_filter() -> None:
+    sampler.install_hooks()
+    assert sampler.vllm_worker_states.apply_top_k_top_p is sampler._apply_top_k_top_p
+    assert sampler.vllm_worker_sampler.apply_top_k_top_p is sampler._apply_top_k_top_p
+
+
 @requires_musa
 def test_worker_verify_top_p_excludes_tokens_below_nucleus() -> None:
     sampler.install_hooks()
-    worker_filter = sampler.vllm_worker_states.apply_top_k_top_p
-    assert worker_filter is sampler._apply_top_k_top_p
     logits = torch.full((6, 154880), -30.0, device="musa")
     logits[:, 276] = 0.0
     logits[:, 38402] = -5.0
     top_p = torch.full((6,), 0.95, device="musa")
-    keep = worker_filter(logits, None, top_p).isfinite()
+    keep = sampler.vllm_worker_states.apply_top_k_top_p(logits, None, top_p).isfinite()
     assert keep[:, 276].all()
     assert keep.sum().item() == 6
 
