@@ -865,43 +865,74 @@ def flash_mla_sparse_fwd(
 
 _DECODE_OUT_STATE = threading.local()
 _DECODE_ALLOC_HOOK_LOCK = threading.Lock()
+_DECODE_ALLOC_ACTIVE_COUNT = 0
+_DECODE_ALLOC_HOOK_TARGET: Any = None
 _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS: Callable[..., Any] | None = None
 
 
-def _ensure_decode_alloc_hook_installed() -> Callable[..., Any] | None:
-    """Install one thread-local dispatch wrapper on MATE's decode allocator."""
+def _acquire_decode_alloc_hook() -> bool:
+    """Install a ref-counted thread-local wrapper on MATE's decode allocator."""
+    global _DECODE_ALLOC_ACTIVE_COUNT
+    global _DECODE_ALLOC_HOOK_TARGET
     global _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
     if _mate_decode_common is None:
-        return None
+        return False
     with _DECODE_ALLOC_HOOK_LOCK:
-        current = getattr(
-            _mate_decode_common, "allocate_scheduled_decode_outputs", None
-        )
+        target = _mate_decode_common
+        current = getattr(target, "allocate_scheduled_decode_outputs", None)
         if current is None:
-            return None
-        if getattr(current, "_musa_thread_local_hook", False):
-            return _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
-        _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = current
+            return False
+        if not getattr(current, "_musa_thread_local_hook", False):
+            orig = current
 
-        def _thread_local_allocate(*args, **kwargs):
-            orig = _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
-            assert orig is not None
-            outputs = orig(*args, **kwargs)
-            pending = getattr(_DECODE_OUT_STATE, "pending", None)
-            if pending and len(outputs) == 4:
-                target = pending[-1]
-                glse, out_partial, own, lse = outputs
-                if (own.shape, own.dtype, own.device) == (
-                    target.shape,
-                    target.dtype,
-                    target.device,
-                ):
-                    return glse, out_partial, pending.pop(), lse
-            return outputs
+            def _thread_local_allocate(*args, **kwargs):
+                outputs = orig(*args, **kwargs)
+                pending = getattr(_DECODE_OUT_STATE, "pending", None)
+                if pending and len(outputs) == 4:
+                    wanted = pending[-1]
+                    glse, out_partial, own, lse = outputs
+                    if (own.shape, own.dtype, own.device) == (
+                        wanted.shape,
+                        wanted.dtype,
+                        wanted.device,
+                    ):
+                        return glse, out_partial, pending.pop(), lse
+                return outputs
 
-        _thread_local_allocate._musa_thread_local_hook = True  # type: ignore[attr-defined]
-        _mate_decode_common.allocate_scheduled_decode_outputs = _thread_local_allocate
-        return _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+            _thread_local_allocate._musa_thread_local_hook = True  # type: ignore[attr-defined]
+            _thread_local_allocate._musa_orig_allocate = orig  # type: ignore[attr-defined]
+            target.allocate_scheduled_decode_outputs = _thread_local_allocate
+            _DECODE_ALLOC_HOOK_TARGET = target
+            _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = orig
+            _DECODE_ALLOC_ACTIVE_COUNT = 1
+            return True
+
+        _DECODE_ALLOC_ACTIVE_COUNT += 1
+        return True
+
+
+def _release_decode_alloc_hook() -> None:
+    """Restore the unwrapped allocator once all active contexts have exited."""
+    global _DECODE_ALLOC_ACTIVE_COUNT
+    global _DECODE_ALLOC_HOOK_TARGET
+    global _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+    with _DECODE_ALLOC_HOOK_LOCK:
+        if _DECODE_ALLOC_ACTIVE_COUNT > 0:
+            _DECODE_ALLOC_ACTIVE_COUNT -= 1
+        if (
+            _DECODE_ALLOC_ACTIVE_COUNT == 0
+            and _DECODE_ALLOC_HOOK_TARGET is not None
+            and _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS is not None
+        ):
+            current = getattr(
+                _DECODE_ALLOC_HOOK_TARGET, "allocate_scheduled_decode_outputs", None
+            )
+            if getattr(current, "_musa_thread_local_hook", False):
+                _DECODE_ALLOC_HOOK_TARGET.allocate_scheduled_decode_outputs = (
+                    _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+                )
+            _DECODE_ALLOC_HOOK_TARGET = None
+            _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = None
 
 
 @contextlib.contextmanager
@@ -914,7 +945,7 @@ def _decode_writes_into(
         out is None
         or not out.is_contiguous()
         or _out_overlaps_inputs(out, *inputs)
-        or _ensure_decode_alloc_hook_installed() is None
+        or not _acquire_decode_alloc_hook()
     ):
         yield
         return
@@ -928,6 +959,7 @@ def _decode_writes_into(
         yield
     finally:
         del stack[depth:]
+        _release_decode_alloc_hook()
 
 
 def flash_mla_with_kvcache(
