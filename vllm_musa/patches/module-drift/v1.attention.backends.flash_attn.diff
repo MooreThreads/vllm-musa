@@ -1,6 +1,6 @@
 --- upstream
 +++ musa
-@@ -1,58 +1,15 @@
+@@ -1,58 +1,16 @@
  # SPDX-License-Identifier: Apache-2.0
 +# 2026 - Modified by MetaX Integrated Circuits (Shanghai) Co., Ltd. All Rights Reserved.
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
@@ -9,6 +9,7 @@
  import copy
 -import functools
 -from dataclasses import dataclass
++import os
 +from dataclasses import dataclass, replace
  from typing import Any, ClassVar
 
@@ -62,7 +63,7 @@
  import vllm.envs as envs
  from vllm.config import (
      VllmConfig,
-@@ -60,340 +17,262 @@
+@@ -60,340 +18,276 @@
      get_layers_from_vllm_config,
  )
  from vllm.config.cache import CacheDType
@@ -153,6 +154,16 @@
 -        softcap: float
 -        is_single_batch: bool
 -        num_splits: int
++# MUSA: the attention window is the identity of an AOT scheduler-metadata slot.
++# `(-1, -1)` is MATE's spelling of full attention and the default layer window.
++FULL_ATTENTION_WINDOW: tuple[int, int] = (-1, -1)
++
++# One AOT scheduler slot per attention kind is opt-in. Building the extra plan is
++# cheap (~65 us per step), while consuming a prebuilt plan in a sliding-window
++# layer can lose to MATE's internal self-scheduling on small-window models, so
++# the extra slot defaults to off unless explicitly enabled.
++_AOT_PER_WINDOW_ENABLED = os.environ.get("VLLM_MUSA_FA3_AOT_PER_WINDOW", "0") != "0"
++
 +
 +def reject_per_sequence_causal(attn_metadata: Any) -> None:
 +    """Refuse the per-request causal mask MATE's FA3 wrapper cannot express.
@@ -190,6 +201,7 @@
 +    use_full_cuda_graph: bool,
 +    common_prefix_len: int,
 +    dcp_world_size: int,
++    num_attention_windows: int,
 +    graph_num_reqs: int,
 +    graph_num_decodes: int,
 +    graph_num_tokens: int,
@@ -205,6 +217,9 @@
 +        and use_full_cuda_graph
 +        and common_prefix_len == 0
 +        and dcp_world_size == 1
++        # The direct path hands every layer the same prebuilt schedule, so it
++        # is only sound for a model with a single attention window.
++        and num_attention_windows == 1
 +        and graph_num_reqs == 64
 +        and graph_num_decodes == graph_num_reqs
 +        and graph_num_tokens == graph_num_reqs
@@ -630,7 +645,7 @@
          return True
 
      @classmethod
-@@ -408,8 +287,9 @@
+@@ -408,8 +302,9 @@
 
      @classmethod
      def supports_per_head_quant_scales(cls) -> bool:
@@ -642,7 +657,7 @@
 
      @staticmethod
      def get_impl_cls() -> type["FlashAttentionImpl"]:
-@@ -419,29 +299,60 @@
+@@ -419,29 +314,60 @@
      def get_builder_cls() -> type["FlashAttentionMetadataBuilder"]:
          return FlashAttentionMetadataBuilder
 
@@ -719,7 +734,7 @@
 
      @classmethod
      def supports_sink(cls) -> bool:
-@@ -451,7 +362,7 @@
+@@ -451,7 +377,7 @@
 
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -728,7 +743,7 @@
 
      @classmethod
      def supports_combination(
-@@ -466,46 +377,11 @@
+@@ -466,46 +392,11 @@
          use_mm_prefix: bool,
          device_capability: DeviceCapability,
      ) -> str | None:
@@ -778,7 +793,7 @@
          return None
 
 
-@@ -527,69 +403,62 @@
+@@ -527,69 +418,97 @@
      block_table: torch.Tensor
      slot_mapping: torch.Tensor
 
@@ -817,6 +832,13 @@
 -
      # Optional aot scheduling
      scheduler_metadata: torch.Tensor | None = None
++    # MUSA: one AOT schedule per attention window, keyed by the layer's window.
++    # `scheduler_metadata` stays the primary-window slot (which is full
++    # attention unless a sliding window is the only kind in the model); the map
++    # is only populated when the model mixes attention windows (hybrid full +
++    # SWA) and is None otherwise, so single-window models keep the upstream
++    # fast path.
++    kind_scheduler_metadata: dict[tuple[int, int], torch.Tensor] | None = None
 +    prefix_scheduler_metadata: torch.Tensor | None = None
      max_num_splits: int = 0
 
@@ -836,6 +858,25 @@
 -    rswa_prefix_lens: torch.Tensor | None = None
 -    rswa_window: int | None = None
 -    rswa_window_tensor: torch.Tensor | None = None
+-
+-
+-def _get_sliding_window_configs(
++    def scheduler_metadata_for(
++        self, window: tuple[int, int] | None
++    ) -> torch.Tensor | None:
++        """AOT schedule for the layer whose attention window is ``window``.
++
++        ``None`` means "this layer has no prebuilt schedule": MATE then derives
++        one inside the wrapper, which is slower but always correct. A layer
++        whose window is missing from a populated map must NOT fall back to
++        another window's schedule - that schedule was built from different
++        visible-KV bounds, so its split count describes a different problem.
++        """
++        kind = self.kind_scheduler_metadata
++        if kind is None:
++            return self.scheduler_metadata
++        return kind.get(_normalize_attention_window(window))
++
 +    causal: bool = True
 +
 +    # MUSA: pure-prefill batch with no cached prefix (every context_len == 0),
@@ -848,28 +889,34 @@
 +    # batch size the capture used (padding-aware, so it may differ from
 +    # num_decodes).
 +    schedule_batch_size: int = 0
-
-
- def _get_sliding_window_configs(
++
++
++def _normalize_attention_window(window: tuple[int, int] | None) -> tuple[int, int]:
++    """Normalize the "no window" spelling, and nothing else."""
++    if window is None:
++        return FULL_ATTENTION_WINDOW
++    return (int(window[0]), int(window[1]))
++
++
++def _get_attention_window_layouts(
      vllm_config: VllmConfig,
- ) -> set[tuple[int, int] | None]:
+-) -> set[tuple[int, int] | None]:
 -    """Get the set of all sliding window configs used in the model.
 -
 -    Only inspects FlashAttentionImpl layers, including implementations wrapped
 -    by a composite backend. Other backends (e.g. TurboQuant, MLA) use their own
 -    metadata builders and are skipped.
 -    """
-+    """Get the set of FlashAttention sliding window configs used in the model."""
-     sliding_window_configs: set[tuple[int, int] | None] = set()
+-    sliding_window_configs: set[tuple[int, int] | None] = set()
++) -> tuple[tuple[int, int], ...]:
++    """AOT-relevant attention windows, full attention first."""
++    layouts: set[tuple[int, int]] = set()
      layers = get_layers_from_vllm_config(vllm_config, Attention)
      for layer in layers.values():
 -        for impl in layer.impl.get_impl_variants():
 -            if isinstance(impl, FlashAttentionImpl):
 -                sliding_window_configs.add(impl.sliding_window)
-+        if not isinstance(layer.impl, FlashAttentionImpl):
-+            continue
-+        sliding_window_configs.add(layer.impl.sliding_window)
-     return sliding_window_configs
+-    return sliding_window_configs
 -
 -
 -def _maybe_symmetrize_window(
@@ -884,10 +931,19 @@
 -    if window is not None and window[0] >= 0 and window[1] == 0 and non_causal:
 -        return (window[0], window[0])
 -    return window
++        impl = layer.impl
++        if not isinstance(impl, FlashAttentionImpl):
++            continue
++        if impl.attn_type in (AttentionType.ENCODER_ONLY, AttentionType.ENCODER):
++            continue
++        layouts.add(_normalize_attention_window(impl.sliding_window))
++    if not layouts:
++        layouts.add(FULL_ATTENTION_WINDOW)
++    return tuple(sorted(layouts, key=lambda w: (w[0] >= 0, w)))
 
 
  class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetadata]):
-@@ -618,18 +487,141 @@
+@@ -618,18 +537,148 @@
      )
      supports_update_block_table: bool = True
 
@@ -1006,6 +1062,13 @@
 +        # Sliding window size to be used with the AOT scheduler will be
 +        # populated on first build() call.
 +        self.aot_sliding_window: tuple[int, int] | None = None
++        # MUSA: every attention window the model schedules AOT for, resolved on
++        # the first AOT build (the Attention layers exist by then). The full
++        # attention window is first when the model has one.
++        self.aot_window_layouts: tuple[tuple[int, int], ...] | None = None
++        # Persistent per-window schedule buffers, used with full cudagraphs so
++        # every captured graph reads a fixed address.
++        self._kind_scheduler_metadata_buffers: dict[tuple[int, int], torch.Tensor] = {}
 +
 +        # MUSA: FA3 AOT decode metadata is a pure device-side function of
 +        # seq_lens / query_start_loc, so a speculator may refresh it inside the
@@ -1032,9 +1095,11 @@
          batch_size: int,
          cu_query_lens: torch.Tensor,
          max_query_len: int,
-@@ -638,12 +630,16 @@
+@@ -637,13 +686,18 @@
+         max_seq_len: int,
          causal: bool | torch.Tensor,
          max_num_splits: int,
++        window_size: tuple[int, int] | None = None,
      ) -> torch.Tensor | None:
 -        if not aot_schedule:
 -            return None
@@ -1054,12 +1119,14 @@
          else:
              qkv_dtype = self.kv_cache_dtype
          return get_scheduler_metadata(
-@@ -658,153 +654,9 @@
+@@ -658,153 +712,11 @@
              cu_seqlens_q=cu_query_lens,
              page_size=self.block_size,
              causal=causal,
 -            window_size=_maybe_symmetrize_window(self.aot_sliding_window, causal),
-+            window_size=self.aot_sliding_window,
++            window_size=(
++                self.aot_sliding_window if window_size is None else window_size
++            ),
              num_splits=max_num_splits,
          )
 -
@@ -1209,7 +1276,7 @@
 
      def build(
          self,
-@@ -812,7 +664,8 @@
+@@ -812,7 +724,8 @@
          common_attn_metadata: CommonAttentionMetadata,
          fast_build: bool = False,
      ) -> FlashAttentionMetadata:
@@ -1219,7 +1286,7 @@
          iterations i.e. spec-decode
          """
          num_reqs = common_attn_metadata.num_reqs
-@@ -825,11 +678,37 @@
+@@ -825,27 +738,70 @@
          slot_mapping = common_attn_metadata.slot_mapping
          causal = common_attn_metadata.causal
 
@@ -1228,9 +1295,10 @@
 -        aot_schedule = (
 -            self.aot_schedule and not fast_build and not envs.VLLM_BATCH_INVARIANT
 -        )
+-
 +        # ==================== MUSA ADAPTATION ====================
 +        split_attn_metadata = common_attn_metadata
-+        is_prefilling = common_attn_metadata.is_prefilling
++        is_prefilling = getattr(common_attn_metadata, "is_prefilling", None)
 +        if is_prefilling is not None and is_prefilling.shape[0] < num_reqs:
 +            padded_is_prefilling = torch.zeros(
 +                num_reqs,
@@ -1248,7 +1316,7 @@
 +                require_uniform=False,
 +                treat_short_extends_as_decodes=(
 +                    self.num_speculative_tokens == 0
-+                    or split_attn_metadata.is_prefilling is None
++                    or getattr(split_attn_metadata, "is_prefilling", None) is None
 +                ),
 +            )
 +        )
@@ -1259,10 +1327,57 @@
 +
 +        # the overhead of the aot schedule is not worth it for spec-decode
 +        aot_schedule = self.aot_schedule and not fast_build
-
++
++        if self.aot_window_layouts is None and aot_schedule:
++            layouts = _get_attention_window_layouts(self.vllm_config)
++            self.aot_window_layouts = layouts
++            self.aot_sliding_window = layouts[0]
++            if len(layouts) > 1 and (
++                self.dcp_world_size > 1 or not _AOT_PER_WINDOW_ENABLED
++            ):
++                self.aot_schedule = False
++                aot_schedule = False
++                self.aot_window_layouts = (FULL_ATTENTION_WINDOW,)
++                self.aot_sliding_window = FULL_ATTENTION_WINDOW
++                logger.info_once(
++                    "MUSA FA3: %d attention windows on DCP=%d with per-window AOT "
++                    "enabled=%s keeps AOT scheduling disabled.",
++                    len(layouts),
++                    self.dcp_world_size,
++                    _AOT_PER_WINDOW_ENABLED,
++                    scope="local",
++                )
++            elif len(layouts) > 1:
++                logger.info_once(
++                    "MUSA FA3 AOT scheduling across %d attention windows: %s",
++                    len(layouts),
++                    layouts,
++                    scope="local",
++                )
          if self.aot_sliding_window is None:
-             self.aot_sliding_window = (-1, -1)
-@@ -857,100 +736,251 @@
+-            self.aot_sliding_window = (-1, -1)
+-            # For the AOT scheduler we need the sliding window value to be
+-            # constant for all layers to. We have to populate this on the first
+-            # build() call so the layers are constructed (cannot populate)
+-            # in __init__.
+-            if aot_schedule:
+-                sliding_window_configs = _get_sliding_window_configs(self.vllm_config)
+-                if len(sliding_window_configs) == 1:
+-                    sliding_window_config = sliding_window_configs.pop()
+-                    if sliding_window_config is not None:
+-                        self.aot_sliding_window = sliding_window_config
+-                elif len(sliding_window_configs) > 1:
+-                    self.aot_schedule = False
+-                    aot_schedule = False
++            self.aot_sliding_window = (
++                self.aot_window_layouts[0]
++                if self.aot_window_layouts
++                else FULL_ATTENTION_WINDOW
++            )
+
+         max_num_splits = 0  # 0 means use FA3's heuristics, not CG compatible
+         if (
+@@ -857,100 +813,298 @@
              # usage, because the intermediate buffers of size [num_splits,
              # num_heads, num_tokens, head_size] are allocated. Therefore,
              # we only set num_splits when using cuda graphs.
@@ -1335,6 +1450,7 @@
 +            use_full_cuda_graph=self.use_full_cuda_graph,
 +            common_prefix_len=common_prefix_len,
 +            dcp_world_size=self.dcp_world_size,
++            num_attention_windows=len(self.aot_window_layouts or (None,)),
 +            graph_num_reqs=num_reqs,
 +            graph_num_decodes=num_decodes,
 +            graph_num_tokens=num_actual_tokens,
@@ -1349,7 +1465,13 @@
 +            )
 +
 +        def schedule(
-+            batch_size, cu_query_lens, max_query_len, seqlens, max_seq_len, causal
++            batch_size,
++            cu_query_lens,
++            max_query_len,
++            seqlens,
++            max_seq_len,
++            causal,
++            window_size=None,
 +        ):
 +            if not aot_schedule:
 +                return None
@@ -1361,6 +1483,7 @@
 +                max_seq_len=max_seq_len,
 +                causal=causal,
 +                max_num_splits=max_num_splits,
++                window_size=window_size,
 +            )
 +
 +        use_cascade = common_prefix_len > 0
@@ -1494,6 +1617,7 @@
 +                and 1 <= max_seq_len <= 4096
 +                and causal
 +                and self.aot_sliding_window == (-1, -1)
++                and self.aot_window_layouts == (FULL_ATTENTION_WINDOW,)
 +                and self._sm_count_query_succeeded
 +                and self._sm_count in _SUPPORTED_S5000_FA3_SM_COUNTS
 +                and 1 <= max_num_splits <= self._sm_count
@@ -1585,10 +1709,48 @@
 +                # output buffer.
 +                self.scheduler_metadata[n:] = 0
 +            scheduler_metadata = self.scheduler_metadata[:n]
++
++        # ==================== MUSA ADAPTATION ====================
++        kind_scheduler_metadata: dict[tuple[int, int], torch.Tensor] | None = None
++        if (
++            scheduler_metadata is not None
++            and self.aot_window_layouts is not None
++            and len(self.aot_window_layouts) > 1
++            and not direct_metadata_built
++            and not use_cascade
++            and self.dcp_world_size <= 1
++        ):
++            kind_scheduler_metadata = {}
++            for window in self.aot_window_layouts:
++                if window == self.aot_sliding_window:
++                    kind_scheduler_metadata[window] = scheduler_metadata
++                    continue
++                window_metadata = schedule(
++                    batch_size=num_reqs,
++                    cu_query_lens=query_start_loc,
++                    max_query_len=max_query_len,
++                    seqlens=seq_lens,
++                    max_seq_len=max_seq_len,
++                    causal=causal,
++                    window_size=window,
++                )
++                if window_metadata is None:
++                    continue
++                if self.use_full_cuda_graph:
++                    slot = self._kind_scheduler_metadata_buffers.get(window)
++                    if slot is None:
++                        slot = torch.zeros_like(self.scheduler_metadata)
++                        self._kind_scheduler_metadata_buffers[window] = slot
++                    m = window_metadata.shape[0]
++                    slot[:m] = window_metadata
++                    slot[m:] = 0
++                    window_metadata = slot[:m]
++                kind_scheduler_metadata[window] = window_metadata
++        # ========================== END ==========================
 
          attn_metadata = FlashAttentionMetadata(
              num_actual_tokens=num_actual_tokens,
-@@ -958,63 +988,87 @@
+@@ -958,63 +1112,109 @@
              query_start_loc=query_start_loc,
              max_seq_len=max_seq_len,
              seq_lens=seq_lens,
@@ -1614,6 +1776,7 @@
 +            use_cascade=use_cascade,
 +            common_prefix_len=common_prefix_len,
              scheduler_metadata=scheduler_metadata,
++            kind_scheduler_metadata=kind_scheduler_metadata,
 +            cu_prefix_query_lens=cu_prefix_query_lens,
 +            prefix_kv_lens=prefix_kv_lens,
 +            suffix_kv_lens=suffix_kv_lens,
@@ -1646,12 +1809,6 @@
 -                mm_query_ranges.copy_(
 -                    self.mm_prefix_query_ranges_cpu[:num_mm_tokens],
 -                    non_blocking=True,
--                )
--                attn_metadata.mm_prefix_query_range_tensor = mm_query_ranges
--
--        # R-SWA: copy prefix lengths into persistent buffers (outside the
--        # compiled region) so forward() never allocates during CUDA graph
--        # capture.  rswa_window is a static model config scalar read here.
 +            schedule_batch_size=num_reqs,
 +        )
 +        return attn_metadata
@@ -1675,23 +1832,11 @@
 +        )
 +
 +        buf = self._cu_seqlens_k_buffer
-         if (
--            self.rswa_window is not None
--            and common_attn_metadata.rswa_prefix_lens is not None
++        if (
 +            buf is not None
 +            and metadata.cu_seqlens_k is not None
 +            and metadata.cu_seqlens_k.data_ptr() == buf.data_ptr()
-         ):
--            assert self.persistent_rswa_prefix_lens is not None
--            assert self.persistent_rswa_window_tensor is not None
--            src = common_attn_metadata.rswa_prefix_lens
--            rswa_prefix_lens = self.persistent_rswa_prefix_lens[:num_reqs]
--            rswa_prefix_lens.copy_(src[:num_reqs], non_blocking=True)
--            attn_metadata.rswa_prefix_lens = rswa_prefix_lens
--            attn_metadata.rswa_window = self.rswa_window
--            attn_metadata.rswa_window_tensor = self.persistent_rswa_window_tensor
--
--        return attn_metadata
++        ):
 +            n = batch_size + 1
 +            buf[0].zero_()
 +            torch.cumsum(
@@ -1721,10 +1866,50 @@
 +        # Zero the tail so no thread block picks up stale scheduler entries.
 +        self.scheduler_metadata[n:] = 0
 +        metadata.scheduler_metadata = self.scheduler_metadata[:n]
++        if metadata.kind_scheduler_metadata is not None:
++            metadata.kind_scheduler_metadata[
++                self.aot_sliding_window or FULL_ATTENTION_WINDOW
++            ] = metadata.scheduler_metadata
++            for window, slot in self._kind_scheduler_metadata_buffers.items():
++                window_metadata = self._get_aot_scheduler_metadata(
++                    batch_size=batch_size,
++                    cu_query_lens=metadata.query_start_loc,
++                    max_query_len=metadata.max_query_len,
++                    seqlens=metadata.seq_lens,
++                    max_seq_len=metadata.max_seq_len,
++                    causal=metadata.causal,
++                    max_num_splits=metadata.max_num_splits,
++                    window_size=window,
+                 )
+-                attn_metadata.mm_prefix_query_range_tensor = mm_query_ranges
+-
+-        # R-SWA: copy prefix lengths into persistent buffers (outside the
+-        # compiled region) so forward() never allocates during CUDA graph
+-        # capture.  rswa_window is a static model config scalar read here.
+-        if (
+-            self.rswa_window is not None
+-            and common_attn_metadata.rswa_prefix_lens is not None
+-        ):
+-            assert self.persistent_rswa_prefix_lens is not None
+-            assert self.persistent_rswa_window_tensor is not None
+-            src = common_attn_metadata.rswa_prefix_lens
+-            rswa_prefix_lens = self.persistent_rswa_prefix_lens[:num_reqs]
+-            rswa_prefix_lens.copy_(src[:num_reqs], non_blocking=True)
+-            attn_metadata.rswa_prefix_lens = rswa_prefix_lens
+-            attn_metadata.rswa_window = self.rswa_window
+-            attn_metadata.rswa_window_tensor = self.persistent_rswa_window_tensor
+-
+-        return attn_metadata
++                if window_metadata is None:
++                    continue
++                m = window_metadata.shape[0]
++                slot[:m] = window_metadata
++                slot[m:] = 0
++                metadata.kind_scheduler_metadata[window] = slot[:m]
 
      def update_block_table(
          self,
-@@ -1024,34 +1078,18 @@
+@@ -1024,34 +1224,18 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1764,7 +1949,7 @@
 
      def __init__(
          self,
-@@ -1090,51 +1128,21 @@
+@@ -1090,51 +1274,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -1820,7 +2005,7 @@
              )
 
          self.sinks = sinks
-@@ -1147,32 +1155,30 @@
+@@ -1147,32 +1301,33 @@
                  "heads in the layer"
              )
 
@@ -1868,11 +2053,14 @@
 -            )
 +        # ==================== MUSA ADAPTATION ====================
 +        self.dcp_combine = dcp_a2a_lse_reduce if dcp_a2a else _musa_cp_lse_ag_out_rs
++        self._scheduler_metadata_window = _normalize_attention_window(
++            self.sliding_window
++        )
 +        # ========================== END ==========================
 
      def forward(
          self,
-@@ -1182,33 +1188,28 @@
+@@ -1182,33 +1337,28 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -1911,7 +2099,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1248,181 +1249,695 @@
+@@ -1248,181 +1398,699 @@
                  layer,
              )
 
@@ -1955,7 +2143,9 @@
 +            max_seqlen_q = attn_metadata.max_query_len
 +            max_seqlen_k = attn_metadata.max_seq_len
 +            block_table = attn_metadata.block_table
-+            scheduler_metadata = attn_metadata.scheduler_metadata
++            scheduler_metadata = attn_metadata.scheduler_metadata_for(
++                self._scheduler_metadata_window
++            )
 +
 +            descale_shape = (cu_seqlens_q.shape[0] - 1, self.num_kv_heads)
 +
@@ -2021,7 +2211,7 @@
 +                        q_descale=layer._q_scale.expand(decode_descale_shape),
 +                        k_descale=layer._k_scale.expand(decode_descale_shape),
 +                        v_descale=layer._v_scale.expand(decode_descale_shape),
-+                        scheduler_metadata=attn_metadata.scheduler_metadata,
++                        scheduler_metadata=scheduler_metadata,
 +                        num_splits=attn_metadata.max_num_splits,
 +                    )
 +                    output[:num_decode_tokens] = decode_output
@@ -2362,6 +2552,8 @@
 +            block_table=attn_metadata.block_table,
 +            softcap=self.logits_soft_cap,
 +            return_softmax_lse=True,
++            # DCP builds a single two-sided schedule and never carries a
++            # per-window map (the builder keeps AOT off for window-mixed models).
 +            scheduler_metadata=attn_metadata.scheduler_metadata,
 +            q_descale=q_descale,
 +            k_descale=k_descale,
@@ -2775,7 +2967,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1437,9 +1952,7 @@
+@@ -1437,9 +2105,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2786,7 +2978,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1460,182 +1973,6 @@
+@@ -1460,182 +2126,6 @@
              layer._v_scale,
          )
 
@@ -2969,7 +3161,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1654,14 +1991,13 @@
+@@ -1654,14 +2144,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -2985,7 +3177,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1672,203 +2008,198 @@
+@@ -1672,203 +2161,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 
