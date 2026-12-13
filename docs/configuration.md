@@ -67,6 +67,19 @@ To disable only ShardQ, run `vllm serve` with
 has `--attention-config`, add the key to that JSON object. This does not change
 the top-k backend (including DeepSelect) or prefill schedule reuse.
 
+## Sparse MLA FP8 layouts
+
+These `--attention-config` options default to `true` on eligible GLM-5.x DSA
+models with BF16 activations and FP8 weights. Setting them to `true` does not
+enable these paths on other models. To disable one, set its key to `false`
+in the existing JSON object.
+
+| Key | Optimization |
+| --- | --- |
+| `sparse_mla_pack_weights` | Pack K and V projection weights once at load time. |
+| `sparse_mla_direct_v_up` | Write the V projection directly into the output when the dtypes match. |
+| `sparse_mla_pack_decode_query` | Combine query concatenation and head padding for decode-only batches with FP8 MLA KV cache. |
+
 ## Native builds and ccache
 
 The following variables are available for native extension builds:

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/attention/mla_attention.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/attention/mla_attention.py.patch
+---
+ .../model_executor/layers/attention/mla_attention.py | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/model_executor/layers/attention/mla_attention.py b/vllm/model_executor/layers/attention/mla_attention.py
+index db9e8dbc88..8e830b97ab 100644
+--- a/vllm/model_executor/layers/attention/mla_attention.py
++++ b/vllm/model_executor/layers/attention/mla_attention.py
+@@ -1321,10 +1321,14 @@ class MLAAttention(nn.Module, AttentionLayerBase):
+                     x, self.W_V, self.W_V_scale, group_size=128, transpose_bm=True
+                 )
+         else:
+-            # Convert from (L, N, V) to (N, L, V)
+-            replace_parameter(self, "W_UV", W_UV.transpose(0, 1), prefer_copy=True)
+-            # Convert from (L, N, P) to (N, P, L)
+-            replace_parameter(self, "W_UK_T", W_UK.permute(1, 2, 0), prefer_copy=True)
++            W_UV = W_UV.transpose(0, 1)  # (N, L, V)
++            W_UK_T = W_UK.permute(1, 2, 0)  # (N, P, L)
++            if getattr(self.impl, "pack_mla_weights", False):
++                # Pack once so the decode BMMs do not copy strided weights per step.
++                W_UV = W_UV.contiguous()
++                W_UK_T = W_UK_T.contiguous()
++            replace_parameter(self, "W_UV", W_UV, prefer_copy=True)
++            replace_parameter(self, "W_UK_T", W_UK_T, prefer_copy=True)
+             if self.dcp_q_replicate:
+                 replace_parameter(
+                     self,

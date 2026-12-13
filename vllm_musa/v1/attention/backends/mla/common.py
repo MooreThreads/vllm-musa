@@ -190,6 +190,9 @@ def _v_up_proj(self, x: torch.Tensor, out: torch.Tensor):
         x = rocm_aiter_ops.triton_fp8_bmm(
             x, self.W_V, self.W_V_scale, group_size=128, transpose_bm=True, YQ=out
         )
+    elif getattr(self.impl, "direct_v_up", False) and out.dtype == x.dtype:
+        destination = out.unflatten(-1, (self.num_heads, self.v_head_dim))
+        torch.bmm(x, self.W_UV, out=destination.transpose(0, 1))
     else:
         # ==================== MUSA ADAPTATION ====================
         # Multiply (N, B, L) x (N, L, V) -> (N, B, V)

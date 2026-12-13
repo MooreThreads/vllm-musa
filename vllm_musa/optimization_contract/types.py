@@ -71,6 +71,9 @@ class OptimizationFeature(str, Enum):
     GLM5_SHARED_EXPERT_OVERLAP = "glm5.shared_expert_overlap"
     GLM5_PER_EXPERT_FP8_GEMM = "glm5.per_expert_fp8_gemm"
     SPARSE_INDEXER_PREFILL_SCHEDULE = "sparse_indexer.prefill_schedule"
+    SPARSE_MLA_PACK_WEIGHTS = "sparse_mla.pack_weights"
+    SPARSE_MLA_DIRECT_V_UP = "sparse_mla.direct_v_up"
+    SPARSE_MLA_PACK_DECODE_QUERY = "sparse_mla.pack_decode_query"
     SPARSE_MLA_SHARD_Q = "sparse_mla.shard_q"
     PADDLEOCR_VL_ROTARY = "paddleocr_vl.rotary"
 

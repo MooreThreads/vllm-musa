@@ -232,6 +232,21 @@ clean answer content with zero reasoning tokens. The GLM-5.3 workaround is
 needed because its original template does not read `enable_thinking`, as
 documented in [vLLM issue #54744](https://github.com/vllm-project/vllm/issues/54744#issuecomment-5506461377).
 
+## Sparse MLA FP8 layouts
+
+GLM-5.2 and GLM-5.3 FP8 pack K/V projection weights at load time and write
+the V projection directly to a matching output buffer by default. Query packing
+requires FP8 KV and a decode-only batch; the `auto` KV examples above do not
+exercise it.
+
+To compare against the original paths, add the following to the stage being
+tested. Keep only the keys you want to disable and merge them into any existing
+`--attention-config` object. ShardQ and prefill schedule reuse are independent.
+
+```bash
+--attention-config '{"sparse_mla_pack_weights":false,"sparse_mla_direct_v_up":false,"sparse_mla_pack_decode_query":false}'
+```
+
 ## Large-M FP8 grouped MoE
 
 On MP31, GLM-5 DSA models (including GLM-5.2 and GLM-5.3) use MATE's
