@@ -36,6 +36,7 @@ def register_model_executor_adapters() -> None:
         logger.debug("vllm_musa.model_executor adapters already registered; skipping")
         return
 
+    from vllm_musa.model_executor.kernels.linear import mixed_precision
     from vllm_musa.model_executor.layers.fused_moe import fused_moe
     from vllm_musa.model_executor.layers.fused_moe.router import (
         fused_topk_bias_router,
@@ -47,6 +48,7 @@ def register_model_executor_adapters() -> None:
     from vllm_musa.model_executor.warmup import deep_gemm_warmup
 
     adapters = (
+        ("linear.mixed_precision", mixed_precision),
         ("fused_moe", fused_moe),
         ("fused_topk_bias_router", fused_topk_bias_router),
         ("fused_topk_router", fused_topk_router),
