@@ -36,9 +36,9 @@ This patch wires it for MUSA:
 
 The torch.compile cache-corruption that the upstream
 `draft_model.py` `draft_tp == target_tp` assertion guards against does
-NOT apply here: the M2.5 SOTA config already sets
-`VLLM_DISABLE_COMPILE_CACHE=1`, so no rank reads or writes the
-per-rank compile-cache directory and the write collision cannot occur.
+NOT apply here: vLLM namespaces the compile cache by `parallel_config.rank`
+(global rank) and `dp_rank` (`rank_{rank}_{dp_rank}`), not by `tp_rank`, so
+per-rank TP=1 draft groups cannot collide on the compile-cache directory.
 
 Gating
 ------

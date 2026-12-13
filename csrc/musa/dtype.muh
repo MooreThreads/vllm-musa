@@ -226,14 +226,6 @@ template <> struct DeduceVectorizedType<qint8_t> {
   using Type = int8_t;
 };
 
-#if defined(__MUSA_ARCH__) && __MUSA_ARCH__ == 310 // MUSIFY_EXCL_LINE
-#define LD_BYP_SLC(_BITS, _BYTES)                                              \
-  __lsu_ld_cache_hint(ptr + idx, 0, 2, 1, 1);                                  \
-  return *(const VecType *)(ptr + idx);
-#else
-#define LD_BYP_SLC(_BITS, _BYTES) return *(const VecType *)(ptr + idx);
-#endif
-
 template <typename T, int bits = 16 * 8> struct VecType;
 
 #define DEF_VECT(_CTYPE, _VECTYPE)                                             \
@@ -251,21 +243,6 @@ template <typename T, int bits = 16 * 8> struct VecType;
     static __device__ __forceinline__ VecType load(const BaseType *ptr,        \
                                                    OffsetType idx) {           \
       return *(VecType *)(ptr + idx);                                          \
-    }                                                                          \
-    template <typename OffsetType>                                             \
-    static __device__ __forceinline__ VecType                                  \
-    load_byp_slc(const BaseType *ptr, OffsetType idx) {                        \
-      if constexpr (vec_bytes == 16) {                                         \
-        LD_BYP_SLC(128, 16);                                                   \
-      } else if constexpr (vec_bytes == 8) {                                   \
-        LD_BYP_SLC(64, 8);                                                     \
-      } else if constexpr (vec_bytes == 4) {                                   \
-        LD_BYP_SLC(32, 4);                                                     \
-      } else if constexpr (vec_bytes == 2) {                                   \
-        LD_BYP_SLC(16, 2);                                                     \
-      } else {                                                                 \
-        LD_BYP_SLC(8, 1);                                                      \
-      }                                                                        \
     }                                                                          \
     template <typename OffsetType>                                             \
     static __device__ __forceinline__ VecType                                  \

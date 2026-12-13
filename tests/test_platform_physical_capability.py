@@ -102,6 +102,7 @@ def test_resolver_normalizes_int_enum_by_member_name() -> None:
 
 def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> None:
     pytest.importorskip("torch")
+    pytest.importorskip("torchada")
     import vllm_musa.platform as musa_platform
     from vllm_musa.platform import MtmlMUSAPlatform
 

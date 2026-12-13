@@ -79,9 +79,12 @@ def test_rotary_embedding_oot_falls_back_to_native_on_cpu() -> None:
     pytest.importorskip("torch")
     import torch
 
-    from vllm_musa.model_executor.layers.rotary_embedding.base import (
-        MusaRotaryEmbedding,
-    )
+    try:
+        from vllm_musa.model_executor.layers.rotary_embedding.base import (
+            MusaRotaryEmbedding,
+        )
+    except ImportError as exc:
+        pytest.skip(f"requires full vllm runtime dependencies: {exc}")
 
     layer = object.__new__(MusaRotaryEmbedding)
     layer._musa_use_native_quantized_piecewise = False
@@ -104,9 +107,12 @@ def test_rotary_embedding_oot_falls_back_to_native_on_cpu() -> None:
 
 def test_flash_attn_builder_disables_cascade_attention() -> None:
     pytest.importorskip("torch")
-    from vllm_musa.v1.attention.backends.flash_attn import (
-        FlashAttentionMetadataBuilder,
-    )
+    try:
+        from vllm_musa.v1.attention.backends.flash_attn import (
+            FlashAttentionMetadataBuilder,
+        )
+    except ImportError as exc:
+        pytest.skip(f"requires full vllm runtime dependencies: {exc}")
 
     builder = object.__new__(FlashAttentionMetadataBuilder)
     assert (
@@ -131,7 +137,10 @@ def test_flashmla_batch_invariant_builds_single_split_schedule(
     pytest.importorskip("torch")
     import torch
 
-    import vllm_musa.v1.attention.backends.mla.flashmla as flashmla_mod
+    try:
+        import vllm_musa.v1.attention.backends.mla.flashmla as flashmla_mod
+    except ImportError as exc:
+        pytest.skip(f"requires full vllm runtime dependencies: {exc}")
 
     captured: dict[str, object] = {}
 
