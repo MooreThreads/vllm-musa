@@ -148,5 +148,17 @@ def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> No
         monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "2")
         MtmlMUSAPlatform.get_device_capability.cache_clear()
         assert MtmlMUSAPlatform.get_device_capability(0) is None
+
+        # MTML returning (0, 0) on physical GPUs 4..7 falls back to device name.
+        caps_by_phys[5] = (0, 0)
+        caps_by_phys[6] = (0, 0)
+        names_by_phys = {5: "MTT S5000", 6: b"MTT S4000", 7: "Unknown Device"}
+        caps_by_phys[7] = (0, 0)
+        fake_pymtml.nvmlDeviceGetName = lambda h: names_by_phys.get(h, f"MTT-{h}")
+        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "5,6,7")
+        MtmlMUSAPlatform.get_device_capability.cache_clear()
+        assert MtmlMUSAPlatform.get_device_capability(0) == (3, 1)
+        assert MtmlMUSAPlatform.get_device_capability(1) == (2, 2)
+        assert MtmlMUSAPlatform.get_device_capability(2) is None
     finally:
         MtmlMUSAPlatform.get_device_capability.cache_clear()

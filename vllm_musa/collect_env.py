@@ -832,18 +832,19 @@ def main():
             dumps = [
                 os.path.join(minidump_dir, dump) for dump in os.listdir(minidump_dir)
             ]
-            latest = max(dumps, key=os.path.getctime)
-            ctime = os.path.getctime(latest)
-            creation_time = datetime.datetime.fromtimestamp(ctime).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-            msg = (
-                "\n*** Detected a minidump at {} created on {}, ".format(
-                    latest, creation_time
+            if dumps:
+                latest = max(dumps, key=os.path.getctime)
+                ctime = os.path.getctime(latest)
+                creation_time = datetime.datetime.fromtimestamp(ctime).strftime(
+                    "%Y-%m-%d %H:%M:%S"
                 )
-                + "if this is related to your bug please include it when you file a report ***"
-            )
-            print(msg, file=sys.stderr)
+                msg = (
+                    "\n*** Detected a minidump at {} created on {}, ".format(
+                        latest, creation_time
+                    )
+                    + "if this is related to your bug please include it when you file a report ***"
+                )
+                print(msg, file=sys.stderr)
 
 
 if __name__ == "__main__":
