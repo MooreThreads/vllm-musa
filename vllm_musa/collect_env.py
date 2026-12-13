@@ -100,6 +100,7 @@ MUSA_PROVIDER_IMPORTS = {
     "flash_attn_3": "flash_attn_3",
     "flash_mla": "flash_mla",
     "deep_gemm": "deep_gemm",
+    "vllm._deepselect_C": "vllm._deepselect_C",
     "flashinfer": "flashinfer",
     "sageattention": "sageattention",
     "deep_ep": "deep_ep",
@@ -386,9 +387,24 @@ def get_patch_report():
 
 
 def summarize_vllm_build_flags():
-    return "MUSA Archs: {}".format(
-        os.environ.get("MTGPU_TARGET", "Not Set"),
-    )
+    from pathlib import Path
+
+    pins_info = []
+    if VLLM_MUSA_AVAILABLE:
+        pins_file = (
+            Path(vllm_musa.__file__).resolve().parent.parent / "third_party" / "PINS"
+        )
+        if pins_file.is_file():
+            for raw in pins_file.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                line = raw.strip()
+                if line.startswith(
+                    ("VLLM_COMMIT=", "FLASHINFER_COMMIT=", "DEEPSELECT_COMMIT=")
+                ):
+                    pins_info.append(line)
+    base = "MUSA Archs: {}".format(os.environ.get("MTGPU_TARGET", "Not Set"))
+    return f"{base} ({', '.join(pins_info)})" if pins_info else base
 
 
 def get_gpu_topo(run_lambda):
