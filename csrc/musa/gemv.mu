@@ -720,6 +720,34 @@ bool SelectDeepSeekV4Fp8SharedGateUpTile(
     return IsForcedBlockConfigValid(*config, nr_n, hidden_size, vlen);
 }
 
+namespace {
+
+int get_cached_musa_mp_count() {
+    int device = 0;
+    TORCH_CHECK(musaGetDevice(&device) == musaSuccess, "musaGetDevice failed");
+    constexpr int kMaxCachedDevices = 32;
+    if (device >= 0 && device < kMaxCachedDevices) {
+        static int cached_mp_counts[kMaxCachedDevices] = {};
+        int mp = __atomic_load_n(&cached_mp_counts[device], __ATOMIC_ACQUIRE);
+        if (mp <= 0) {
+            musaDeviceProp prop{};
+            TORCH_CHECK(
+                musaGetDeviceProperties(&prop, device) == musaSuccess,
+                "musaGetDeviceProperties failed");
+            mp = prop.multiProcessorCount;
+            __atomic_store_n(&cached_mp_counts[device], mp, __ATOMIC_RELEASE);
+        }
+        return mp;
+    }
+    musaDeviceProp prop{};
+    TORCH_CHECK(
+        musaGetDeviceProperties(&prop, device) == musaSuccess,
+        "musaGetDeviceProperties failed");
+    return prop.multiProcessorCount;
+}
+
+}  // namespace
+
 void musa_fused_gemv(
     torch::Tensor &A,
     torch::Tensor &B,
@@ -735,6 +763,9 @@ void musa_fused_gemv(
     const float swiglu_limit = 0.f;
     TORCH_CHECK(A.dim() == 2, "A must be dim 2.")
     TORCH_CHECK(B.dim() == 2, "B must be dim 2.")
+    TORCH_CHECK(
+        !use_rms_norm,
+        "musa_fused_gemv does not support fused use_rms_norm=true; apply RMSNorm separately.");
 
     bool mul_routed_weight = false;
     int topk = 1;
@@ -782,11 +813,7 @@ void musa_fused_gemv(
         rms_count_ptr = count.data_ptr();
     }
 
-    int device;
-    musaGetDevice(&device);
-    musaDeviceProp device_prop;
-    musaGetDeviceProperties(&device_prop, device);
-    int num_mp = device_prop.multiProcessorCount;
+    int num_mp = get_cached_musa_mp_count();
     int expert_offset_stride = reduce_size * hidden_size;
     int half_n_idx = reduce_size / 2;
     int scale_k_len = 1;
@@ -988,11 +1015,7 @@ void musa_fused_gemv_moe(
         b_scale_ptr = B_scale.value().data_ptr();
     }
 
-    int device;
-    musaGetDevice(&device);
-    musaDeviceProp device_prop;
-    musaGetDeviceProperties(&device_prop, device);
-    int num_mp = device_prop.multiProcessorCount;
+    int num_mp = get_cached_musa_mp_count();
     int expert_offset_stride = reduce_size * hidden_size;
     int half_n_idx = reduce_size / 2;
     int scale_k_len = 1;
