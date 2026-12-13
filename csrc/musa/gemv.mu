@@ -26,9 +26,9 @@ using namespace musa::dnn;
         __SYNCTHREADS_LM; \
     }
 
-#define CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, _IS_FP8, _IS_RMSNORM) \
+#define CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, _IS_FP8) \
     if (scale_k_group_tile == 128) { \
-        musa_gemv_kernel<_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, false, false, _IS_FP8, 128, _IS_RMSNORM> \
+        musa_gemv_kernel<_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, false, false, _IS_FP8, 128> \
             <<<grid_size, block_size, shmem_size, stream>>>( \
                 static_cast<_CDTYPE*>(C.data_ptr()), \
                 static_cast<_ADTYPE*>(A.data_ptr()), \
@@ -38,9 +38,9 @@ using namespace musa::dnn;
                 static_cast<_SCALE_DTYPE*>(a_scale_ptr), \
                 static_cast<_SCALE_DTYPE*>(b_scale_ptr), \
                 topk, expert_offset_stride, nr_n, hidden_size, num_experts, half_n_idx, scale_k_len, \
-                static_cast<bfloat16_t*>(rms_gamma_ptr), static_cast<float*>(rms_sum_out_ptr), static_cast<int*>(rms_count_ptr), eps, swiglu_limit); \
+                swiglu_limit); \
     } else { \
-        musa_gemv_kernel<_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, false, false, _IS_FP8, 64, _IS_RMSNORM> \
+        musa_gemv_kernel<_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, false, false, _IS_FP8, 64> \
             <<<grid_size, block_size, shmem_size, stream>>>( \
                 static_cast<_CDTYPE*>(C.data_ptr()), \
                 static_cast<_ADTYPE*>(A.data_ptr()), \
@@ -50,33 +50,29 @@ using namespace musa::dnn;
                 static_cast<_SCALE_DTYPE*>(a_scale_ptr), \
                 static_cast<_SCALE_DTYPE*>(b_scale_ptr), \
                 topk, expert_offset_stride, nr_n, hidden_size, num_experts, half_n_idx, scale_k_len, \
-                static_cast<bfloat16_t*>(rms_gamma_ptr), static_cast<float*>(rms_sum_out_ptr), static_cast<int*>(rms_count_ptr), eps, swiglu_limit); \
+                swiglu_limit); \
     } \
     return;
 
 #define RUN_SCALE_ROUTE_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_FP8) \
     if (mul_routed_weight) { \
         if (use_swigelu) { \
-            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, true, _IS_FP8, false) \
-        } else if(use_rms_norm) { \
-            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, false, _IS_FP8, true) \
+            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, true, _IS_FP8) \
         } else { \
-            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, false, _IS_FP8, false) \
+            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, false, _IS_FP8) \
         } \
     } else { \
         if (use_swigelu) { \
-            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, true, _IS_FP8, false) \
-        } else if (use_rms_norm) { \
-            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, false, _IS_FP8, true) \
+            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, true, _IS_FP8) \
         } else { \
-            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, false, _IS_FP8, false) \
+            CAL_MOE_GEMV_FP8(_ADTYPE, _BDTYPE, _CDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, false, _IS_FP8) \
         } \
     }
 
-#define CAL_MOE_GEMV_W4A16(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, _IS_RMS_NROM) \
+#define CAL_MOE_GEMV_W4A16(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU) \
     if (is_pergroup_scale) { \
         if (scale_k_group_tile == 128) { \
-            musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, true, true, false, 128, _IS_RMS_NROM> \
+            musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, true, true, false, 128> \
                 <<<grid_size, block_size, shmem_size, stream>>>( \
                     static_cast<_ADTYPE*>(C.data_ptr()), \
                     static_cast<_ADTYPE*>(A.data_ptr()), \
@@ -86,10 +82,10 @@ using namespace musa::dnn;
                     static_cast<_SCALE_DTYPE*>(a_scale_ptr), \
                     static_cast<_SCALE_DTYPE*>(b_scale_ptr), \
                     topk, expert_offset_stride, nr_n, hidden_size, num_experts, half_n_idx, scale_k_len, \
-                    static_cast<bfloat16_t*>(rms_gamma_ptr), static_cast<float*>(rms_sum_out_ptr), static_cast<int*>(rms_count_ptr), eps, swiglu_limit); \
+                    swiglu_limit); \
             return; \
         } else { \
-            musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, true, true, false, 64, _IS_RMS_NROM> \
+            musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, true, true, false, 64> \
                 <<<grid_size, block_size, shmem_size, stream>>>( \
                     static_cast<_ADTYPE*>(C.data_ptr()), \
                     static_cast<_ADTYPE*>(A.data_ptr()), \
@@ -99,11 +95,11 @@ using namespace musa::dnn;
                     static_cast<_SCALE_DTYPE*>(a_scale_ptr), \
                     static_cast<_SCALE_DTYPE*>(b_scale_ptr), \
                     topk, expert_offset_stride, nr_n, hidden_size, num_experts, half_n_idx, scale_k_len, \
-                    static_cast<bfloat16_t*>(rms_gamma_ptr), static_cast<float*>(rms_sum_out_ptr), static_cast<int*>(rms_count_ptr), eps, swiglu_limit); \
+                    swiglu_limit); \
             return; \
         } \
     } else { \
-        musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, true, false, false, 1, _IS_RMS_NROM> \
+        musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, true, false, false, 1> \
             <<<grid_size, block_size, shmem_size, stream>>>( \
                 static_cast<_ADTYPE*>(C.data_ptr()), \
                 static_cast<_ADTYPE*>(A.data_ptr()), \
@@ -113,12 +109,12 @@ using namespace musa::dnn;
                 static_cast<_SCALE_DTYPE*>(a_scale_ptr), \
                 static_cast<_SCALE_DTYPE*>(b_scale_ptr), \
                 topk, expert_offset_stride, nr_n, hidden_size, num_experts, half_n_idx, scale_k_len, \
-                static_cast<bfloat16_t*>(rms_gamma_ptr), static_cast<float*>(rms_sum_out_ptr), static_cast<int*>(rms_count_ptr), eps, swiglu_limit); \
+                swiglu_limit); \
         return; \
     }
 
-#define CAL_MOE_GEMV(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, _IS_RMS_NROM) \
-    musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, false, false, false, 1, _IS_RMS_NROM> \
+#define CAL_MOE_GEMV(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU) \
+    musa_gemv_kernel<_ADTYPE, _BDTYPE, _ADTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, block_n, block_k, iobit, _IS_MUL_ROUTED_WEIGHT, _IS_SWGELU, false, false, false, 1> \
         <<<grid_size, block_size, shmem_size, stream>>>( \
             static_cast<_ADTYPE*>(C.data_ptr()), \
             static_cast<_ADTYPE*>(A.data_ptr()), \
@@ -128,25 +124,21 @@ using namespace musa::dnn;
             nullptr, \
             nullptr, \
             topk, expert_offset_stride, nr_n, hidden_size, num_experts, half_n_idx, scale_k_len, \
-            static_cast<bfloat16_t*>(rms_gamma_ptr), static_cast<float*>(rms_sum_out_ptr), static_cast<int*>(rms_count_ptr), eps, swiglu_limit); \
+            swiglu_limit); \
     return;
 
 #define RUN_SCALE_ROUTE(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, _CAL_FUNC) \
     if (mul_routed_weight) { \
         if (use_swigelu) { \
-            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, true, false) \
-        } else if (use_rms_norm) { \
-            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, false, true) \
+            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, true) \
         } else { \
-            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, false, false) \
+            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, true, false) \
         } \
     } else { \
         if (use_swigelu) { \
-            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, true, false) \
-        } else if (use_rms_norm) { \
-            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, false, true) \
+            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, true) \
         } else { \
-            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, false, false) \
+            _CAL_FUNC(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, _SCALE_DTYPE, false, false) \
         } \
     }
 
@@ -245,7 +237,7 @@ using namespace musa::dnn;
 
 template <typename AType, typename BType, typename CType, typename ScoreType, typename ScaleType,
           int BLOCK_N, int BLOCK_K, int iobit, bool mul_routed_weight, bool is_swigelu,
-          bool is_w4a16, bool is_per_group_scale, bool is_fp8, int scale_block, bool use_rms_norm>
+          bool is_w4a16, bool is_per_group_scale, bool is_fp8, int scale_block>
 __global__ void musa_gemv_kernel(
     CType *c_ptr,
     const AType *a_ptr,
@@ -260,10 +252,6 @@ __global__ void musa_gemv_kernel(
     int nr_expert,
     int half_n_idx,
     int scale_k_len,
-    bfloat16_t *gamma,
-    float* sum_out,
-    volatile int *count,
-    float eps,
     float swiglu_limit) {
 
     constexpr int bits_of_byte = 8;
@@ -485,28 +473,6 @@ __global__ void musa_gemv_kernel(
                 rst = rst * sigmoid(rst) * b;
                 c_ptr[token_idx * topk * n + expert_idx * n + dst_n_idx] = rst;
             }
-        } else if constexpr (use_rms_norm) {
-            float rms = rst * rst;
-            int count_val = 0;
-
-            for (int offset = 1; offset < BLOCK_N; offset *= 2) {
-                float peer = __shfl_xor_sync(BLOCK_N, rms, offset);
-                rms += peer;
-            }
-
-            if (threadIdx.x == 0) {
-                atomicAdd(sum_out, rms);
-                __threadfence_block();
-                atomicAdd((int*)(count), 1);
-            }
-
-            while (count_val < gridDim.x) {
-                count_val = count[0];
-            }
-
-            rms = sum_out[0];
-            rst = rst * rsqrtf(rms / n + eps) * float(gamma[dst_n_idx]);
-            c_ptr[token_idx * topk * n + expert_idx * n + dst_n_idx] = rst;
         } else {
             c_ptr[token_idx * topk * n + expert_idx * n + dst_n_idx] = rst;
         }
@@ -801,18 +767,6 @@ void musa_fused_gemv(
         b_scale_ptr = B_scale.value().data_ptr();
     }
 
-    void *rms_gamma_ptr = nullptr;
-    void *rms_sum_out_ptr = nullptr;
-    void *rms_count_ptr = nullptr;
-
-    if (use_rms_norm && gamma.has_value()) {
-        torch::Tensor sum_out = torch::zeros({1}, A.options().dtype(torch::kFloat));
-        torch::Tensor count = torch::zeros({1}, A.options().dtype(torch::kInt));
-        rms_gamma_ptr = gamma.value().data_ptr();
-        rms_sum_out_ptr = sum_out.data_ptr();
-        rms_count_ptr = count.data_ptr();
-    }
-
     int num_mp = get_cached_musa_mp_count();
     int expert_offset_stride = reduce_size * hidden_size;
     int half_n_idx = reduce_size / 2;
@@ -982,12 +936,6 @@ void musa_fused_gemv_moe(
     if (B.dtype() == torch::kFloat8_e4m3fn) {
         is_fp8 = true;
     }
-
-    bool use_rms_norm = false;
-    void *rms_gamma_ptr = nullptr;
-    void *rms_sum_out_ptr = nullptr;
-    void *rms_count_ptr = nullptr;
-    float eps = 1e-6;
 
     int current_arch = at::musa::getMUSAArch();
     if (current_arch < 300) {

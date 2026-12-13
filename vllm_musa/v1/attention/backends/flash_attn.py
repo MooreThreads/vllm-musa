@@ -1085,9 +1085,8 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         return new_metadata
 
     def use_cascade_attention(self, *args, **kwargs) -> bool:
-        # MUSA: cascade_attention in FlashAttentionImpl is unadapted and
-        # invokes upstream CUDA flash_attn symbols; keep it off until wired
-        # through MATE's flash_attn_combine.
+        # MUSA: FlashAttentionImpl does not yet wire cascade attention metadata
+        # through MATE's flash_attn_varlen_func / merge_attn_states path.
         return False
 
 

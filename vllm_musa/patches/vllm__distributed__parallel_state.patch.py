@@ -71,22 +71,6 @@ def _is_enabled() -> bool:
     return os.environ.get("VLLM_MUSA_DRAFT_TP1", "0") == "1"
 
 
-def _ensure_per_rank_compile_cache() -> None:
-    """Prevent multi-rank torch.compile cache races when draft runs at TP=1.
-
-    Under normal TP=N, vLLM namespaces compile cache artifacts by TP rank.
-    Replicating the draft model at TP=1 gives every rank ``tp_rank == 0``
-    inside the draft compile context, so ranks on the same host would write
-    the same compile-cache directory unless caching is disabled or scoped.
-    """
-    if os.environ.get("VLLM_DISABLE_COMPILE_CACHE") == "1":
-        return
-    cache_root = os.environ.get("VLLM_CACHE_ROOT")
-    if cache_root and "{rank}" not in cache_root:
-        return
-    os.environ.setdefault("VLLM_DISABLE_COMPILE_CACHE", "1")
-
-
 # Lazily-built per-rank TP=1 GroupCoordinator (one 1-process group per rank).
 _DRAFT_TP1_GROUP = None
 
@@ -160,8 +144,6 @@ def apply() -> None:
     if not _is_enabled():
         _log.debug("draft-TP=1 patch dormant (set VLLM_MUSA_DRAFT_TP1=1 to enable)")
         return
-
-    _ensure_per_rank_compile_cache()
 
     # CRITICAL ORDER (same hazard as the eagle patch): importing
     # `vllm.v1.spec_decode.eagle` / `llm_base_proposer` triggers their
