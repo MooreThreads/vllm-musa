@@ -3,8 +3,6 @@ from functools import cache
 
 import torch
 
-_QWEN_MIN_P_VOCABS = (151936, 248320)
-_QWEN_MIN_P_MAX_BATCH = 64
 _QWEN_TOP_K_RADIX_K = 50
 _QWEN_TOP_K_RADIX_MAX_BATCH = 256
 _QWEN_TOP_K_RADIX_VOCABS = (151936, 248320)
@@ -226,66 +224,6 @@ def _is_validated_musa_device(device: torch.device) -> bool:
         # A device query can fail while the platform is still initializing.
         # Falling back is safer than selecting an architecture-specialized op.
         return False
-
-
-def _is_supported_musa_generator(
-    generator: torch.Generator | None, device: torch.device
-) -> bool:
-    """Check that a seeded generator belongs to the sampled MUSA device."""
-    if generator is None:
-        return True
-    try:
-        generator_device = generator.device
-        if getattr(generator_device, "type", None) != "musa":
-            return False
-        tensor_device_id = _musa_device_index(device)
-        generator_device_id = _musa_device_index(generator_device)
-        return (
-            tensor_device_id is not None
-            and generator_device_id is not None
-            and tensor_device_id == generator_device_id
-        )
-    except Exception:
-        return False
-
-
-def _can_use_chunked_min_p_sampler(
-    probs: torch.Tensor,
-    indices: torch.Tensor | None,
-    maybe_min_p_arr: torch.Tensor | None,
-    deterministic: bool,
-    generator: torch.Generator | None,
-) -> bool:
-    """Gate the chunked min-p kernel to its validated production contract."""
-    return (
-        deterministic
-        and probs.device.type == "musa"
-        and _is_validated_musa_device(probs.device)
-        and probs.dtype == torch.float32
-        and probs.ndim == 2
-        and 0 < probs.shape[0] <= _QWEN_MIN_P_MAX_BATCH
-        and probs.shape[1] in _QWEN_MIN_P_VOCABS
-        and probs.is_contiguous()
-        and _is_supported_musa_generator(generator, probs.device)
-        and (
-            indices is None
-            or (
-                indices.dtype == torch.int32
-                and indices.device == probs.device
-                and indices.is_contiguous()
-                and indices.numel() >= probs.shape[0]
-            )
-        )
-        and (
-            maybe_min_p_arr is None
-            or (
-                maybe_min_p_arr.device == probs.device
-                and maybe_min_p_arr.dtype == torch.float32
-                and maybe_min_p_arr.is_contiguous()
-                and maybe_min_p_arr.numel() >= probs.shape[0]
-            )
-        )
-    )
 
 
 def _top_k_renorm_probs_internal(
@@ -610,24 +548,10 @@ def _min_p_sampling_from_probs_internal(
     generator: torch.Generator | None,
 ) -> torch.Tensor:
     device = probs.device
-    input_probs = probs
-    input_min_p_arr = maybe_min_p_arr
     probs = probs.float()
     maybe_min_p_arr = maybe_min_p_arr.float() if maybe_min_p_arr is not None else None
     samples = torch.empty(probs.size(0), dtype=torch.int32, device=device)
-    use_chunked = _can_use_chunked_min_p_sampler(
-        input_probs,
-        indices,
-        input_min_p_arr,
-        deterministic,
-        generator,
-    )
-    op = (
-        torch.ops._C_musa_ops.musa_chunked_min_p_sampling_from_probs.default
-        if use_chunked
-        else torch.ops._C_musa_ops.min_p_sampling_from_probs.default
-    )
-    op(
+    torch.ops._C_musa_ops.min_p_sampling_from_probs.default(
         probs,
         samples,
         indices,
@@ -651,20 +575,6 @@ def min_p_sampling_from_probs(
         raise ValueError("Input probs contains NaN.")
     return _min_p_sampling_from_probs_internal(
         probs, indices, *_to_tensor_scalar_tuple(min_p), deterministic, generator
-    )
-
-
-def deepseek_v4_store_sparse_kv(
-    normed: torch.Tensor,
-    kv_cache: torch.Tensor,
-    slot_mapping: torch.Tensor,
-    write_mask: torch.Tensor,
-) -> None:
-    return torch.ops._C_musa_ops.deepseek_v4_store_sparse_kv(
-        normed,
-        kv_cache,
-        slot_mapping,
-        write_mask,
     )
 
 
@@ -856,82 +766,6 @@ def deepseek_v4_sparse_compress_cache(
     )
 
 
-def deepseek_v4_fused_q_kv_rmsnorm(
-    q: torch.Tensor,
-    kv: torch.Tensor,
-    q_weight: torch.Tensor,
-    kv_weight: torch.Tensor,
-    eps: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    return torch.ops._C_musa_ops.deepseek_v4_fused_q_kv_rmsnorm(
-        q,
-        kv,
-        q_weight,
-        kv_weight,
-        eps,
-    )
-
-
-def deepseek_v4_dequantize_and_gather_k_cache(
-    out: torch.Tensor,
-    k_cache: torch.Tensor,
-    seq_lens: torch.Tensor,
-    gather_lens: torch.Tensor | None,
-    block_table: torch.Tensor,
-    block_size: int,
-    offset: int,
-) -> None:
-    return torch.ops._C_musa_ops.deepseek_v4_dequantize_and_gather_k_cache(
-        out,
-        k_cache,
-        seq_lens,
-        gather_lens,
-        block_table,
-        block_size,
-        offset,
-    )
-
-
-def deepseek_v4_compute_global_topk_indices_and_lens(
-    topk_indices: torch.Tensor,
-    token_to_req_indices: torch.Tensor,
-    block_table: torch.Tensor,
-    block_size: int,
-    is_valid_token: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    return torch.ops._C_musa_ops.deepseek_v4_compute_global_topk_indices_and_lens(
-        topk_indices,
-        token_to_req_indices,
-        block_table,
-        block_size,
-        is_valid_token,
-    )
-
-
-def deepseek_v4_combine_topk_swa_indices(
-    topk_indices: torch.Tensor,
-    query_start_loc: torch.Tensor,
-    seq_lens: torch.Tensor,
-    gather_lens: torch.Tensor,
-    window_size: int,
-    compress_ratio: int,
-    topk: int,
-    M: int,
-    N: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    return torch.ops._C_musa_ops.deepseek_v4_combine_topk_swa_indices(
-        topk_indices,
-        query_start_loc,
-        seq_lens,
-        gather_lens,
-        window_size,
-        compress_ratio,
-        topk,
-        M,
-        N,
-    )
-
-
 def deepseek_v4_indexer_topk_decode(
     q_quant: torch.Tensor,
     kv_cache: torch.Tensor,
@@ -973,34 +807,6 @@ def deepseek_v4_indexer_topk_prefill(
         token_to_seq,
         cu_seqlen_ks,
         cu_seqlen_ke,
-        topk_indices,
-        topk,
-    )
-
-
-def deepseek_v4_indexer_rerank_prefill(
-    q_quant: torch.Tensor,
-    kv_cache: torch.Tensor,
-    weights: torch.Tensor,
-    block_table: torch.Tensor,
-    cu_seq_lens: torch.Tensor,
-    token_to_seq: torch.Tensor,
-    cu_seqlen_ks: torch.Tensor,
-    cu_seqlen_ke: torch.Tensor,
-    candidate_abs_indices: torch.Tensor,
-    topk_indices: torch.Tensor,
-    topk: int,
-) -> None:
-    return torch.ops._C_musa_ops.deepseek_v4_indexer_rerank_prefill(
-        q_quant,
-        kv_cache,
-        weights,
-        block_table,
-        cu_seq_lens,
-        token_to_seq,
-        cu_seqlen_ks,
-        cu_seqlen_ke,
-        candidate_abs_indices,
         topk_indices,
         topk,
     )
@@ -1126,32 +932,6 @@ def glm52_indexer_topk_prefill(
     )
 
 
-def deepseek_v4_sparse_flashmla_decode(
-    q: torch.Tensor,
-    k_cache: torch.Tensor,
-    indices: torch.Tensor,
-    topk_length: torch.Tensor | None,
-    attn_sink: torch.Tensor | None,
-    extra_k_cache: torch.Tensor | None,
-    extra_indices: torch.Tensor | None,
-    extra_topk_length: torch.Tensor | None,
-    out: torch.Tensor,
-    softmax_scale: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    return torch.ops._C_musa_ops.deepseek_v4_sparse_flashmla_decode(
-        q,
-        k_cache,
-        indices,
-        topk_length,
-        attn_sink,
-        extra_k_cache,
-        extra_indices,
-        extra_topk_length,
-        out,
-        softmax_scale,
-    )
-
-
 def deepseek_v4_fused_inv_rope_fp8_quant(
     o: torch.Tensor,
     positions: torch.Tensor,
@@ -1190,30 +970,6 @@ def deepseek_v4_fused_inv_rope_fp8_quant(
         rope_dim,
         quant_group_size,
         tma_aligned_scales,
-    )
-
-
-def deepseek_v4_topk_softplus_sqrt(
-    topk_weights: torch.Tensor,
-    topk_indices: torch.Tensor,
-    token_expert_indices: torch.Tensor,
-    gating_output: torch.Tensor,
-    renormalize: bool = False,
-    routed_scaling_factor: float = 1.0,
-    e_score_correction_bias: torch.Tensor | None = None,
-    input_tokens: torch.Tensor | None = None,
-    hash_indices_table: torch.Tensor | None = None,
-) -> None:
-    return torch.ops._C_musa_ops.deepseek_v4_topk_softplus_sqrt(
-        topk_weights,
-        topk_indices,
-        token_expert_indices,
-        gating_output,
-        renormalize,
-        routed_scaling_factor,
-        e_score_correction_bias,
-        input_tokens,
-        hash_indices_table,
     )
 
 
