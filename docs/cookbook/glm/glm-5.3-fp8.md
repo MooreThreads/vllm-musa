@@ -242,6 +242,16 @@ use the original path, 1025 use per-expert GEMM. Zero allows every nonempty
 eligible step. Draft layers and unsupported models keep the original path.
 To disable it regardless of row count, pass `--kernel-config '{"enable_moe_per_expert_gemm": false}'`.
 
+With expert parallelism the per-expert path quantizes through the last
+aligned expert row, including padding between experts.
+
+## DeepEP low-latency FP8 quantization
+
+GLM-5.2 and GLM-5.3 FP8 use row splitting by default when batched DeepGEMM
+runs with DeepEP low latency. To disable only row splitting, pass
+`--kernel-config '{"enable_moe_masked_fp8_row_split":false}'`. Merge this key
+into any existing `--kernel-config` object. It does not change per-expert GEMM.
+
 ## Verification
 
 The startup log should include:
