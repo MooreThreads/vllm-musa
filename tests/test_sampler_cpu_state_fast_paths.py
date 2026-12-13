@@ -19,12 +19,27 @@ from vllm.v1.sample.metadata import SamplingMetadata
 from vllm.v1.worker.gpu_input_batch import InputBatch
 
 from tests.qwen_contract_test_utils import qwen_sampler
+from vllm_musa.optimization_contract.policy import uniform_sampling_metadata_hints
 from vllm_musa.v1.sample import topk_topp_sampler as sampler
 
 requires_musa = pytest.mark.skipif(
     not hasattr(torch, "musa") or not torch.musa.is_available(),
     reason="requires a MUSA device",
 )
+
+
+@requires_musa
+def test_worker_verify_top_p_excludes_tokens_below_nucleus() -> None:
+    sampler.install_hooks()
+    worker_filter = sampler.vllm_worker_states.apply_top_k_top_p
+    assert worker_filter is sampler._apply_top_k_top_p
+    logits = torch.full((6, 154880), -30.0, device="musa")
+    logits[:, 276] = 0.0
+    logits[:, 38402] = -5.0
+    top_p = torch.full((6,), 0.95, device="musa")
+    keep = worker_filter(logits, None, top_p).isfinite()
+    assert keep[:, 276].all()
+    assert keep.sum().item() == 6
 
 
 def test_legacy_seeded_multinomial_is_limited_to_qwen_text_vocabs(
@@ -65,10 +80,35 @@ def test_uniform_sampler_metadata_patch_is_active_and_qwen_gated() -> None:
     source = inspect.getsource(InputBatch._make_sampling_metadata)
     assert "uniform_top_k" in source
     assert "uniform_temperature" in source
-    assert "self.vocab_size in (151936, 152064, 248320)" in source
-    assert "candidate_top_k == 50" in source
+    assert "uniform_sampling_metadata_hints(" in source
     assert "self.all_random" in source
-    assert "temperature_cpu == np.float32(1.0)" in source
+
+
+@pytest.mark.parametrize(
+    ("vocab", "top_k", "temp", "random", "expected"),
+    [
+        (151936, [50, 50], [1, 1], True, (50, 1.0)),
+        (152064, [50, 50], [1, 1], True, (50, 1.0)),
+        (248320, [50, 50], [1, 1], True, (50, 1.0)),
+        (154880, [50, 50], [1, 1], True, (None, None)),
+        (151936, [49, 49], [1, 1], True, (None, 1.0)),
+        (151936, [50, 51], [1, 1], True, (None, 1.0)),
+        (151936, [50, 50], [1, 0.5], True, (50, None)),
+        (151936, [50, 50], [1, 1], False, (50, None)),
+    ],
+)
+def test_qwen_sampler_hint_policy(vocab, top_k, temp, random, expected):
+    assert (
+        uniform_sampling_metadata_hints(
+            vocab,
+            no_top_k=False,
+            all_random=random,
+            num_reqs=2,
+            top_k_cpu=np.array(top_k, dtype=np.int32),
+            temperature_cpu=np.array(temp, dtype=np.float32),
+        )
+        == expected
+    )
 
 
 def test_legacy_qwen_unit_temperature_skip_is_exact_and_vocab_gated() -> None:
