@@ -1724,7 +1724,7 @@
 
      def update_block_table(
          self,
-@@ -1024,34 +1078,18 @@
+@@ -1024,34 +1078,21 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1755,7 +1755,10 @@
 -
 -        metadata.scheduler_metadata = self._store_scheduler_metadata(scheduler_metadata)
 +    def use_cascade_attention(self, *args, **kwargs) -> bool:
-+        return use_cascade_attention(*args, **kwargs)
++        # MUSA: cascade_attention in FlashAttentionImpl is unadapted and
++        # invokes upstream CUDA flash_attn symbols; keep it off until wired
++        # through MATE's flash_attn_combine.
++        return False
 
 
  class FlashAttentionImpl(AttentionImpl):
@@ -1764,7 +1767,7 @@
 
      def __init__(
          self,
-@@ -1090,51 +1128,21 @@
+@@ -1090,51 +1131,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -1820,7 +1823,7 @@
              )
 
          self.sinks = sinks
-@@ -1147,32 +1155,30 @@
+@@ -1147,32 +1158,30 @@
                  "heads in the layer"
              )
 
@@ -1872,7 +1875,7 @@
 
      def forward(
          self,
-@@ -1182,33 +1188,28 @@
+@@ -1182,33 +1191,28 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -1911,7 +1914,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1248,181 +1249,695 @@
+@@ -1248,181 +1252,695 @@
                  layer,
              )
 
@@ -2775,7 +2778,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1437,9 +1952,7 @@
+@@ -1437,9 +1955,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2786,7 +2789,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1460,182 +1973,6 @@
+@@ -1460,182 +1976,6 @@
              layer._v_scale,
          )
 
@@ -2969,7 +2972,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1654,14 +1991,13 @@
+@@ -1654,14 +1994,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -2985,7 +2988,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1672,203 +2008,198 @@
+@@ -1672,203 +2011,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 

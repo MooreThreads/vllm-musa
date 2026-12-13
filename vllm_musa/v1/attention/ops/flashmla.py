@@ -3,6 +3,7 @@
 
 import contextlib
 import math
+import threading
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -862,37 +863,71 @@ def flash_mla_sparse_fwd(
     return result, max_logits, lse
 
 
+_DECODE_OUT_STATE = threading.local()
+_DECODE_ALLOC_HOOK_LOCK = threading.Lock()
+_ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS: Callable[..., Any] | None = None
+
+
+def _ensure_decode_alloc_hook_installed() -> Callable[..., Any] | None:
+    """Install one thread-local dispatch wrapper on MATE's decode allocator."""
+    global _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+    if _mate_decode_common is None:
+        return None
+    with _DECODE_ALLOC_HOOK_LOCK:
+        current = getattr(
+            _mate_decode_common, "allocate_scheduled_decode_outputs", None
+        )
+        if current is None:
+            return None
+        if getattr(current, "_musa_thread_local_hook", False):
+            return _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+        _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = current
+
+        def _thread_local_allocate(*args, **kwargs):
+            orig = _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+            assert orig is not None
+            outputs = orig(*args, **kwargs)
+            pending = getattr(_DECODE_OUT_STATE, "pending", None)
+            if pending and len(outputs) == 4:
+                target = pending[-1]
+                glse, out_partial, own, lse = outputs
+                if (own.shape, own.dtype, own.device) == (
+                    target.shape,
+                    target.dtype,
+                    target.device,
+                ):
+                    return glse, out_partial, pending.pop(), lse
+            return outputs
+
+        _thread_local_allocate._musa_thread_local_hook = True  # type: ignore[attr-defined]
+        _mate_decode_common.allocate_scheduled_decode_outputs = _thread_local_allocate
+        return _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+
+
 @contextlib.contextmanager
 def _decode_writes_into(
     out: torch.Tensor | None, *inputs: torch.Tensor | None
 ) -> Iterator[None]:
     """MATE's scheduled sparse decode writes its output into ``out`` instead of a
     buffer of its own when that buffer would have the same shape, dtype and device."""
-    allocate = getattr(_mate_decode_common, "allocate_scheduled_decode_outputs", None)
     if (
         out is None
-        or allocate is None
         or not out.is_contiguous()
         or _out_overlaps_inputs(out, *inputs)
+        or _ensure_decode_alloc_hook_installed() is None
     ):
         yield
         return
-    pending = [out]
-
-    def allocate_into_out(*args, **kwargs):
-        outputs = allocate(*args, **kwargs)
-        if pending and len(outputs) == 4:
-            glse, out_partial, own, lse = outputs
-            own_layout = (own.shape, own.dtype, own.device)
-            if own_layout == (out.shape, out.dtype, out.device):
-                return glse, out_partial, pending.pop(), lse
-        return outputs
-
-    _mate_decode_common.allocate_scheduled_decode_outputs = allocate_into_out
+    stack = getattr(_DECODE_OUT_STATE, "pending", None)
+    if stack is None:
+        stack = []
+        _DECODE_OUT_STATE.pending = stack
+    depth = len(stack)
+    stack.append(out)
     try:
         yield
     finally:
-        _mate_decode_common.allocate_scheduled_decode_outputs = allocate
+        del stack[depth:]
 
 
 def flash_mla_with_kvcache(
