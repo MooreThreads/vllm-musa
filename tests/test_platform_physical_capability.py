@@ -100,9 +100,13 @@ def test_resolver_normalizes_int_enum_by_member_name() -> None:
     assert normalize_name(DummyMode.VLLM_COMPILE) == "vllm_compile"
 
 
-def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> None:
+def test_mtml_get_device_capability_with_musa_visible_devices(
+    monkeypatch, mock_pymtml
+) -> None:
     pytest.importorskip("torch")
-    pytest.importorskip("torchada")
+    from tests.conftest import ensure_offline_torchada_stub
+
+    ensure_offline_torchada_stub()
     import vllm_musa.platform as musa_platform
     from vllm_musa.platform import MtmlMUSAPlatform
 
@@ -151,15 +155,22 @@ def test_mtml_get_device_capability_with_musa_visible_devices(monkeypatch) -> No
         assert MtmlMUSAPlatform.get_device_capability(0) is None
 
         # MTML returning (0, 0) on physical GPUs 4..7 falls back to device name.
+        caps_by_phys[4] = (0, 0)
         caps_by_phys[5] = (0, 0)
         caps_by_phys[6] = (0, 0)
-        names_by_phys = {5: "MTT S5000", 6: b"MTT S4000", 7: "Unknown Device"}
         caps_by_phys[7] = (0, 0)
+        names_by_phys = {
+            4: "MTT S80",
+            5: "MTT S5000",
+            6: b"MTT S4000",
+            7: "Unknown Device",
+        }
         fake_pymtml.nvmlDeviceGetName = lambda h: names_by_phys.get(h, f"MTT-{h}")
-        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "5,6,7")
+        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "4,5,6,7")
         MtmlMUSAPlatform.get_device_capability.cache_clear()
-        assert MtmlMUSAPlatform.get_device_capability(0) == (3, 1)
-        assert MtmlMUSAPlatform.get_device_capability(1) == (2, 2)
-        assert MtmlMUSAPlatform.get_device_capability(2) is None
+        assert MtmlMUSAPlatform.get_device_capability(0) == (2, 1)
+        assert MtmlMUSAPlatform.get_device_capability(1) == (3, 1)
+        assert MtmlMUSAPlatform.get_device_capability(2) == (2, 2)
+        assert MtmlMUSAPlatform.get_device_capability(3) is None
     finally:
         MtmlMUSAPlatform.get_device_capability.cache_clear()

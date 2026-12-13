@@ -4,12 +4,156 @@
 
 from __future__ import annotations
 
+import importlib
+import os
 import sys
 from collections.abc import Callable
 from types import ModuleType
 from unittest.mock import MagicMock
 
 import pytest
+
+
+def ensure_offline_torchada_stub() -> None:
+    """Stub torchada when importing MUSA platform metadata helpers on CPU CI."""
+    try:
+        import torchada  # noqa: F401
+    except ModuleNotFoundError:
+        ta = ModuleType("torchada")
+        ta.is_musa_platform = lambda: False  # type: ignore[attr-defined]
+        ta_arch = ModuleType("torchada.arch")
+        ta.arch = ta_arch  # type: ignore[attr-defined]
+        sys.modules["torchada"] = ta
+        sys.modules["torchada.arch"] = ta_arch
+
+
+def ensure_offline_vllm_imports(*, stub_model_executor_pkg: bool = False) -> None:
+    """Stub optional serving packages when running attention unit tests on CPU CI."""
+    vllm = pytest.importorskip("vllm")
+    from vllm.platforms.interface import Platform
+
+    if "is_musa" not in Platform.__dict__:
+        Platform.is_musa = lambda self: False  # type: ignore[attr-defined]
+
+    try:
+        import vllm.config  # noqa: F401
+
+        return
+    except ModuleNotFoundError:
+        pass
+
+    vllm_root = os.path.dirname(vllm.__file__)
+    cfg_pkg = ModuleType("vllm.config")
+    cfg_pkg.__path__ = [os.path.join(vllm_root, "config")]
+    cfg_pkg.__package__ = "vllm.config"
+    sys.modules["vllm.config"] = cfg_pkg
+    vllm.config = cfg_pkg  # type: ignore[attr-defined]
+    for sub in (
+        "cache",
+        "compilation",
+        "device",
+        "kernel",
+        "load",
+        "parallel",
+        "scheduler",
+        "speculative",
+        "utils",
+    ):
+        try:
+            mod = importlib.import_module(f"vllm.config.{sub}")
+            setattr(cfg_pkg, sub, mod)
+            for attr in dir(mod):
+                if not attr.startswith("_"):
+                    setattr(cfg_pkg, attr, getattr(mod, attr))
+        except ModuleNotFoundError:
+            pass
+
+    vllm_cfg_mod = ModuleType("vllm.config.vllm")
+    vllm_cfg_mod.VllmConfig = type("VllmConfig", (), {})  # type: ignore[attr-defined]
+    vllm_cfg_mod.get_current_vllm_config = lambda: None  # type: ignore[attr-defined]
+    vllm_cfg_mod.get_current_vllm_config_or_none = lambda: None  # type: ignore[attr-defined]
+    vllm_cfg_mod.get_layers_from_vllm_config = lambda *a, **kw: {}  # type: ignore[attr-defined]
+    vllm_cfg_mod.set_current_vllm_config = lambda *a, **kw: None  # type: ignore[attr-defined]
+    vllm_cfg_mod.get_cached_compilation_config = lambda: None  # type: ignore[attr-defined]
+    sys.modules["vllm.config.vllm"] = vllm_cfg_mod
+    cfg_pkg.vllm = vllm_cfg_mod  # type: ignore[attr-defined]
+    for attr in dir(vllm_cfg_mod):
+        if not attr.startswith("_"):
+            setattr(cfg_pkg, attr, getattr(vllm_cfg_mod, attr))
+    for placeholder in (
+        "ModelConfig",
+        "SchedulerConfig",
+        "SpeculativeConfig",
+        "MultiModalConfig",
+    ):
+        if not hasattr(cfg_pkg, placeholder):
+            setattr(cfg_pkg, placeholder, type(placeholder, (), {}))
+
+    if "vllm.model_executor.layers.attention" not in sys.modules:
+        attn_mod = ModuleType("vllm.model_executor.layers.attention")
+        attn_mod.__path__ = [
+            os.path.join(vllm_root, "model_executor", "layers", "attention")
+        ]
+        attn_mod.__package__ = "vllm.model_executor.layers.attention"
+        attn_mod.Attention = type("Attention", (), {})  # type: ignore[attr-defined]
+        attn_mod.MLAAttention = type("MLAAttention", (), {})  # type: ignore[attr-defined]
+        sys.modules["vllm.model_executor.layers.attention"] = attn_mod
+
+    if "vllm.distributed.kv_transfer" not in sys.modules:
+        kvt_pkg = ModuleType("vllm.distributed.kv_transfer")
+        kvt_pkg.__path__ = []
+        kvt_pkg.get_kv_transfer_group = lambda: None  # type: ignore[attr-defined]
+        kvt_pkg.has_kv_transfer_group = lambda: False  # type: ignore[attr-defined]
+        kvt_pkg.is_v1_kv_transfer_group = lambda *a, **kw: False  # type: ignore[attr-defined]
+        sys.modules["vllm.distributed.kv_transfer"] = kvt_pkg
+        kvt_conn = ModuleType("vllm.distributed.kv_transfer.kv_connector")
+        kvt_conn.__path__ = []
+        sys.modules["vllm.distributed.kv_transfer.kv_connector"] = kvt_conn
+        kvt_utils = ModuleType("vllm.distributed.kv_transfer.kv_connector.utils")
+        kvt_utils.get_kv_connector_cache_layout = lambda: "NHD"  # type: ignore[attr-defined]
+        kvt_utils.kv_sharing_fast_prefill = lambda *a, **kw: None  # type: ignore[attr-defined]
+        sys.modules["vllm.distributed.kv_transfer.kv_connector.utils"] = kvt_utils
+
+    if "vllm.v1.core.sched.output" not in sys.modules:
+        for parent in ("vllm.v1.core", "vllm.v1.core.sched"):
+            if parent not in sys.modules:
+                pkg = ModuleType(parent)
+                pkg.__path__ = [os.path.join(vllm_root, *parent.split(".")[1:])]
+                pkg.__package__ = parent
+                sys.modules[parent] = pkg
+        sched_out = ModuleType("vllm.v1.core.sched.output")
+        sched_out.SchedulerOutput = type("SchedulerOutput", (), {})  # type: ignore[attr-defined]
+        sys.modules["vllm.v1.core.sched.output"] = sched_out
+
+    if "vllm_musa.jit_kernel" not in sys.modules:
+        try:
+            import tvm_ffi  # noqa: F401
+        except ModuleNotFoundError:
+            import vllm_musa
+
+            musa_root = os.path.dirname(vllm_musa.__file__)
+            jit_pkg = ModuleType("vllm_musa.jit_kernel")
+            jit_pkg.__path__ = [os.path.join(musa_root, "jit_kernel")]
+            jit_pkg.__package__ = "vllm_musa.jit_kernel"
+            jit_pkg.rotary_embedding = lambda *a, **kw: None  # type: ignore[attr-defined]
+            sys.modules["vllm_musa.jit_kernel"] = jit_pkg
+            vllm_musa.jit_kernel = jit_pkg  # type: ignore[attr-defined]
+            if (
+                stub_model_executor_pkg
+                and "vllm_musa.model_executor" not in sys.modules
+            ):
+                me_pkg = ModuleType("vllm_musa.model_executor")
+                me_pkg.__path__ = [os.path.join(musa_root, "model_executor")]
+                me_pkg.__package__ = "vllm_musa.model_executor"
+                sys.modules["vllm_musa.model_executor"] = me_pkg
+                vllm_musa.model_executor = me_pkg  # type: ignore[attr-defined]
+
+    for opt_mod in ("requests", "cachetools", "einops", "uvloop", "cpuinfo"):
+        if opt_mod not in sys.modules:
+            try:
+                importlib.import_module(opt_mod)
+            except ModuleNotFoundError:
+                sys.modules[opt_mod] = ModuleType(opt_mod)
 
 
 @pytest.fixture

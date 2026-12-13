@@ -933,7 +933,7 @@ def _capability_from_device_name(name: str | bytes | None) -> DeviceCapability |
         return DeviceCapability(major=3, minor=1)
     if "S4000" in normalized:
         return DeviceCapability(major=2, minor=2)
-    if any(token in normalized for token in ("S3000", "S80", "S70", "S2000", "S50")):
+    if "S80" in normalized:
         return DeviceCapability(major=2, minor=1)
     return None
 

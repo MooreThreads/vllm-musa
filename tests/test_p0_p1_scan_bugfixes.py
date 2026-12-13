@@ -79,12 +79,12 @@ def test_rotary_embedding_oot_falls_back_to_native_on_cpu() -> None:
     pytest.importorskip("torch")
     import torch
 
-    try:
-        from vllm_musa.model_executor.layers.rotary_embedding.base import (
-            MusaRotaryEmbedding,
-        )
-    except ImportError as exc:
-        pytest.skip(f"requires full vllm runtime dependencies: {exc}")
+    from tests.conftest import ensure_offline_vllm_imports
+
+    ensure_offline_vllm_imports(stub_model_executor_pkg=True)
+    from vllm_musa.model_executor.layers.rotary_embedding.base import (
+        MusaRotaryEmbedding,
+    )
 
     layer = object.__new__(MusaRotaryEmbedding)
     layer._musa_use_native_quantized_piecewise = False
@@ -107,12 +107,12 @@ def test_rotary_embedding_oot_falls_back_to_native_on_cpu() -> None:
 
 def test_flash_attn_builder_disables_cascade_attention() -> None:
     pytest.importorskip("torch")
-    try:
-        from vllm_musa.v1.attention.backends.flash_attn import (
-            FlashAttentionMetadataBuilder,
-        )
-    except ImportError as exc:
-        pytest.skip(f"requires full vllm runtime dependencies: {exc}")
+    from tests.conftest import ensure_offline_vllm_imports
+
+    ensure_offline_vllm_imports()
+    from vllm_musa.v1.attention.backends.flash_attn import (
+        FlashAttentionMetadataBuilder,
+    )
 
     builder = object.__new__(FlashAttentionMetadataBuilder)
     assert (
@@ -137,10 +137,10 @@ def test_flashmla_batch_invariant_builds_single_split_schedule(
     pytest.importorskip("torch")
     import torch
 
-    try:
-        import vllm_musa.v1.attention.backends.mla.flashmla as flashmla_mod
-    except ImportError as exc:
-        pytest.skip(f"requires full vllm runtime dependencies: {exc}")
+    from tests.conftest import ensure_offline_vllm_imports
+
+    ensure_offline_vllm_imports()
+    import vllm_musa.v1.attention.backends.mla.flashmla as flashmla_mod
 
     captured: dict[str, object] = {}
 
@@ -317,7 +317,7 @@ def test_musa_device_gemv_sampler_and_large_stride_rope() -> None:
     assert not torch.equal(replayed[0], replayed[1])
 
     # 3. JIT rotary_embedding handles 64-bit token*stride offsets (> INT32_MAX elements)
-    # via a non-contiguous strided view over a compact ~2.2 GiB backing buffer.
+    # via a non-contiguous strided view over a compact ~4.0 GiB backing buffer.
     head_size = 64
     num_heads = 2
     # > 5.36e8 elements; token 4 offset = 2.147e9 > INT32_MAX
