@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch
 ---
- .../qwen4_exp/nvidia/ops/qsa_indexer.py       | 42 ++++++++++++++++++-
- 1 file changed, 40 insertions(+), 2 deletions(-)
+ .../qwen4_exp/nvidia/ops/qsa_indexer.py       | 108 +++++++++++++-----
+ 1 file changed, 79 insertions(+), 29 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-index 9b28ed6dca..6aa1f0de7c 100644
+index 9b28ed6dca..29480f9ea2 100644
 --- a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 @@ -41,7 +41,9 @@ def _qsa_mqa_paged_uniform_kernel(
@@ -75,3 +75,76 @@ index 9b28ed6dca..6aa1f0de7c 100644
      use_cooperative_topk = (
          logits.shape[0] <= 64
          and logits.stride(0) % 4 == 0
+@@ -538,33 +576,45 @@ def qsa_select_paged_decode(
+     assert visible_blocks.shape == (q.shape[0],)
+ 
+     columns = page_table.shape[1] * k_cache.shape[1]
+-    logits = torch.empty((q.shape[0], columns), dtype=torch.float32, device=q.device)
+-    tiles_per_program = _decode_tiles_per_program(num_requests, columns)
+-    grid = (
+-        num_requests,
+-        triton.cdiv(columns, _DECODE_BLOCK_N * tiles_per_program),
+-    )
+-    _qsa_mqa_paged_uniform_kernel[grid](
+-        q,
+-        k_cache,
+-        page_table,
+-        visible_blocks,
+-        logits,
+-        *q.stride()[:-1],
+-        *k_cache.stride()[:2],
+-        *page_table.stride()[:-1],
+-        *logits.stride()[:-1],
+-        PAGE_SIZE=k_cache.shape[1],
+-        PAGE_TABLE_WIDTH=page_table.shape[1],
+-        NUM_HEADS=q.shape[1],
+-        HEAD_DIM=q.shape[2],
+-        DECODE_QUERY_LEN=decode_query_len,
+-        BLOCK_N=_DECODE_BLOCK_N,
+-        TILES_PER_PROG=tiles_per_program,
+-        STAGES=2,
+-        # tuned on GB300
+-        num_warps=1 if k_cache.dtype == torch.float8_e4m3fn else 2,
+-    )
++    logits = None
++    if current_platform.is_musa():
++        from vllm_musa.kernels.mate_qsa import try_mate_qsa_mqa_decode
++
++        logits = try_mate_qsa_mqa_decode(
++            q,
++            k_cache,
++            page_table,
++            visible_blocks,
++            decode_query_len,
++        )
++    if logits is None:
++        logits = torch.empty((q.shape[0], columns), dtype=torch.float32, device=q.device)
++        tiles_per_program = _decode_tiles_per_program(num_requests, columns)
++        grid = (
++            num_requests,
++            triton.cdiv(columns, _DECODE_BLOCK_N * tiles_per_program),
++        )
++        _qsa_mqa_paged_uniform_kernel[grid](
++            q,
++            k_cache,
++            page_table,
++            visible_blocks,
++            logits,
++            *q.stride()[:-1],
++            *k_cache.stride()[:2],
++            *page_table.stride()[:-1],
++            *logits.stride()[:-1],
++            PAGE_SIZE=k_cache.shape[1],
++            PAGE_TABLE_WIDTH=page_table.shape[1],
++            NUM_HEADS=q.shape[1],
++            HEAD_DIM=q.shape[2],
++            DECODE_QUERY_LEN=decode_query_len,
++            BLOCK_N=_DECODE_BLOCK_N,
++            TILES_PER_PROG=tiles_per_program,
++            STAGES=2,
++            # tuned on GB300
++            num_warps=1 if k_cache.dtype == torch.float8_e4m3fn else 2,
++        )
+     _topk(
+         logits,
+         visible_blocks,

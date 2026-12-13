@@ -22,7 +22,12 @@ from vllm.config.cache import CacheDType
 from vllm.logger import init_logger
 from vllm.platforms.interface import DeviceCapability
 from vllm.v1.attention.backends.mla.flashmla_sparse import FlashMLASparseBackend
+from vllm.v1.attention.backends.mla.sparse_utils import (
+    align_blocks_to_rows,
+    flat_kv_row_view,
+)
 from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
+from vllm.v1.kv_cache_interface import AttentionSpec, KVQuantMode
 
 from vllm_musa.v1.attention.ops.flashmla import FlashMLASchedMeta as _musa_sched_meta
 from vllm_musa.v1.attention.ops.flashmla import (
@@ -159,6 +164,22 @@ def _musa_backend_sparse_fwd(
     )
 
 
+def _musa_fp8_kv_pages(
+    kv_cache: torch.Tensor, block_size: int
+) -> tuple[torch.Tensor, int | None]:
+    """Flatten block-outermost 64-token FP8 sparse MLA caches to row views.
+
+    Upstream short-circuits ``block_size == 64`` assuming contiguous blocks,
+    which breaks shared block-outermost (BLHNC/BLNHC) pools where consecutive
+    blocks are separated by other layers' pages and ``kv_cache.view(-1, 1, 656)``
+    fails on non-contiguous outer strides.
+    """
+    if block_size == 64 and kv_cache.is_contiguous():
+        return kv_cache, None
+    rows, block_stride_rows = flat_kv_row_view(kv_cache, block_size)
+    return rows.view(-1, 64, rows.shape[-1]), block_stride_rows
+
+
 _HOOKS_INSTALLED = False
 
 
@@ -172,11 +193,18 @@ def install_hooks() -> None:
     _core_sparse.flash_mla_sparse_fwd = _musa_backend_sparse_fwd
     _core_sparse.flash_mla_with_kvcache = _musa_mla_kvcache
     _core_sparse.FlashMLASchedMeta = _musa_sched_meta
+    _core_sparse._fp8_kv_pages = _musa_fp8_kv_pages
     _HOOKS_INSTALLED = True
 
 
 @register_backend(AttentionBackendEnum.FLASHMLA_SPARSE)
 class MUSAFlashMLASparseBackend(FlashMLASparseBackend):
+    @classmethod
+    def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
+        if spec.kv_quant_mode != KVQuantMode.NONE:
+            return align_blocks_to_rows(spec, rows=64)
+        return super().customize_spec(spec)
+
     @staticmethod
     def get_builder_cls() -> type["MUSAFlashMLASparseMetadataBuilder"]:
         return MUSAFlashMLASparseMetadataBuilder

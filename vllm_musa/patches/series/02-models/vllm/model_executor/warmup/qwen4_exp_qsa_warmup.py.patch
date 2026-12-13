@@ -6,11 +6,11 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 02-models/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py.patch
 ---
- .../warmup/qwen4_exp_qsa_warmup.py            | 43 +++++++++++++++++++
- 1 file changed, 43 insertions(+)
+ .../warmup/qwen4_exp_qsa_warmup.py            | 55 +++++++++++++++++++
+ 1 file changed, 55 insertions(+)
 
 diff --git a/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py b/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
-index 2065b38338..9bddc34123 100644
+index 2065b38338..402346d7bb 100644
 --- a/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
 +++ b/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
 @@ -19,6 +19,8 @@ logger = init_logger(__name__)
@@ -42,17 +42,29 @@ index 2065b38338..9bddc34123 100644
      runner = worker.model_runner
  
      def block_table_for(prefix: str) -> torch.Tensor:
-@@ -86,3 +101,31 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
+@@ -86,3 +101,43 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
          "Warmed up Qwen4Exp QSA sparse attention kernels: %s.",
          attention_profiles,
      )
 +
++    if current_platform.is_musa():
++        from vllm_musa.kernels.mate_qsa import warmup_mate_qsa
++
++        mate_profiles = warmup_mate_qsa(
++            indexer=indexer,
++            owner=owner,
++            comp_block_table=block_table_for(indexer.compressed_key_cache.prefix),
++            main_block_table=block_table_for(owner.layer_name),
++        )
++        if mate_profiles:
++            logger.info("Warmed up MUSA MATE QSA kernels: %s.", mate_profiles)
++
 +    logger.info(
 +        "MUSA QSA fused prepare: %s (use_fused_qk_norm_rope_gate=%s).",
-+        "on" if owner.use_fused_qsa_prepare else "off",
-+        owner.use_fused_qk_norm_rope_gate,
++        "on" if getattr(owner, "use_fused_qsa_prepare", False) else "off",
++        getattr(owner, "use_fused_qk_norm_rope_gate", False),
 +    )
-+    if owner.use_fused_qsa_prepare:
++    if getattr(owner, "use_fused_qsa_prepare", False):
 +        # The fused prepare runs inside the same eager capture segment as the
 +        # indexer, so compile every constexpr specialization (both query-tile
 +        # widths, and both position layouts when the model has MRoPE) before
