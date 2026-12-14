@@ -570,6 +570,8 @@ def test_scorer_consumes_builder_indices(backend, decodes):
         torch=torch,
         DeepseekV32IndexerMetadata=SimpleNamespace,
         PrefillRowShard=SimpleNamespace(from_metadata=lambda *_: None),
+        exchange_shardq_topk=lambda *_: None,
+        reserve_shardq_exchange=lambda *_: None,
         get_forward_context=lambda: ctx,
         _resolve_layer_name=str,
         _musa_try_fill_all_sparse_indexer_indices=lambda *_: False,

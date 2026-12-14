@@ -1154,6 +1154,8 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
             cuda=SimpleNamespace(is_current_stream_capturing=lambda: False),
         ),
         "_reserve_row_shard_exchange_transient": reserve,
+        "reserve_shardq_exchange": Mock(),
+        "exchange_shardq_topk": Mock(),
         "ExactIndexerMaterializationMode": ExactIndexerMaterializationMode,
         "sparse_attn_indexer_fake": fake,
         "DeepseekV32IndexerMetadata": SimpleNamespace,
