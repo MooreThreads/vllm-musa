@@ -23,14 +23,6 @@ _ROUTE_SCAN_MAX_EXPERTS = 64
 _ROUTE_SCAN_BLOCK = 256
 
 
-def _is_stream_capturing(device: torch.device) -> bool:
-    if device.type == "musa" and hasattr(torch, "musa"):
-        return bool(torch.musa.is_current_stream_capturing())
-    if device.type == "cuda" and torch.cuda.is_available():
-        return bool(torch.cuda.is_current_stream_capturing())
-    return False
-
-
 @triton.jit
 def _initialize_ragged_indices(
     indices_ptr,
@@ -565,9 +557,7 @@ def _scratch_specs(
         rows = experts * capacity
     else:
         if alignment is None:
-            alignment = _ragged_alignment(
-                tokens, experts, intermediate, hidden, topk, fp4=fp4
-            )
+            alignment = _ragged_alignment(fp4=fp4)
         upper = routes + min(experts, routes) * (alignment - 1)
         rows = triton.cdiv(upper, alignment) * alignment
     fp8 = torch.float8_e4m3fn
@@ -680,10 +670,12 @@ def packed_fp8_moe(
     fp4: bool = False,
     gateup_epilogue: torch.Tensor | None = None,
     down_epilogue: torch.Tensor | None = None,
+    ragged_alignment: int | None = None,
 ) -> torch.Tensor:
     """Run MATE routed experts with packed S4 or E2M1 weights."""
+    variant = "MXFP4" if fp4 else "W4AFP8"
     if hidden_states.ndim != 2 or gateup_weight.ndim != 3:
-        raise ValueError("W4AFP8 expects hidden states [T,H] and weights [E,N,K/2]")
+        raise ValueError(f"{variant} expects hidden states [T,H] and weights [E,N,K/2]")
     tokens, hidden = hidden_states.shape
     experts, doubled_intermediate, packed_hidden = gateup_weight.shape
     intermediate = doubled_intermediate // 2
@@ -694,14 +686,16 @@ def packed_fp8_moe(
         or topk_ids.shape[1] == 0
     ):
         raise ValueError(
-            "W4AFP8 routing IDs and weights must have matching [T,topk] shapes"
+            f"{variant} routing IDs and weights must have matching [T,topk] shapes"
         )
     if topk_ids.dtype not in (torch.int32, torch.int64):
-        raise ValueError("W4AFP8 routing IDs must be INT32 or INT64")
+        raise ValueError(f"{variant} routing IDs must be INT32 or INT64")
     if expert_map is not None and (
         expert_map.ndim != 1 or expert_map.dtype not in (torch.int32, torch.int64)
     ):
-        raise ValueError("W4AFP8 expert map must be a one-dimensional integer tensor")
+        raise ValueError(
+            f"{variant} expert map must be a one-dimensional integer tensor"
+        )
     topk = topk_ids.shape[1]
     group_size = 32 if fp4 else 128
     if (
@@ -717,7 +711,7 @@ def packed_fp8_moe(
             f"Expected packed K/2 weights and group{group_size} dimensions"
         )
     if hidden_states.dtype != torch.bfloat16:
-        raise ValueError("MUSA W4AFP8 currently requires BF16 hidden states")
+        raise ValueError(f"MUSA {variant} currently requires BF16 hidden states")
     if down_weight.shape != (experts, hidden, intermediate // 2):
         raise ValueError("Down weight shape does not match GateUp")
     if fp4:
@@ -757,11 +751,18 @@ def packed_fp8_moe(
     expect_tokens = triton.cdiv(routes, experts)
     masked_capacity = _masked_capacity(routes, experts)
     masked = masked_capacity != 0
-    alignment = (
-        128
-        if masked
-        else _ragged_alignment(tokens, experts, intermediate, hidden, topk, fp4=fp4)
-    )
+    if masked:
+        alignment = 128
+    elif ragged_alignment is not None:
+        valid_alignments = (256,) if fp4 else (128, 256)
+        if ragged_alignment not in valid_alignments:
+            raise ValueError(
+                f"{variant} ragged_alignment must be in {valid_alignments}, "
+                f"got {ragged_alignment}"
+            )
+        alignment = ragged_alignment
+    else:
+        alignment = _ragged_alignment(fp4=fp4)
     capacity = masked_capacity if masked else alignment
     hidden_k_blocks = hidden // 128
     intermediate_k_blocks = intermediate // 128
@@ -886,7 +887,6 @@ def packed_fp8_moe(
     fused_small_scatter = (
         masked and not gateup_group128 and tokens <= 8 and hidden <= 8192
     )
-    ragged_rows = rows
     if masked:
         offsets = counts
         indices = counts
@@ -945,20 +945,14 @@ def packed_fp8_moe(
                 dtype=torch.int32,
                 out=offsets[1:],
             )
-        if (
-            expert_map is not None
-            and device.type == "musa"
-            and not _is_stream_capturing(device)
-        ):
-            ragged_rows = min(rows, max(alignment, int(offsets[experts])))
         indices = allocated[10]
-        _initialize_ragged_indices[(triton.cdiv(ragged_rows, 256),)](
+        _initialize_ragged_indices[(triton.cdiv(rows, 256),)](
             indices,
             activation_scales_storage,
             intermediate_scales_storage,
             offsets,
             experts,
-            ragged_rows,
+            rows,
             alignment,
             256,
         )
@@ -971,8 +965,8 @@ def packed_fp8_moe(
             row_quant_block,
             num_warps=4 if row_quant_block <= 1024 else 8,
         )
-        activation_scales = activation_scales_storage[:ragged_rows].view(-1, 1)
-        intermediate_scales = intermediate_scales_storage[:ragged_rows].view(-1, 1)
+        activation_scales = activation_scales_storage.view(-1, 1)
+        intermediate_scales = intermediate_scales_storage.view(-1, 1)
 
     if not fused_small_scatter:
         scatter_block_words = min(2048, triton.next_power_of_2(hidden_words))
@@ -1032,10 +1026,10 @@ def packed_fp8_moe(
             )
         else:
             mate.gemm.ragged_moe_gemm_mixed_dtype(
-                (activation[:ragged_rows], scales),
+                (activation, scales),
                 (weight, b_scales),
-                indices[:ragged_rows],
-                output[:ragged_rows],
+                indices,
+                output,
                 alignment_m=alignment,
                 mixed_dtype=mixed_dtype,
                 backend="mubin",
@@ -1116,6 +1110,7 @@ def w4afp8_moe(
     expert_map: torch.Tensor | None = None,
     *,
     swiglu_limit: float | None = None,
+    ragged_alignment: int | None = None,
 ) -> torch.Tensor:
     """Execute routed W4AFP8 (signed INT4) experts through MATE S4FP8."""
     return packed_fp8_moe(
@@ -1129,6 +1124,7 @@ def w4afp8_moe(
         expert_map,
         swiglu_limit=swiglu_limit,
         fp4=False,
+        ragged_alignment=ragged_alignment,
     )
 
 

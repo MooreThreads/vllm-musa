@@ -62,7 +62,19 @@ def implementation():
             setattr(parameter, name, value)
 
     tree = ast.parse(SOURCE.read_text())
-    tree.body = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    kept_nodes = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        or (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id.startswith("_DSV41_")
+                for target in node.targets
+            )
+        )
+    ]
+    tree.body = kept_nodes
     namespace = dict(
         torch=torch,
         Parameter=torch.nn.Parameter,
@@ -327,7 +339,6 @@ def kernel_entrypoint():
         "_masked_workspace",
         "_scratch_views",
         "_workspace_manager",
-        "_is_stream_capturing",
     }
     constants = {
         "_ATOMIC_FREE_ROUTE_THRESHOLD",
@@ -721,6 +732,17 @@ def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
     names = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
     assert "item" not in names
     assert "cpu" not in names
+    assert "tolist" not in names
+    scalar_casts = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"int", "float", "bool"}
+        and node.args
+        and isinstance(node.args[0], ast.Subscript)
+    ]
+    assert not scalar_casts
     assert "ragged_moe_gemm_mixed_dtype" in names
     assert "masked_moe_gemm_mixed_dtype" in names
     assert "GemmMixedDType" in names
@@ -820,12 +842,17 @@ def test_masked_workspace_handles_large_topk_exceeding_128(
     assert calls[-1][0][0][0].shape == (experts, 128, intermediate)
 
 
-def test_large_ragged_prefill_uses_atomic_free_routing_and_m256(
+def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
+    implementation,
     stubbed_kernel_entrypoint,
+    monkeypatch,
 ):
+    config_type, method_type = implementation
     run, calls = stubbed_kernel_entrypoint
     experts, tokens, topk, hidden, intermediate = 48, 1024, 6, 5120, 2304
     routes = tokens * topk
+
+    # Shared kernel defaults to M128 for S4FP8 without explicit ragged_alignment.
     run(
         torch.empty(tokens, hidden, dtype=torch.bfloat16),
         torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
@@ -835,7 +862,6 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_m256(
         torch.full((tokens, topk), 1.0 / topk),
         torch.zeros(tokens, topk, dtype=torch.int32),
     )
-
     chunks = (routes + 255) // 256
     launch_grids = {name: grid for name, grid, _, _ in run.launches}
     assert launch_grids["_route_local_ranks"] == (experts, chunks)
@@ -843,7 +869,69 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_m256(
     assert launch_grids["_route_expert_offsets"] == (1,)
     assert launch_grids["_route_finalize_slots"] == (chunks,)
     assert "_assign_expert_rows" not in launch_grids
-    assert len(calls) == 2
-    for _, options in calls:
-        assert options["backend"] == "mubin"
-        assert options["alignment_m"] == 256
+    assert [options["alignment_m"] for _, options in calls] == [128, 128]
+
+    # MusaW4AFp8MoEMethod selects M256 from 1,024 tokens upward on DSV4.1 EP8.
+    calls.clear()
+    fake_module = ModuleType("vllm_musa.kernels.packed_fp8_moe")
+    fake_module.w4afp8_moe = run
+    monkeypatch.setitem(sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module)
+    method = method_type(config_type(), SimpleNamespace(swiglu_limit=10.0))
+    layer = SimpleNamespace(
+        apply_router_weight_on_input=False,
+        w13_weight=torch.empty(
+            experts, 2 * intermediate, hidden // 2, dtype=torch.int8
+        ),
+        w2_weight=torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        w13_weight_scale_inv=torch.ones(
+            experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16
+        ),
+        w2_weight_scale_inv=torch.ones(
+            experts, hidden, intermediate // 128, dtype=torch.bfloat16
+        ),
+        expert_map=None,
+    )
+    method.apply(
+        layer,
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+    )
+    assert [options["alignment_m"] for _, options in calls] == [256, 256]
+
+    calls.clear()
+    method.apply(
+        layer,
+        torch.empty(1023, hidden, dtype=torch.bfloat16),
+        torch.full((1023, topk), 1.0 / topk),
+        torch.zeros(1023, topk, dtype=torch.int32),
+    )
+    assert [options["alignment_m"] for _, options in calls] == [128, 128]
+
+
+def test_mxfp4_validation_errors_name_active_variant(kernel_entrypoint):
+    mxfp4_run = kernel_entrypoint.__globals__["mxfp4_moe"]
+    with pytest.raises(ValueError, match=r"^MXFP4 expects hidden states"):
+        mxfp4_run(
+            torch.empty(2, 4, 32, dtype=torch.bfloat16),
+            torch.empty(2, 64, 16, dtype=torch.int8),
+            torch.empty(2, 32, 16, dtype=torch.int8),
+            torch.ones(2, 64, 1, dtype=torch.uint8),
+            torch.ones(2, 64, dtype=torch.float32),
+            torch.ones(2, 32, 1, dtype=torch.uint8),
+            torch.ones(2, 32, dtype=torch.float32),
+            torch.ones(2, 1),
+            torch.zeros(2, 1, dtype=torch.int32),
+        )
+    with pytest.raises(ValueError, match=r"^MUSA MXFP4 currently requires BF16"):
+        mxfp4_run(
+            torch.empty(2, 32, dtype=torch.float16),
+            torch.empty(2, 64, 16, dtype=torch.int8),
+            torch.empty(2, 32, 16, dtype=torch.int8),
+            torch.ones(2, 64, 1, dtype=torch.uint8),
+            torch.ones(2, 64, dtype=torch.float32),
+            torch.ones(2, 32, 1, dtype=torch.uint8),
+            torch.ones(2, 32, dtype=torch.float32),
+            torch.ones(2, 1),
+            torch.zeros(2, 1, dtype=torch.int32),
+        )

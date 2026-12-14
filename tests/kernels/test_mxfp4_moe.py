@@ -69,8 +69,9 @@ def _activation(x):
     return (x.float() / scale).clamp(-448, 448).to(torch.float8_e4m3fn).float() * scale
 
 
+@pytest.mark.parametrize("use_expert_map", [True, False], ids=["ep_map", "no_map"])
 @pytest.mark.parametrize("tokens", [8, 137, 2048])
-def test_routed_fp4(tokens):
+def test_routed_fp4(tokens, use_expert_map):
     from vllm_musa.kernels.packed_fp8_moe import mxfp4_moe
     from vllm_musa.model_executor.layers.quantization.mxfp4 import factor_fp4_scales
 
@@ -78,11 +79,12 @@ def test_routed_fp4(tokens):
     w13, s13 = torch.cat([w1, w3], dim=1), torch.cat([s1, s3], dim=1)
     x = torch.randn(tokens, w2.shape[1], generator=torch.Generator().manual_seed(19))
     x = (0.25 * x).bfloat16()
-    # Experts 0 and 2 are local. Expert 1 belongs to a different EP rank.
-    ids = (torch.arange(tokens)[:, None] + torch.arange(2)) % 3
+    num_global = 3 if use_expert_map else 2
+    global_to_local = (0, 2) if use_expert_map else (0, 1)
+    ids = (torch.arange(tokens)[:, None] + torch.arange(2)) % num_global
     weights = torch.tensor([0.25, 0.75]).expand(tokens, 2)
     expected = torch.zeros_like(x, dtype=torch.float32)
-    for local_id, global_id in enumerate((0, 2)):
+    for local_id, global_id in enumerate(global_to_local):
         selected, slot = torch.where(ids == global_id)
         gateup = _activation(x[selected]) @ _dequant(w13[local_id], s13[local_id]).T
         gate, up = gateup.bfloat16().float().chunk(2, dim=-1)
@@ -90,6 +92,7 @@ def test_routed_fp4(tokens):
         down = _activation(inter.bfloat16()) @ _dequant(w2[local_id], s2[local_id]).T
         expected[selected] += down.bfloat16().float() * weights[selected, slot, None]
 
+    expert_map = torch.tensor([0, -1, 1], device="musa") if use_expert_map else None
     actual = (
         mxfp4_moe(
             x.musa(),
@@ -99,20 +102,20 @@ def test_routed_fp4(tokens):
             *factor_fp4_scales(s2.musa()),
             weights.musa(),
             ids.int().musa(),
-            torch.tensor([0, -1, 1], device="musa"),
+            expert_map,
             swiglu_limit=10.0,
         )
         .float()
         .cpu()
     )
     rel_l2 = (actual - expected).norm() / expected.norm()
-    print(f"tokens={tokens} relative_l2={rel_l2.item():.6f}")
+    print(f"tokens={tokens} map={use_expert_map} relative_l2={rel_l2.item():.6f}")
     assert torch.isfinite(actual).all()
     assert rel_l2 < 0.02
 
 
 @pytest.mark.parametrize("tokens", [137, 2048])
-def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_trims_ragged_rows(
+def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_marks_inactive_tiles(
     tokens, monkeypatch
 ):
     import mate.gemm
@@ -131,12 +134,12 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_trims_ragged_rows(
     weights = torch.full((tokens, 2), 0.5, device="musa")
     expert_map = torch.tensor([0, -1, 1], dtype=torch.int32, device="musa")
 
-    recorded_rows = []
+    recorded_tile_heads = []
     real_ragged = mate.gemm.ragged_moe_gemm_mixed_dtype
 
-    def wrapped_ragged(input_a, *args, **kwargs):
-        recorded_rows.append(int(input_a[0].shape[0]))
-        return real_ragged(input_a, *args, **kwargs)
+    def wrapped_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs):
+        recorded_tile_heads.append(ragged_tokens_info[::256].cpu().tolist())
+        return real_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs)
 
     monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", wrapped_ragged)
     actual = mxfp4_moe(
@@ -150,7 +153,12 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_trims_ragged_rows(
         expert_map,
         swiglu_limit=10.0,
     )
-    assert recorded_rows == [256, 256]
+    assert len(recorded_tile_heads) == 2
+    for heads in recorded_tile_heads:
+        # Only the single guard tile at row 0 carries expert 0; every tail M256
+        # tile head is marked -1 on device without any host synchronization.
+        assert heads[0] == 0
+        assert all(h == -1 for h in heads[1:])
     assert torch.equal(actual.cpu(), torch.zeros_like(x))
 
 
