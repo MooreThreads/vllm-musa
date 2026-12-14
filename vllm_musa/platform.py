@@ -236,6 +236,7 @@ class MUSAPlatformBase(Platform):
         for ext_name in (
             "vllm._C_stable_libtorch",
             "vllm._moe_C",
+            "vllm._deepselect_C",
             "vllm_musa._C",
         ):
             try:

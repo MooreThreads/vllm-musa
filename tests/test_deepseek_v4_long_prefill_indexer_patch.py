@@ -10,12 +10,17 @@ PATCH = (
     / "series"
     / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
+OOT_INDEXER = ROOT / "vllm_musa" / "kernels" / "sparse_attn_indexer.py"
 POLICY = ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 INIT = ROOT / "vllm_musa" / "optimization_contract" / "__init__.py"
 
 
 def _text() -> str:
     return PATCH.read_text(encoding="utf-8")
+
+
+def _oot_text() -> str:
+    return OOT_INDEXER.read_text(encoding="utf-8")
 
 
 def _changed_files(text: str) -> set[str]:
@@ -26,46 +31,36 @@ def _changed_files(text: str) -> set[str]:
     }
 
 
-def _diff_lines(text: str, prefix: str) -> str:
-    return "\n".join(
-        line[1:]
-        for line in text.splitlines()
-        if line.startswith(prefix) and not line.startswith(prefix * 3)
-    )
-
-
 def test_long_prefill_uses_bounded_materialized_logits() -> None:
-    text = _text()
-    added = _diff_lines(text, "+")
+    oot = _oot_text()
 
-    assert "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB" in added
-    assert "rows_for_budget" in added
+    assert "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB" in oot
+    assert "rows_for_budget" in oot
     assert (
         "is_deepseek_v4_mode = mode is ExactIndexerMaterializationMode.DEEPSEEK_V4"
-        in added
+        in oot
     )
-    assert "use_bounded_long_prefill" not in added
-    assert "_musa_custom_ops.sparse_indexer_topk(" in added
-    assert "pages_per_block" not in added
-    assert "kv_cache.view(-1, 64" not in added
-    assert "needed_src_pages" in added
-    assert "chunk.block_table[:1, : max(1, needed_src_pages)]" in added
-    assert "if block_size != 64:\n        return False" in added
-    assert "or int(kv_cache.shape[1]) != 64" in added
-    assert "deepseek_v4_long_prefill_tp_partition_min_seq_len()" in added
-    assert "tp_partition_rows = (" in added
-    assert "and not row_sharded" in added
-    assert "tp_group.cpu_group" in added
-    assert "torch.distributed.all_gather(" in added
-    assert "gathered_parts" in added
-    assert "Using bounded MUSA DeepSeek-V4 materialized indexer prefill" in added
+    assert "use_bounded_long_prefill" not in oot
+    assert "_musa_custom_ops.sparse_indexer_topk(" in oot
+    assert "pages_per_block" not in oot
+    assert "kv_cache.view(-1, 64" not in oot
+    assert "needed_src_pages" in oot
+    assert "chunk.block_table[:1, : max(1, needed_src_pages)]" in oot
+    assert "if block_size != 64:\n        return False" in oot
+    assert "or int(kv_cache.shape[1]) != 64" in oot
+    assert "deepseek_v4_long_prefill_tp_partition_min_seq_len()" in oot
+    assert "tp_partition_rows = (" in oot
+    assert "and not row_sharded" in oot
+    assert "tp_group.cpu_group" in oot
+    assert "torch.distributed.all_gather(" in oot
+    assert "gathered_parts" in oot
+    assert "Using bounded MUSA DeepSeek-V4 materialized indexer prefill" in oot
 
 
 def test_long_prefill_routes_before_the_4k_native_kernel_gate() -> None:
-    added = _diff_lines(_text(), "+")
-    router = added.split("def _musa_try_fill_prefill_topk_from_indexer_cache_native(")[
-        1
-    ]
+    router = _oot_text().split(
+        "def _musa_try_fill_prefill_topk_from_indexer_cache_native("
+    )[1]
     route = router.index("ExactIndexerMaterializationMode.DEEPSEEK_V4")
     gate = router.index("not _musa_sparse_indexer_native_decode_enabled()", route)
     assert "_musa_try_fill_prefill_topk_from_materialized_logits(" in router[route:gate]
@@ -73,9 +68,9 @@ def test_long_prefill_routes_before_the_4k_native_kernel_gate() -> None:
 
 
 def test_materialized_prefill_rejects_non_block64_before_schedule() -> None:
-    added = _diff_lines(_text(), "+")
-    guard = added.index("if block_size != 64:\n        return False")
-    used_meta = added.index("context_chunk, block_size", guard)
+    oot = _oot_text()
+    guard = oot.index("if block_size != 64:\n        return False")
+    used_meta = oot.index("context_chunk, block_size", guard)
     assert guard < used_meta
 
 

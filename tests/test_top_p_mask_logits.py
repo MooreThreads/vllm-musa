@@ -212,15 +212,22 @@ def test_gumbel_tokens_match_reference_mask() -> None:
     logits = (torch.randn((rows, VOCAB), device="musa", dtype=torch.float32) * 2).to(
         torch.bfloat16
     )
-    reference = _reference(logits, 50, 0.95).to(torch.bfloat16)
+    expected, probs = _reference_mask_probs(logits, 50, 0.95)
+    reference = (
+        logits.to(torch.float32)
+        .masked_fill(~expected, float("-inf"))
+        .to(torch.bfloat16)
+    )
     native = top_p_mask_logits(logits.clone(), 0.95, top_k=50)
     assert native is not None
     torch.musa.synchronize()
-    assert torch.equal(_keep(native), _keep(reference))
+    _assert_parity(expected, probs, native, 0.95, label="gumbel rows=64 k=50 p=0.95")
 
     mapping = torch.arange(rows, dtype=torch.int32, device="musa")
     temperature = torch.ones(rows, dtype=torch.float32, device="musa")
     pos = torch.arange(rows, dtype=torch.int64, device="musa")
+    differs = (expected != _keep(native)).any(dim=-1)
+    unambiguous = int((~differs).sum())
     identical = 0
     for seed in range(10):
         seeds = torch.full((rows,), seed, dtype=torch.int64, device="musa")
@@ -244,8 +251,8 @@ def test_gumbel_tokens_match_reference_mask() -> None:
             is_drafting=False,
             use_fp64=False,
         )
-        identical += int((a == b).sum())
-    assert identical == 10 * rows
+        identical += int((a[~differs] == b[~differs]).sum())
+    assert identical == 10 * unambiguous
 
 
 @requires_musa

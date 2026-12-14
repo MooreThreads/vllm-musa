@@ -33,6 +33,7 @@ POLICY = (
 )
 TILELANG = ROOT / "vllm_musa" / "deepseek_v4_jit" / "tilelang_kernels.py"
 MHC_PRENORM = ROOT / "vllm_musa" / "kernels" / "mhc_prenorm.py"
+OOT_INDEXER = ROOT / "vllm_musa" / "kernels" / "sparse_attn_indexer.py"
 
 
 def _patch(rel_path: str) -> str:
@@ -107,14 +108,11 @@ def test_series_lists_block_gemv_between_deepgemm_and_triton() -> None:
 
 
 def test_prefill_indexer_rows_are_scored_without_host_syncs() -> None:
-    text = _patch(
-        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
-    )
-    added = _added(text)
-    row_fn = added[added.index("def _musa_fill_topk_rows_from_indexer_logits(") :]
+    oot = OOT_INDEXER.read_text(encoding="utf-8")
+    row_fn = oot[oot.index("def _musa_fill_topk_rows_from_indexer_logits(") :]
     row_fn = row_fn[: row_fn.index("\ndef ", 1)]
     assert ".item()" not in row_fn
-    assert "int(cu_seqlen_ks[row].item())" not in added
+    assert "int(cu_seqlen_ks[row].item())" not in oot
     assert "torch.matmul(q_deq[row_start:row_end], keys_t)" in row_fn
     assert 'masked_fill_((positions < lo) | (positions >= hi), float("-inf"))' in row_fn
     assert "top - lo" in row_fn
@@ -241,47 +239,35 @@ def test_block32_moe_policy_is_triton_only_and_leaves_other_shapes() -> None:
 
 
 def test_prefill_indexer_scores_fp8_keys_before_the_fp32_fallback() -> None:
-    text = _patch(
-        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
-    )
-    added = _added(text)
-    assert "def _musa_gather_indexer_fp8_cache_quantized(" in added
-    assert "fp8_mqa_logits(" in added
-    assert "_musa_custom_ops.sparse_indexer_topk(" in added
-    call = added.index("if _musa_try_fill_prefill_topk_from_fp8_mqa_logits(")
-    assert added.index("def _musa_try_fill_prefill_topk_from_fp8_mqa_logits(") < call
-    assert (
-        "if q_deq is None:"
-        in text[text.index("if _musa_try_fill_prefill_topk_from_fp8_mqa_logits(") :]
-    )
+    oot = OOT_INDEXER.read_text(encoding="utf-8")
+    assert "def _musa_gather_indexer_fp8_cache_quantized(" in oot
+    assert "fp8_mqa_logits(" in oot
+    assert "_musa_custom_ops.sparse_indexer_topk(" in oot
+    call = oot.index("if _musa_try_fill_prefill_topk_from_fp8_mqa_logits(")
+    assert oot.index("def _musa_try_fill_prefill_topk_from_fp8_mqa_logits(") < call
+    assert "if q_deq is None:" in oot[call:]
 
 
 def test_decode_indexer_scores_fp8_tiles_with_one_dot() -> None:
-    text = _patch(
-        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
-    )
-    added = _added(text)
-    assert "scores = tl.dot(k, q)" in added
-    assert "if NUM_HEADS >= 16:" in added
-    assert "k = k.to(tl.float8e4nv, bitcast=True)" in added
-    assert "k = k.to(tl.float8e4nv, bitcast=True).to(tl.float32)" not in added
+    oot = OOT_INDEXER.read_text(encoding="utf-8")
+    assert "scores = tl.dot(k, q)" in oot
+    assert "if NUM_HEADS >= 16:" in oot
+    assert "k = k.to(tl.float8e4nv, bitcast=True)" in oot
+    assert "k = k.to(tl.float8e4nv, bitcast=True).to(tl.float32)" not in oot
 
 
 def test_indexer_topk_up_to_512_uses_the_staged_radix_select() -> None:
-    text = _patch(
-        "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
-    )
-    added = _added(text)
-    select = added[added.index("def _musa_select_indexer_topk(") :]
+    oot = OOT_INDEXER.read_text(encoding="utf-8")
+    select = oot[oot.index("def _musa_select_indexer_topk(") :]
     select = select[: select.index("\ndef ", 1)]
     assert "if topk <= 512:" in select
     assert "_musa_custom_ops.deepseek_v4_sparse_indexer_topk_decode(" in select
-    windows = added[added.index("def _musa_indexer_windows_start_at_zero(") :]
+    windows = oot[oot.index("def _musa_indexer_windows_start_at_zero(") :]
     windows = windows[: windows.index("\ndef ", 1)]
     assert "not _musa_sparse_indexer_is_current_stream_capturing()" in windows
     assert "not bool(row_starts.any())" in windows
-    assert added.count("_musa_select_indexer_topk_windows(") >= 3
-    assert added.count("_musa_select_indexer_topk(") >= 4
+    assert oot.count("_musa_select_indexer_topk_windows(") >= 3
+    assert oot.count("_musa_select_indexer_topk(") >= 4
     assert (
         "_musa_custom_ops.sparse_indexer_topk_decode(\n        logits, row_lens"
         in select

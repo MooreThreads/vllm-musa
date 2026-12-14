@@ -100,6 +100,7 @@ MUSA_PROVIDER_IMPORTS = {
     "flash_attn_3": "flash_attn_3",
     "flash_mla": "flash_mla",
     "deep_gemm": "deep_gemm",
+    "vllm._deepselect_C": "vllm._deepselect_C",
     "flashinfer": "flashinfer",
     "sageattention": "sageattention",
     "deep_ep": "deep_ep",
@@ -386,9 +387,15 @@ def get_patch_report():
 
 
 def summarize_vllm_build_flags():
-    return "MUSA Archs: {}".format(
-        os.environ.get("MTGPU_TARGET", "Not Set"),
-    )
+    try:
+        from vllm_musa._build_info import MUSA_ARCHS, SOURCE_REVISIONS
+    except ImportError:
+        # Older wheels and unbuilt source trees have no revision record.
+        return "MUSA Archs: {}".format(os.environ.get("MTGPU_TARGET", "Not Set"))
+
+    archs = ", ".join(f"mp_{major}{minor}" for major, minor in MUSA_ARCHS)
+    pins = ", ".join(f"{key}={value}" for key, value in SOURCE_REVISIONS.items())
+    return f"MUSA Archs: {archs} ({pins})"
 
 
 def get_gpu_topo(run_lambda):

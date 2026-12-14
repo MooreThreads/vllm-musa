@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -15,12 +16,11 @@ PATCH = (
 )
 
 
-def _added_lines() -> list[str]:
-    return [
-        line[1:].strip()
-        for line in PATCH.read_text().splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
+OOT_INDEXER = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
+
+
+def _oot_lines() -> list[str]:
+    return [line.strip() for line in OOT_INDEXER.read_text().splitlines()]
 
 
 def test_patch_only_changes_the_sparse_indexer() -> None:
@@ -33,16 +33,37 @@ def test_patch_only_changes_the_sparse_indexer() -> None:
 
 
 def test_refused_chunks_are_split_before_the_row_loop() -> None:
-    added = _added_lines()
-    split = added.index("sub_chunks = _musa_split_prefill_chunk_per_request(chunk)")
-    requeue = added.index("chunks[:0] = sub_chunks")
+    lines = _oot_lines()
+    split = lines.index("sub_chunks = _musa_split_prefill_chunk_per_request(chunk)")
+    requeue = lines.index("chunks[:0] = sub_chunks")
     assert split < requeue
-    assert "num_reqs=1," in added
+    assert "num_reqs=1," in lines
+
+
+@pytest.fixture
+def sparse(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    from vllm.platforms import current_platform
+    from vllm.platforms.interface import Platform
+
+    if not callable(getattr(current_platform, "is_musa", None)):
+        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
+    from vllm_musa.kernels import sparse_attn_indexer
+
+    return sparse_attn_indexer
+
+
+def test_applied_indexer_imports_oot_entry_point(sparse: ModuleType) -> None:
+    from vllm.model_executor.layers import sparse_attn_indexer
+
+    assert (
+        sparse_attn_indexer._musa_fill_exact_sparse_indexer_indices
+        is sparse._musa_fill_exact_sparse_indexer_indices
+    )
 
 
 def _chunk(seq_lens: list[int], query_lens: list[int]):
-    torch = pytest.importorskip("torch")
-    indexer = pytest.importorskip("vllm.v1.attention.backends.mla.indexer")
+    import torch
+    from vllm.v1.attention.backends.mla import indexer
 
     offsets = [0]
     for seq_len in seq_lens:
@@ -72,9 +93,8 @@ def _chunk(seq_lens: list[int], query_lens: list[int]):
     )
 
 
-def test_split_selects_the_same_rows_as_the_whole_chunk() -> None:
-    torch = pytest.importorskip("torch")
-    sparse = pytest.importorskip("vllm.model_executor.layers.sparse_attn_indexer")
+def test_split_selects_the_same_rows_as_the_whole_chunk(sparse: ModuleType) -> None:
+    import torch
 
     chunk = _chunk(seq_lens=[37, 50, 23], query_lens=[5, 7, 4])
     sub_chunks = sparse._musa_split_prefill_chunk_per_request(chunk)
@@ -124,9 +144,7 @@ def test_split_selects_the_same_rows_as_the_whole_chunk() -> None:
     assert torch.equal(whole, split)
 
 
-def test_split_declines_single_and_keyless_requests() -> None:
-    sparse = pytest.importorskip("vllm.model_executor.layers.sparse_attn_indexer")
-
+def test_split_declines_single_and_keyless_requests(sparse: ModuleType) -> None:
     assert sparse._musa_split_prefill_chunk_per_request(_chunk([37], [5])) is None
     keyless = _chunk(seq_lens=[37, 0, 9], query_lens=[5, 2, 3])
     assert sparse._musa_split_prefill_chunk_per_request(keyless) is None

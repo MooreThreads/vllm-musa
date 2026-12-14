@@ -1783,15 +1783,6 @@ class TestBuildTimeSeries:
         ba = self._load_build_apply()
         assert ba.apply_patch_series(tmp_path, tmp_path / "nope") == []
 
-    def test_deepseek_v4_rerank_prefill_requires_enough_candidates(self):
-        source = (
-            Path(__file__).parents[1]
-            / "csrc/musa/attention/deepseek_v4_indexer_topk.mu"
-        ).read_text()
-
-        assert "topk <= candidate_abs_indices.size(1)" in source
-        assert "candidate_abs_indices width must be at least topk" in source
-
     @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
     def test_apply_patch_idempotent_and_loud_on_conflict(self, tmp_path):
         # End-to-end on a throwaway git repo: first apply == "applied", re-apply

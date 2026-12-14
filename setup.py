@@ -235,15 +235,11 @@ VLLM_MUSA_CSRC_SOURCES = [
     "csrc/musa/attention/deepseek_v4_cache_store.mu",
     "csrc/musa/attention/deepseek_v4_c4_indexer_compressor.mu",
     "csrc/musa/attention/deepseek_v4_sparse_compressor.mu",
-    "csrc/musa/attention/deepseek_v4_fused_qkv_rmsnorm.mu",
-    "csrc/musa/attention/deepseek_v4_cache_utils.mu",
     "csrc/musa/attention/deepseek_v4_indexer_topk.mu",
     "csrc/musa/attention/deepseek_v4_sparse_indexer_topk.mu",
     "csrc/musa/attention/glm52_indexer_topk.mu",
-    "csrc/musa/attention/deepseek_v4_sparse_flashmla.mu",
     "csrc/musa/attention/deepseek_v4_inv_rope_fp8_quant.mu",
     "csrc/musa/mhc/deepseek_v4_mhc_pre.mu",
-    "csrc/musa/moe/deepseek_v4_topk_softplus_sqrt.mu",
     "csrc/musa/quantization/silu_and_mul_per_token_group_fp8_quant.cu",
     "csrc/musa/quantization/fused_add_rms_norm_per_token_group_fp8_quant.cu",
     "csrc/musa/quantization/per_token_group_quant_8bit_vec.cu",
@@ -464,7 +460,9 @@ class _CustomBuildExt(BuildExtension):
         if self.build_lib and (Path(self.build_lib) / "vllm_musa").is_dir():
             package_dirs.add(Path(self.build_lib) / "vllm_musa")
         for package_dir in package_dirs:
-            path = write_build_info(package_dir, [a.capability for a in MUSA_ARCHS])
+            path = write_build_info(
+                package_dir, [a.capability for a in MUSA_ARCHS], _PINS
+            )
             print(f"Recorded MUSA arch {MUSA_ARCH.name} in {path}")
 
     @staticmethod
