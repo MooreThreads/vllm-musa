@@ -3,22 +3,23 @@
 ## Overview
 
 DeepSeek-V4.1-Flash-1017 is served directly from the official MXFP4 checkpoint
-as a single-node TP8 deployment on eight S5000 GPUs with expert parallelism and
-MATE `FP4FP8` grouped MoE GEMMs. This recipe covers two DSpark profiles for the
-same deployment shape:
+as a single-node TP8 deployment on eight S5000 GPUs with expert parallelism.
+This recipe covers two DSpark profiles for the same deployment shape:
 
 - **Adaptive-5**: five draft tokens with adaptive verification enabled.
 - **Fixed-4**: four draft tokens with adaptive verification disabled.
 
 > [!TIP]
 > Use Adaptive-5 when adaptive verification is desired. Keep Fixed-4 as the
-> four-token comparison profile and the base for 1M long-context runs.
+> four-token comparison profile.
 
 ## Model source
 
-Use the native DeepSeek-V4.1-Flash-1017 checkpoint (`expert_dtype="fp4"`,
-`weight_block_size=[32, 32]`, `scale_fmt="ue8m0"`) without offline MoE weight
-conversion.
+The official MXFP4 checkpoint (`expert_dtype="fp4"`, `weight_block_size=[32, 32]`,
+`scale_fmt="ue8m0"`, served natively via MATE `FP4FP8` grouped MoE GEMMs without
+offline MoE weight conversion) is available from
+[ModelScope](https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1017)
+and [Hugging Face](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017).
 
 ## At a glance
 
@@ -44,8 +45,8 @@ conversion.
 ## Prerequisites
 
 - Eight S5000 GPUs available to one TP8 server.
-- The native MXFP4 checkpoint mounted at `/models/DeepSeek-V4.1-Flash-1017`, or
-  an equivalent path substituted in both commands.
+- The MXFP4 checkpoint mounted at `/models/DeepSeek-V4.1-Flash-1017`, or an
+  equivalent path substituted in both commands.
 - MATE, FlashMLA, and `vllm-musa` installed in the environment.
 
 ## Launching the server
