@@ -192,3 +192,10 @@ jobs:
           PYTHONPATH: third_party/vllm
           SHARDQ_OFFLINE_CPU: '1'
         run: python -m pytest -v -rs tests/test_sparse_mla_shardq.py
+      - name: Check platform, RoPE and attention regressions on CPU
+        env:
+          PYTHONPATH: third_party/vllm
+        run: |
+          python -m pip install -c third_party/vllm/requirements/test/cpu.txt cbor2
+          python -m pytest -q tests/test_platform_physical_capability.py \
+            tests/test_p0_p1_scan_bugfixes.py

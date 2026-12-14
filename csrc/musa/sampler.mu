@@ -123,8 +123,9 @@ template <uint32_t BLOCK_THREADS, BlockScanAlgorithm SCAN_ALGORITHM,
           typename DType, typename IdType>
 __global__ void TopKTopPSamplingFromProbKernel(DType* probs, IdType* top_k_arr, float* top_p_arr,
                                                IdType* output, IdType* indices, IdType top_k_val,
-                                               float top_p_val, uint32_t d, uint64_t philox_seed,
-                                               uint64_t philox_offset) {
+                                               float top_p_val, uint32_t d,
+                                               at::PhiloxMusaState philox_args) {
+  const auto [philox_seed, philox_offset] = at::musa::philox::unpack(philox_args);
   const uint32_t batch_size = gridDim.x;
   const uint32_t bx = blockIdx.x, tx = threadIdx.x;
   murandStatePhilox4_32_10_t state;
@@ -285,7 +286,7 @@ template <typename T, typename IdType>
 musaError_t MusaTopKTopPSamplingFromProb(T* probs, IdType* top_k_arr, T* top_p_arr, IdType* output,
                                      IdType* indices, uint32_t batch_size, IdType top_k_val,
                                      T top_p_val, uint32_t d, bool deterministic,
-                                     uint64_t philox_seed, uint64_t philox_offset,
+                                     at::PhiloxMusaState philox_args,
                                      musaStream_t stream = 0) {
   const uint32_t vec_size = std::gcd(16 / sizeof(T), d);
   using namespace flashinfer;
@@ -296,10 +297,15 @@ musaError_t MusaTopKTopPSamplingFromProb(T* probs, IdType* top_k_arr, T* top_p_a
     const uint32_t smem_size = sizeof(SamplingTempStorage<BLOCK_THREADS, SCAN_ALGO, REDUCE_ALGO>);
     dim3 nblks(batch_size);
     dim3 nthrs(BLOCK_THREADS);
-    void* args[] = {
-        &probs, &top_k_arr, &top_p_arr, &output, &indices, &top_k_val, &top_p_val, &d, &philox_seed, &philox_offset};
     // fall back to flashinfer implementation
     if (d < BLOCK_THREADS * kRmemEles) {
+      TORCH_CHECK(
+          !philox_args.captured_,
+          "Small-vocab FlashInfer TopKTopPSamplingFromProb fallback does not support CUDAGraph-captured Generator");
+      uint64_t philox_seed = philox_args.seed_.val;
+      uint64_t philox_offset = philox_args.offset_.val;
+      void* fi_args[] = {
+          &probs, &top_k_arr, &top_p_arr, &output, &indices, &top_k_val, &top_p_val, &d, &philox_seed, &philox_offset};
       DISPATCH_ALIGNED_VEC_SIZE(
           vec_size, VEC_SIZE, {DISPATCH_DETERMINISTIC(deterministic, DETERMINISTIC, {
             auto kernel = TopKTopPSamplingFromProbKernel<
@@ -311,9 +317,11 @@ musaError_t MusaTopKTopPSamplingFromProb(T* probs, IdType* top_k_arr, T* top_p_a
                 T,
                 IdType>;
             FLASHINFER_CUDA_CALL(musaFuncSetAttribute(kernel, musaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-            FLASHINFER_CUDA_CALL(musaLaunchKernel((void*)kernel, nblks, nthrs, args, smem_size, stream));
+            FLASHINFER_CUDA_CALL(musaLaunchKernel((void*)kernel, nblks, nthrs, fi_args, smem_size, stream));
           })});
     } else {
+      void* musa_args[] = {
+          &probs, &top_k_arr, &top_p_arr, &output, &indices, &top_k_val, &top_p_val, &d, &philox_args};
       DISPATCH_ALIGNED_VEC_SIZE(
           vec_size, VEC_SIZE, {DISPATCH_DETERMINISTIC(deterministic, DETERMINISTIC, {
             auto kernel = musa::sampling::TopKTopPSamplingFromProbKernel<
@@ -325,7 +333,7 @@ musaError_t MusaTopKTopPSamplingFromProb(T* probs, IdType* top_k_arr, T* top_p_a
                 T,
                 IdType>;
             FLASHINFER_CUDA_CALL(musaFuncSetAttribute(kernel, musaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-            FLASHINFER_CUDA_CALL(musaLaunchKernel((void*)kernel, nblks, nthrs, args, smem_size, stream));
+            FLASHINFER_CUDA_CALL(musaLaunchKernel((void*)kernel, nblks, nthrs, musa_args, smem_size, stream));
           })});
     }
     return musaSuccess;
@@ -353,12 +361,12 @@ void musa_top_k_top_p_sampling_from_probs(
   unsigned int vocab_size = probs.size(1);
   bool has_top_k_arr = maybe_top_k_arr.has_value();
   bool has_top_p_arr = maybe_top_p_arr.has_value();
-  uint64_t philox_seed, philox_offset;
   auto gen = at::get_generator_or_default<at::MUSAGeneratorImpl>(gen_, at::musa::detail::getDefaultMUSAGenerator());
-  std::lock_guard<std::mutex> lock(gen->mutex_);
-  at::PhiloxMusaState rng_engine_inputs = gen->philox_musa_state(32 * batch_size);
-  philox_seed = rng_engine_inputs.seed_.val;
-  philox_offset = rng_engine_inputs.offset_.val;
+  at::PhiloxMusaState rng_engine_inputs;
+  {
+    std::lock_guard<std::mutex> lock(gen->mutex_);
+    rng_engine_inputs = gen->philox_musa_state(32 * batch_size);
+  }
 
   const c10::musa::OptionalMUSAGuard device_guard(device);
   auto stream = at::musa::getCurrentMUSAStream();
@@ -373,8 +381,7 @@ void musa_top_k_top_p_sampling_from_probs(
       top_p_val,
       vocab_size,
       deterministic,
-      philox_seed,
-      philox_offset,
+      rng_engine_inputs,
       stream);
   TORCH_CHECK(
       status == musaSuccess,
