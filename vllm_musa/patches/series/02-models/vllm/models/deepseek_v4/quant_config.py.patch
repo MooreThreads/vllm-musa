@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/deepseek_v4/quant_config.py.patch
  1 file changed, 86 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/quant_config.py b/vllm/models/deepseek_v4/quant_config.py
-index f3aaf72d9b..4c181c39c5 100644
+index f3aaf72d9b..3e07d5f047 100644
 --- a/vllm/models/deepseek_v4/quant_config.py
 +++ b/vllm/models/deepseek_v4/quant_config.py
 @@ -4,15 +4,18 @@
@@ -97,7 +97,7 @@ index f3aaf72d9b..4c181c39c5 100644
                      )
 +                from vllm.platforms import current_platform
 +
-+                if current_platform.device_type == "musa":
++                if current_platform.is_musa():
 +                    from vllm_musa.model_executor.layers.quantization.mxfp4 import (
 +                        MusaMxfp4MoEMethod,
 +                    )

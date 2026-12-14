@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
  1 file changed, 18 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
-index 8ec0155f73..44010a2cc1 100644
+index 8ec0155f73..fbbf25f4f4 100644
 --- a/vllm/models/deepseek_v41/nvidia/model.py
 +++ b/vllm/models/deepseek_v41/nvidia/model.py
 @@ -1426,6 +1426,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
@@ -39,7 +39,7 @@ index 8ec0155f73..44010a2cc1 100644
      """
      use_mxfp8 = (
 -        getattr(vllm_config.quant_config, "weight_block_size", None) == [32, 32]
-+        current_platform.device_type != "musa"
++        not current_platform.is_musa()
 +        and getattr(vllm_config.quant_config, "weight_block_size", None) == [32, 32]
          and expert_dtype == "fp4"
      )

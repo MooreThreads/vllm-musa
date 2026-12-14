@@ -86,7 +86,7 @@ class MusaMxfp4MoEMethod(Mxfp4MoEMethod):
         shared_experts=None,
         shared_experts_input=None,
     ) -> torch.Tensor:
-        from vllm_musa.kernels.w4afp8_moe import mxfp4_moe
+        from vllm_musa.kernels.packed_fp8_moe import mxfp4_moe
 
         if layer.apply_router_weight_on_input:
             raise NotImplementedError(

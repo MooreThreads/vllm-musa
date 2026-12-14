@@ -71,7 +71,7 @@ def _activation(x):
 
 @pytest.mark.parametrize("tokens", [8, 137, 2048])
 def test_routed_fp4(tokens):
-    from vllm_musa.kernels.w4afp8_moe import mxfp4_moe
+    from vllm_musa.kernels.packed_fp8_moe import mxfp4_moe
     from vllm_musa.model_executor.layers.quantization.mxfp4 import factor_fp4_scales
 
     (w1, s1), (w3, s3), (w2, s2) = _weights()
@@ -117,7 +117,7 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_trims_ragged_rows(
 ):
     import mate.gemm
 
-    from vllm_musa.kernels.w4afp8_moe import mxfp4_moe
+    from vllm_musa.kernels.packed_fp8_moe import mxfp4_moe
     from vllm_musa.model_executor.layers.quantization.mxfp4 import factor_fp4_scales
 
     (w1, s1), (w3, s3), (w2, s2) = _weights()
@@ -181,8 +181,8 @@ def test_tp8_expert_partition_needs_no_padding():
 def test_mxfp4_masked_workspace_uses_tight_policy_capacity():
     from vllm.v1.worker.workspace import WorkspaceManager
 
-    from vllm_musa.kernels import w4afp8_moe as kernel
-    from vllm_musa.kernels.w4afp8_policy import _masked_capacity, _max_masked_routes
+    from vllm_musa.kernels import packed_fp8_moe as kernel
+    from vllm_musa.kernels.packed_fp8_policy import _masked_capacity, _max_masked_routes
 
     device = torch.device("musa")
     manager = WorkspaceManager(device)

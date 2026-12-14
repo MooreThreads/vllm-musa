@@ -154,7 +154,7 @@ class MusaW4AFp8MoEMethod(FusedMoEMethodBase):
         shared_experts: torch.nn.Module | None = None,
         shared_experts_input: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+        from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
         if layer.apply_router_weight_on_input:
             raise NotImplementedError("W4AFP8 router weights must apply to the output")

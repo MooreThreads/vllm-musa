@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from vllm_musa.kernels import w4afp8_policy as policy
+from vllm_musa.kernels import packed_fp8_policy as policy
 
 
 @pytest.mark.parametrize(

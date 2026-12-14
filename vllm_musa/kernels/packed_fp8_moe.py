@@ -10,7 +10,7 @@ from vllm.v1.worker.workspace import (
     is_workspace_manager_initialized,
 )
 
-from vllm_musa.kernels.w4afp8_policy import (
+from vllm_musa.kernels.packed_fp8_policy import (
     _masked_capacity,
     _max_masked_routes,
     _ragged_alignment,
@@ -642,10 +642,11 @@ def _masked_workspace(
         views[4].fill_(1.0)
         views[8].fill_(1.0)
         logger.info(
-            "Reserved %d bytes (%.2f MiB) for W4AFP8 masked workspace on %s "
+            "Reserved %d bytes (%.2f MiB) for %s masked workspace on %s "
             "(%d local experts, capacity %d, %d rows).",
             buf.nbytes,
             buf.nbytes / (1 << 20),
+            "MXFP4" if fp4 else "W4AFP8",
             device,
             experts,
             capacity,
@@ -654,7 +655,7 @@ def _masked_workspace(
         return views
 
     key = (
-        w4afp8_moe,
+        packed_fp8_moe,
         fp4,
         device,
         experts,
@@ -665,7 +666,7 @@ def _masked_workspace(
     return manager.get_persistent_resource(key, allocate)
 
 
-def w4afp8_moe(
+def packed_fp8_moe(
     hidden_states: torch.Tensor,
     gateup_weight: torch.Tensor,
     down_weight: torch.Tensor,
@@ -1104,6 +1105,33 @@ def w4afp8_moe(
     return output
 
 
+def w4afp8_moe(
+    hidden_states: torch.Tensor,
+    gateup_weight: torch.Tensor,
+    down_weight: torch.Tensor,
+    gateup_scale: torch.Tensor,
+    down_scale: torch.Tensor,
+    topk_weights: torch.Tensor,
+    topk_ids: torch.Tensor,
+    expert_map: torch.Tensor | None = None,
+    *,
+    swiglu_limit: float | None = None,
+) -> torch.Tensor:
+    """Execute routed W4AFP8 (signed INT4) experts through MATE S4FP8."""
+    return packed_fp8_moe(
+        hidden_states,
+        gateup_weight,
+        down_weight,
+        gateup_scale,
+        down_scale,
+        topk_weights,
+        topk_ids,
+        expert_map,
+        swiglu_limit=swiglu_limit,
+        fp4=False,
+    )
+
+
 def mxfp4_moe(
     hidden_states: torch.Tensor,
     gateup_weight: torch.Tensor,
@@ -1119,7 +1147,7 @@ def mxfp4_moe(
     swiglu_limit: float | None = None,
 ) -> torch.Tensor:
     """Execute routed MXFP4 (E2M1) experts through MATE FP4FP8."""
-    return w4afp8_moe(
+    return packed_fp8_moe(
         hidden_states,
         gateup_weight,
         down_weight,

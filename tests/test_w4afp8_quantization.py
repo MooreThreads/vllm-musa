@@ -317,10 +317,12 @@ def test_model_resolves_int4_despite_checkpoint_fp4_placeholder(implementation):
 
 @pytest.fixture
 def kernel_entrypoint():
-    path = ROOT / "vllm_musa/kernels/w4afp8_moe.py"
+    path = ROOT / "vllm_musa/kernels/packed_fp8_moe.py"
     tree = ast.parse(path.read_text())
     helpers = {
+        "packed_fp8_moe",
         "w4afp8_moe",
+        "mxfp4_moe",
         "_scratch_specs",
         "_masked_workspace",
         "_scratch_views",
@@ -346,7 +348,7 @@ def kernel_entrypoint():
     ]
     from math import prod
 
-    from vllm_musa.kernels.w4afp8_policy import (
+    from vllm_musa.kernels.packed_fp8_policy import (
         _masked_capacity,
         _max_masked_routes,
         _ragged_alignment,
@@ -356,7 +358,7 @@ def kernel_entrypoint():
     namespace = {
         "torch": torch,
         "prod": prod,
-        "logger": logging.getLogger("vllm_musa.kernels.w4afp8_moe"),
+        "logger": logging.getLogger("vllm_musa.kernels.packed_fp8_moe"),
         "_masked_capacity": _masked_capacity,
         "_max_masked_routes": _max_masked_routes,
         "_ragged_alignment": _ragged_alignment,
@@ -685,7 +687,7 @@ def test_ragged_capacity_bounds_only_potentially_active_experts(
 def test_large_row_pointer_offsets_promote_indices_before_multiplication(
     kernel_name, index_name
 ):
-    tree = ast.parse((ROOT / "vllm_musa/kernels/w4afp8_moe.py").read_text())
+    tree = ast.parse((ROOT / "vllm_musa/kernels/packed_fp8_moe.py").read_text())
     kernel = next(
         node
         for node in tree.body
@@ -714,7 +716,7 @@ def test_large_row_pointer_offsets_promote_indices_before_multiplication(
 
 
 def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
-    source = (ROOT / "vllm_musa/kernels/w4afp8_moe.py").read_text()
+    source = (ROOT / "vllm_musa/kernels/packed_fp8_moe.py").read_text()
     tree = ast.parse(source)
     names = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
     assert "item" not in names
@@ -760,7 +762,7 @@ def test_ragged_profile_reserves_masked_workspace_before_lock(
             torch.zeros(tokens, topk, dtype=torch.int32),
         )
 
-    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.w4afp8_moe")
+    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.packed_fp8_moe")
     execute(257)
     assert calls[-1][1]["backend"] == "mubin"
     assert len(resources) == 1
@@ -775,11 +777,14 @@ def test_ragged_profile_reserves_masked_workspace_before_lock(
     assert len(set(ptrs)) == 1
     views = next(iter(resources.values()))
     nbytes = views[0].untyped_storage().nbytes()
-    records = [r for r in caplog.records if r.name == "vllm_musa.kernels.w4afp8_moe"]
+    records = [
+        r for r in caplog.records if r.name == "vllm_musa.kernels.packed_fp8_moe"
+    ]
     assert len(records) == 1
     assert records[0].args == (
         nbytes,
         nbytes / (1 << 20),
+        "W4AFP8",
         torch.device("cpu"),
         4,
         128,
