@@ -52,6 +52,7 @@ Registers MUSA-native operator implementations (`rms_norm`, `rotary_embedding`, 
 
 - **`jit_kernel/`** – On-demand `mcc` / TVM-FFI and TileLang JIT kernels cached under `~/.cache/vllm_musa_jit/` (RoPE, RMSNorm, MoE glue, FA3 metadata lookup, QSA fast top-k, custom all-reduce).
 - **`kernels/`** – MUSA Triton, TileLang, and MATE adapter kernels (fine-block FP8 GEMV/GEMM, mHC pre-norm, DeepSeek-V4 RoPE+KV pack, sparse MQA dispatch).
+- `kernels/sparse_attn_indexer.py` handles sparse indexer scoring, paged MQA, and DeepSelect or radix top-k without loading model layer registrations.
 
 ### `optimization_contract/` – Model & Topology Capability Contracts
 
@@ -59,16 +60,15 @@ Resolves an immutable `MusaOptimizationContract` (`ModelSignature` + `ExecutionS
 
 ### `model_executor/` – OOT Layer & Linear Kernel Implementations
 
-Custom `forward_oot` layers and linear kernel adapters registered via `register_model_executor_layers()` and `register_model_executor_adapters()`:
+Custom `forward_oot` layers and linear kernel adapters registered by `register_out_of_tree()` through layer imports and `register_model_executor_adapters()`:
 
 | Module | Functionality |
 |---|---|
 | `layers/activation.py` | Activation functions (`SiluAndMul`, `SiluAndMulWithClamp`, Gelu variants) |
 | `layers/layernorm.py` | `RMSNorm` / `GemmaRMSNorm` OOT dispatch |
-| `layers/rotary_embedding/base.py` | MUSA JIT RoPE & vision rotary dispatch (with CPU fallback guard) |
+| `layers/rotary_embedding/base.py` | MUSA JIT RoPE & vision rotary dispatch |
 | `layers/fused_moe/` | Shape-calibrated FP8 / BF16 FusedMoE dispatch (DeepGEMM, GEMV, upstream Triton) |
 | `layers/mamba/gdn/qwen_gdn_linear_attn.py` | Qwen3.5 Gated DeltaNet OOT layer backed by MATE |
-| `layers/musa_sparse_attn_indexer.py` | Extracted MUSA sparse-attention indexer scoring, paged MQA materialization, and DeepSelect / radix top-k helpers |
 | `layers/quantization/` | FP8 quantization methods, input quantization, and block-scale utilities |
 | `kernels/linear/scaled_mm/` | MUSA DeepGEMM, fine-block FP8 GEMV, and `torch._scaled_mm` linear kernels |
 | `warmup/deep_gemm_warmup.py` | DeepGEMM and paged MQA metadata startup warmup |

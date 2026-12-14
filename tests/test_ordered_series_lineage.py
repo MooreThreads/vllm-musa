@@ -48,8 +48,7 @@ def test_superseded_changes_are_applied_directly() -> None:
         contains="_musa_fill_exact_sparse_indexer_indices",
     )
     oot_indexer = (
-        SERIES.parents[2]
-        / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
+        SERIES.parents[2] / "vllm_musa/kernels/sparse_attn_indexer.py"
     ).read_text(encoding="utf-8")
 
     assert "-    if USE_MM_PREFIX or USE_R_SWA or USE_PER_SEQ_CAUSAL" in compiler_source

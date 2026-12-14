@@ -181,9 +181,14 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu \
             -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
-            numpy psutil pyzmq urllib3 msgspec regex pydantic
+            numpy psutil pyzmq urllib3 msgspec regex pydantic cbor2 \
+            aiohttp cachetools cloudpickle einops fastapi llguidance \
+            openai opentelemetry-api oss-harmony partial-json-parser \
+            pillow prometheus-client py-cpuinfo pybase64 requests \
+            starlette uvloop xgrammar
           python -m pytest -q tests/test_dsv41_swa_optimizations.py \
             tests/test_paged_mqa_schedule.py \
+            tests/test_sparse_indexer_prefill_chunk_split.py \
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
             tests/test_deepseek_ocr_tokenizer_registry.py

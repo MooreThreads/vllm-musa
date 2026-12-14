@@ -62,9 +62,7 @@ def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
         "01-components/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py.patch",
         "01-components/vllm/model_executor/layers/indexer_topk.py.patch",
     )
-    oot_source = (
-        ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
-    ).read_text()
+    oot_source = (ROOT / "vllm_musa/kernels/sparse_attn_indexer.py").read_text()
     text = "\n".join(added) + "\n" + oot_source
     assert text.count("logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,") == 3
     assert "get_indexer_topk(topk_backend)(" in text
@@ -264,7 +262,7 @@ def test_nan_rows_carry_an_out_of_range_first_index(musa) -> None:
 @pytest.mark.parametrize("topk", [512, 2048])
 def test_decode_selector_matches_the_native_set(musa, topk) -> None:
     torch, _ = musa
-    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
+    from vllm_musa.kernels import sparse_attn_indexer as indexer
 
     rows, width = 9, 16384
     assert indexer._musa_indexer_logits_width(width - 5) == width
@@ -285,7 +283,7 @@ def test_decode_selector_matches_the_native_set(musa, topk) -> None:
 
 def test_wide_decode_deep_select_writes_every_index(musa, monkeypatch) -> None:
     torch, _ = musa
-    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
+    from vllm_musa.kernels import sparse_attn_indexer as indexer
 
     rows, width, topk = 9, 65536, 512
     logits = torch.full((rows, width), 2.25, dtype=torch.bfloat16, device="musa")
@@ -374,7 +372,7 @@ def test_paged_decode_selects_a_bf16_topk(
     torch, _ = musa
     from vllm.v1.attention.backends.mla.indexer import DeepSeekV32IndexerDecodeMetadata
 
-    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
+    from vllm_musa.kernels import sparse_attn_indexer as indexer
 
     rows, table_width, topk = 5, 6, 64
     width = block_size * table_width
@@ -421,7 +419,7 @@ def test_materialized_decode_selects_a_bf16_topk(
 
     from mate import deep_gemm
 
-    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as indexer
+    from vllm_musa.kernels import sparse_attn_indexer as indexer
 
     rows, block_size, table_width = 4, 64, 80
     width = block_size * table_width

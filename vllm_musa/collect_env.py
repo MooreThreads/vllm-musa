@@ -387,24 +387,15 @@ def get_patch_report():
 
 
 def summarize_vllm_build_flags():
-    from pathlib import Path
+    try:
+        from vllm_musa._build_info import MUSA_ARCHS, SOURCE_REVISIONS
+    except ImportError:
+        # Older wheels and unbuilt source trees have no revision record.
+        return "MUSA Archs: {}".format(os.environ.get("MTGPU_TARGET", "Not Set"))
 
-    pins_info = []
-    if VLLM_MUSA_AVAILABLE:
-        pins_file = (
-            Path(vllm_musa.__file__).resolve().parent.parent / "third_party" / "PINS"
-        )
-        if pins_file.is_file():
-            for raw in pins_file.read_text(
-                encoding="utf-8", errors="replace"
-            ).splitlines():
-                line = raw.strip()
-                if line.startswith(
-                    ("VLLM_COMMIT=", "FLASHINFER_COMMIT=", "DEEPSELECT_COMMIT=")
-                ):
-                    pins_info.append(line)
-    base = "MUSA Archs: {}".format(os.environ.get("MTGPU_TARGET", "Not Set"))
-    return f"{base} ({', '.join(pins_info)})" if pins_info else base
+    archs = ", ".join(f"mp_{major}{minor}" for major, minor in MUSA_ARCHS)
+    pins = ", ".join(f"{key}={value}" for key, value in SOURCE_REVISIONS.items())
+    return f"MUSA Archs: {archs} ({pins})"
 
 
 def get_gpu_topo(run_lambda):

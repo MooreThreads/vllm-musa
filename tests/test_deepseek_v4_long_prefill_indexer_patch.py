@@ -10,9 +10,7 @@ PATCH = (
     / "series"
     / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
-OOT_INDEXER = (
-    ROOT / "vllm_musa" / "model_executor" / "layers" / "musa_sparse_attn_indexer.py"
-)
+OOT_INDEXER = ROOT / "vllm_musa" / "kernels" / "sparse_attn_indexer.py"
 POLICY = ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 INIT = ROOT / "vllm_musa" / "optimization_contract" / "__init__.py"
 

@@ -564,7 +564,7 @@ def test_scorer_consumes_builder_indices(backend, decodes):
         return True
 
     func = _applied_function(
-        "model_executor/layers/musa_sparse_attn_indexer.py",
+        "kernels/sparse_attn_indexer.py",
         "_musa_fill_exact_sparse_indexer_indices",
         package="vllm_musa",
         torch=torch,

@@ -55,7 +55,7 @@ def test_glm52_indexer_dispatch_has_shortcut_and_safe_fallback_boundary():
     series = _read(
         "vllm_musa/patches/series/01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
     )
-    oot = _read("vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py")
+    oot = _read("vllm_musa/kernels/sparse_attn_indexer.py")
 
     assert "exact_indexer_materialization_mode(vllm_config)" in series
     assert "_musa_fill_exact_sparse_indexer_indices(" in series
@@ -87,7 +87,7 @@ def test_musa_decode_schedule_metadata_is_precomputed_for_graph_capture():
 
 
 def test_deepseek_v4_dispatch_stays_shape_isolated():
-    oot = _read("vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py")
+    oot = _read("vllm_musa/kernels/sparse_attn_indexer.py")
 
     assert "q_quant.shape[1] != 64" in oot
     assert "topk_tokens > 512" in oot

@@ -98,8 +98,7 @@ def test_deepseek_v4_materialized_indexer_series_patch_present() -> None:
         "vllm/model_executor/layers/sparse_attn_indexer.py",
     )
     oot_indexer = (
-        Path(__file__).resolve().parents[1]
-        / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
+        Path(__file__).resolve().parents[1] / "vllm_musa/kernels/sparse_attn_indexer.py"
     ).read_text(encoding="utf-8")
 
     assert "_musa_fill_exact_sparse_indexer_indices(" in series

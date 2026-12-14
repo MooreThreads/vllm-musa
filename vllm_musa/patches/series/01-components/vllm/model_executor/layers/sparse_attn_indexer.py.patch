@@ -9,7 +9,7 @@ Musa-Series: 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.pat
  1 file changed, 162 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/model_executor/layers/sparse_attn_indexer.py b/vllm/model_executor/layers/sparse_attn_indexer.py
-index 935e4c0d2d..8cdc553837 100644
+index 935e4c0d2d..646cbc2049 100644
 --- a/vllm/model_executor/layers/sparse_attn_indexer.py
 +++ b/vllm/model_executor/layers/sparse_attn_indexer.py
 @@ -2,6 +2,8 @@
@@ -25,7 +25,7 @@ index 935e4c0d2d..8cdc553837 100644
  from vllm.v1.attention.ops.common import pack_seq_triton, unpack_seq_triton
  from vllm.v1.attention.ops.pcp import maybe_gather_indexer_k
  from vllm.v1.worker.workspace import current_workspace_manager
-+from vllm_musa.model_executor.layers.musa_sparse_attn_indexer import (
++from vllm_musa.kernels.sparse_attn_indexer import (
 +    _musa_fill_exact_sparse_indexer_indices,
 +)
 +from vllm_musa.optimization_contract.policy import (

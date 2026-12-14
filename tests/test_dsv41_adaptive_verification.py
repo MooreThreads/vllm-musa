@@ -195,7 +195,7 @@ def _indexer_inputs(num_tokens: int):
 
 
 def _select_topk(q, kv, weights, metadata, out) -> None:
-    from vllm_musa.model_executor.layers import musa_sparse_attn_indexer as sai
+    from vllm_musa.kernels import sparse_attn_indexer as sai
 
     out.fill_(-1)
     assert sai._musa_try_fill_decode_topk_from_indexer_cache_native(

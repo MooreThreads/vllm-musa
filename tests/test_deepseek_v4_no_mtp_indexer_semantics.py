@@ -5,7 +5,7 @@ SERIES = ROOT / "vllm_musa" / "patches" / "series"
 INDEXER_PATCH = (
     SERIES / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
-OOT_INDEXER = ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
+OOT_INDEXER = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
 ATTENTION_PATCH = SERIES / "02-models/vllm/models/deepseek_v4/attention.py.patch"
 
 

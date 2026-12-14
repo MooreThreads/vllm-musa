@@ -15,7 +15,7 @@ SERIES_PATCH = (
     / "vllm_musa/patches/series"
     / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
-OOT_INDEXER = ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
+OOT_INDEXER = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
 
 
 def test_radix_topk_lives_in_its_own_dsv4_kernel_file() -> None:

@@ -33,9 +33,7 @@ POLICY = (
 )
 TILELANG = ROOT / "vllm_musa" / "deepseek_v4_jit" / "tilelang_kernels.py"
 MHC_PRENORM = ROOT / "vllm_musa" / "kernels" / "mhc_prenorm.py"
-OOT_INDEXER = (
-    ROOT / "vllm_musa" / "model_executor" / "layers" / "musa_sparse_attn_indexer.py"
-)
+OOT_INDEXER = ROOT / "vllm_musa" / "kernels" / "sparse_attn_indexer.py"
 
 
 def _patch(rel_path: str) -> str:

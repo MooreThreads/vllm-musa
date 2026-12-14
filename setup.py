@@ -460,7 +460,9 @@ class _CustomBuildExt(BuildExtension):
         if self.build_lib and (Path(self.build_lib) / "vllm_musa").is_dir():
             package_dirs.add(Path(self.build_lib) / "vllm_musa")
         for package_dir in package_dirs:
-            path = write_build_info(package_dir, [a.capability for a in MUSA_ARCHS])
+            path = write_build_info(
+                package_dir, [a.capability for a in MUSA_ARCHS], _PINS
+            )
             print(f"Recorded MUSA arch {MUSA_ARCH.name} in {path}")
 
     @staticmethod

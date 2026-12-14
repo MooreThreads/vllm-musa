@@ -569,7 +569,7 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
-        "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py",
+        "vllm_musa/kernels/sparse_attn_indexer.py",
         "vllm/model_executor/layers/sparse_attn_indexer.py",
         "OOT sparse attention indexer scoring, materialization, and top-k helpers",
     ),

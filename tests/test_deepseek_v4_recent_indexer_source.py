@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa/patches/series"
 INDEXER = ROOT / "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
-OOT_INDEXER = ROOT / "vllm_musa/model_executor/layers/musa_sparse_attn_indexer.py"
+OOT_INDEXER = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
 ATTENTION = ROOT / "third_party/vllm/vllm/models/deepseek_v4/attention.py"
 NATIVE = ROOT / "csrc/musa/attention/deepseek_v4_indexer_topk.mu"
 
