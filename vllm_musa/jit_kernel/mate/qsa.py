@@ -1,6 +1,9 @@
-"""MATE QSA sparse-attention adapter (experimental A/B backend).
+"""QSA sparse-attention adapter for the installed MATE kernels.
 
-Maps vllm-musa's packed QSA selection buffer onto ``mate.qsa_sparse_attention``.
+Maps vllm-musa's packed QSA selection buffer onto ``mate.qsa_sparse_attention``
+from the installed MATE package (``/home/dist/software/mate`` in the dev
+environment). The model hook decides whether a step uses MATE or the in-tree
+kernel; this adapter is only entered for the MATE path.
 
 Three layout facts drive this module:
 
@@ -47,18 +50,34 @@ views unchanged: no gather, no extra buffer. ``materialize_kv="pages"`` and
 
 from __future__ import annotations
 
+import inspect
+from functools import lru_cache
+
 import torch
 
 
-def mate_qsa_available(query: torch.Tensor, key_cache: torch.Tensor) -> bool:
-    """MATE's QSA core is BF16/FP16 only and requires matching K/V dtype."""
-    if query.dtype is not torch.bfloat16 or key_cache.dtype is not torch.bfloat16:
-        return False
+def _load_qsa():
+    from mate import qsa_sparse_attention
+
+    return qsa_sparse_attention
+
+
+@lru_cache(maxsize=1)
+def _installed_mate_supports_strided_kv() -> bool:
     try:
-        import mate  # noqa: F401
+        from mate.qsa_kernels.core import run_qsa_core_paged_prefill
+        return "kv_page_size" in inspect.signature(
+            run_qsa_core_paged_prefill
+        ).parameters
     except Exception:
         return False
-    return True
+
+
+def mate_qsa_available(query: torch.Tensor, key_cache: torch.Tensor) -> bool:
+    """Installed MATE must be BF16 and expose the strided-KV QSA ABI."""
+    if query.dtype is not torch.bfloat16 or key_cache.dtype is not torch.bfloat16:
+        return False
+    return _installed_mate_supports_strided_kv()
 
 
 def _materialized(tensor: torch.Tensor) -> torch.Tensor:
@@ -113,7 +132,7 @@ def mate_qsa_attention(
     *,
     materialize_kv: str = "none",
 ) -> torch.Tensor:
-    from mate import qsa_sparse_attention
+    qsa_sparse_attention = _load_qsa()
 
     token_indices = packed_indices[:, :-1]
     if not token_indices.is_contiguous():
