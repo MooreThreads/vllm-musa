@@ -887,16 +887,16 @@ def _acquire_decode_alloc_hook() -> bool:
 
             def _thread_local_allocate(*args, **kwargs):
                 outputs = orig(*args, **kwargs)
-                pending = getattr(_DECODE_OUT_STATE, "pending", None)
-                if pending and len(outputs) == 4:
-                    wanted = pending[-1]
+                wanted = getattr(_DECODE_OUT_STATE, "pending", None)
+                if wanted is not None and len(outputs) == 4:
                     glse, out_partial, own, lse = outputs
                     if (own.shape, own.dtype, own.device) == (
                         wanted.shape,
                         wanted.dtype,
                         wanted.device,
                     ):
-                        return glse, out_partial, pending.pop(), lse
+                        _DECODE_OUT_STATE.pending = None
+                        return glse, out_partial, wanted, lse
                 return outputs
 
             _thread_local_allocate._musa_thread_local_hook = True  # type: ignore[attr-defined]
@@ -941,25 +941,21 @@ def _decode_writes_into(
 ) -> Iterator[None]:
     """MATE's scheduled sparse decode writes its output into ``out`` instead of a
     buffer of its own when that buffer would have the same shape, dtype and device."""
-    if (
-        out is None
-        or not out.is_contiguous()
-        or _out_overlaps_inputs(out, *inputs)
-        or not _acquire_decode_alloc_hook()
-    ):
-        yield
-        return
-    stack = getattr(_DECODE_OUT_STATE, "pending", None)
-    if stack is None:
-        stack = []
-        _DECODE_OUT_STATE.pending = stack
-    depth = len(stack)
-    stack.append(out)
+    # An inner decode must mask the outer buffer even without a usable output.
+    previous = getattr(_DECODE_OUT_STATE, "pending", None)
+    acquired = (
+        out is not None
+        and out.is_contiguous()
+        and not _out_overlaps_inputs(out, *inputs)
+        and _acquire_decode_alloc_hook()
+    )
+    _DECODE_OUT_STATE.pending = out if acquired else None
     try:
         yield
     finally:
-        del stack[depth:]
-        _release_decode_alloc_hook()
+        _DECODE_OUT_STATE.pending = previous
+        if acquired:
+            _release_decode_alloc_hook()
 
 
 def flash_mla_with_kvcache(

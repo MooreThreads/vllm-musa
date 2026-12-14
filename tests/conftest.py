@@ -32,14 +32,25 @@ def offline_torchada_stub(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def offline_vllm_imports(
     monkeypatch: pytest.MonkeyPatch,
-) -> Callable[..., None]:
-    """Install scoped offline stubs via monkeypatch and restore them on teardown."""
+) -> Callable[[], None]:
+    """Scope stubs to one test without unloading modules that register Torch ops."""
     vllm = pytest.importorskip("vllm")
     from vllm.platforms.interface import Platform
 
-    before_modules = set(sys.modules)
+    def _install() -> None:
+        import vllm_musa
 
-    def _install(*, stub_model_executor_pkg: bool = False) -> None:
+        # Keep the Python FA3 metadata module importable without loading MUSA JIT.
+        jit_pkg = ModuleType("vllm_musa.jit_kernel")
+        jit_pkg.__path__ = [
+            os.path.join(os.path.dirname(vllm_musa.__file__), "jit_kernel")
+        ]
+        jit_pkg.rotary_embedding = MagicMock(  # type: ignore[attr-defined]
+            side_effect=AssertionError("CPU RoPE must not invoke MUSA JIT")
+        )
+        monkeypatch.setitem(sys.modules, jit_pkg.__name__, jit_pkg)
+        monkeypatch.setattr(vllm_musa, "jit_kernel", jit_pkg, raising=False)
+
         if "is_musa" not in Platform.__dict__:
             monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
 
@@ -140,31 +151,6 @@ def offline_vllm_imports(
             sched_out.SchedulerOutput = type("SchedulerOutput", (), {})  # type: ignore[attr-defined]
             monkeypatch.setitem(sys.modules, "vllm.v1.core.sched.output", sched_out)
 
-        if "vllm_musa.jit_kernel" not in sys.modules:
-            try:
-                import tvm_ffi  # noqa: F401
-            except ModuleNotFoundError:
-                import vllm_musa
-
-                musa_root = os.path.dirname(vllm_musa.__file__)
-                jit_pkg = ModuleType("vllm_musa.jit_kernel")
-                jit_pkg.__path__ = [os.path.join(musa_root, "jit_kernel")]
-                jit_pkg.__package__ = "vllm_musa.jit_kernel"
-                jit_pkg.rotary_embedding = lambda *a, **kw: None  # type: ignore[attr-defined]
-                monkeypatch.setitem(sys.modules, "vllm_musa.jit_kernel", jit_pkg)
-                monkeypatch.setattr(vllm_musa, "jit_kernel", jit_pkg, raising=False)
-                if (
-                    stub_model_executor_pkg
-                    and "vllm_musa.model_executor" not in sys.modules
-                ):
-                    me_pkg = ModuleType("vllm_musa.model_executor")
-                    me_pkg.__path__ = [os.path.join(musa_root, "model_executor")]
-                    me_pkg.__package__ = "vllm_musa.model_executor"
-                    monkeypatch.setitem(sys.modules, "vllm_musa.model_executor", me_pkg)
-                    monkeypatch.setattr(
-                        vllm_musa, "model_executor", me_pkg, raising=False
-                    )
-
         for opt_mod in ("requests", "cachetools", "einops", "uvloop", "cpuinfo"):
             if opt_mod not in sys.modules:
                 try:
@@ -172,16 +158,7 @@ def offline_vllm_imports(
                 except ModuleNotFoundError:
                     monkeypatch.setitem(sys.modules, opt_mod, ModuleType(opt_mod))
 
-    yield _install
-
-    # Purge any modules loaded while stubs were active so subsequent tests start clean.
-    for mod_name in list(sys.modules):
-        if mod_name not in before_modules and (
-            mod_name.startswith(
-                ("vllm.config", "vllm.model_executor", "vllm.v1", "vllm_musa.")
-            )
-        ):
-            sys.modules.pop(mod_name, None)
+    return _install
 
 
 @pytest.fixture

@@ -76,17 +76,24 @@ def test_collect_env_handles_empty_minidump_dir(
 
 
 def test_rotary_embedding_oot_falls_back_to_native_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
     offline_vllm_imports,
 ) -> None:
     pytest.importorskip("torch")
     import torch
 
-    offline_vllm_imports(stub_model_executor_pkg=True)
-    from vllm_musa.model_executor.layers.rotary_embedding.base import (
-        MusaRotaryEmbedding,
-    )
+    offline_vllm_imports()
+    from vllm.model_executor.layers.rotary_embedding.base import RotaryEmbedding
 
-    layer = object.__new__(MusaRotaryEmbedding)
+    # Import only the implementation under test, without registering OOT layers.
+    monkeypatch.setattr(RotaryEmbedding, "register_oot", lambda cls: cls)
+    path = ROOT / "vllm_musa/model_executor/layers/rotary_embedding/base.py"
+    spec = importlib.util.spec_from_file_location("_test_musa_rope", path)
+    assert spec is not None and spec.loader is not None
+    rope = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rope)
+
+    layer = object.__new__(rope.MusaRotaryEmbedding)
     layer._musa_quant_piecewise_native = False
     called: dict[str, object] = {}
 
@@ -245,6 +252,40 @@ def test_flashmla_decode_writes_into_is_thread_safe_and_restores_allocator() -> 
         mla_ops._ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = orig_saved
         mla_ops._DECODE_ALLOC_HOOK_TARGET = orig_target
         mla_ops._DECODE_ALLOC_ACTIVE_COUNT = orig_active
+
+
+@pytest.mark.parametrize("nested", ["none", "noncontiguous", "overlap", "valid"])
+def test_flashmla_nested_decode_reserves_the_outer_buffer(
+    monkeypatch: pytest.MonkeyPatch, nested: str
+) -> None:
+    torch = pytest.importorskip("torch")
+    from vllm_musa.v1.attention.ops import flashmla
+
+    outer = torch.empty((4, 4))
+    inner = torch.empty_like(outer)
+    inputs = ()
+    if nested == "none":
+        inner = None
+    elif nested == "noncontiguous":
+        inner = inner.T
+    elif nested == "overlap":
+        inputs = (inner,)
+
+    def allocate():
+        return None, None, torch.empty_like(outer), None
+
+    common = SimpleNamespace(allocate_scheduled_decode_outputs=allocate)
+    monkeypatch.setattr(flashmla, "_mate_decode_common", common)
+    with flashmla._decode_writes_into(outer):
+        with flashmla._decode_writes_into(inner, *inputs):
+            first = common.allocate_scheduled_decode_outputs()[2]
+            second = common.allocate_scheduled_decode_outputs()[2]
+            assert first is not outer and second is not outer
+            assert (first is inner) == (nested == "valid")
+            assert second is not inner
+        assert common.allocate_scheduled_decode_outputs()[2] is outer
+        assert common.allocate_scheduled_decode_outputs()[2] is not outer
+    assert common.allocate_scheduled_decode_outputs is allocate
 
 
 @pytest.mark.skipif(not _has_musa_device(), reason="requires a MUSA device")
