@@ -724,3 +724,41 @@ def test_deepseek_eager_custom_ar_retains_fixed_staging(monkeypatch):
     assert output.shape == input_tensor.shape
     assert captured["args"][2] is input_tensor
     assert captured["args"][3] is output
+
+
+def test_default_car_max_size_caps_prefill_while_preserving_mtp_staging_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert custom_ar._MusaJitCustomAllreduceImpl._MAX_CAR_SIZE == 64 * 1024 * 1024
+
+    plan = custom_ar.DeepSeekV4MtpCarGraphStagingPlan(
+        eager_reserve_bytes=16 * 1024 * 1024,
+        capture_descriptors=((4, 0),),
+        car_ops_per_descriptor=86,
+        bytes_per_token=8192,
+        graph_data_capacity_bytes=80 * 1024 * 1024,
+        graph_meta_capacity_bytes=81 * 1024 * 1024,
+        max_meta_bytes_per_slot=512,
+        communicator_buffer_bytes=184 * 1024 * 1024,
+    )
+    monkeypatch.setattr(
+        custom_ar, "_graph_staging_plan_for_current_model", lambda: plan
+    )
+    monkeypatch.setattr(
+        custom_ar, "_use_graph_registered_inputs_for_current_model", lambda: False
+    )
+    monkeypatch.setattr(
+        custom_ar, "_dsv4_mtp_graph_guard_for_current_model", lambda: True
+    )
+    monkeypatch.setattr(custom_ar.dist, "get_rank", lambda group=None: 0)
+    monkeypatch.setattr(custom_ar.dist, "get_world_size", lambda group=None: 1)
+
+    default_impl = custom_ar._MusaJitCustomAllreduceImpl(
+        group=object(), device=torch.device("cpu")
+    )
+    assert default_impl.max_size == 184 * 1024 * 1024
+
+    explicit_impl = custom_ar._MusaJitCustomAllreduceImpl(
+        group=object(), device=torch.device("cpu"), max_size=32 * 1024 * 1024
+    )
+    assert explicit_impl.max_size == 32 * 1024 * 1024

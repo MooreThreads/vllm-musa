@@ -12,12 +12,17 @@ if TYPE_CHECKING:
 def can_overlap_shared_experts(
     config: VllmConfig, quant_method: FusedMoEMethodBase
 ) -> bool:
+    from vllm_musa.model_executor.layers.quantization.mxfp4 import MusaMxfp4MoEMethod
     from vllm_musa.model_executor.layers.quantization.w4afp8 import MusaW4AFp8MoEMethod
     from vllm_musa.optimization_contract import (
         OptimizationFeature,
         prefers_feature,
     )
 
+    if isinstance(quant_method, MusaMxfp4MoEMethod):
+        return prefers_feature(
+            config, OptimizationFeature.DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP
+        )
     if isinstance(quant_method, MusaW4AFp8MoEMethod):
         return prefers_feature(
             config,

@@ -436,7 +436,7 @@ def _free_own_shared_buffer(
 
 class _MusaJitCustomAllreduceImpl:
     _SUPPORTED_WORLD_SIZES = (2, 4, 6, 8)
-    _MAX_CAR_SIZE = 512 * 1024 * 1024
+    _MAX_CAR_SIZE = 64 * 1024 * 1024
     _GRAPH_REGISTERED_INPUT_MAX_BYTES = 512 * 1024
     _IS_CAPTURING: bool = False
     _use_graph_collective_fallback: bool = False
@@ -446,11 +446,12 @@ class _MusaJitCustomAllreduceImpl:
         self,
         group: ProcessGroup,
         device: int | str | torch.device,
-        max_size: int = _MAX_CAR_SIZE,
+        max_size: int | None = None,
     ) -> None:
         self.disabled = True
         self.group = group
-        self.max_size = max_size
+        explicit_max_size = max_size is not None
+        self.max_size = self._MAX_CAR_SIZE if max_size is None else max_size
         self._IS_CAPTURING = False
         self._use_graph_registered_inputs = (
             _use_graph_registered_inputs_for_current_model()
@@ -459,13 +460,15 @@ class _MusaJitCustomAllreduceImpl:
         self._graph_staging_plan = _graph_staging_plan_for_current_model()
         if self._graph_staging_plan is not None:
             # Every eligible DSV4 MTP4 eager/graph CAR tensor is bounded by the
-            # contract below. Larger tensors already fail should_custom_* and
-            # use the standard collective, so allocating the global 512-MiB
-            # staging pair only wastes this memory-constrained model's budget.
-            self.max_size = min(
-                self.max_size,
-                self._graph_staging_plan.communicator_buffer_bytes,
-            )
+            # contract below (eager staging remains gated by eager_reserve_bytes
+            # while graph descriptors get disjoint ordinal slots).
+            if explicit_max_size:
+                self.max_size = min(
+                    self.max_size,
+                    self._graph_staging_plan.communicator_buffer_bytes,
+                )
+            else:
+                self.max_size = self._graph_staging_plan.communicator_buffer_bytes
         self._use_graph_staging_arena = (
             self._graph_staging_plan is not None
             and not self._use_graph_registered_inputs
@@ -1778,7 +1781,7 @@ class MusaJitCustomAllreduce:
         self,
         group: ProcessGroup,
         device: int | str | torch.device,
-        max_size: int = _MusaJitCustomAllreduceImpl._MAX_CAR_SIZE,
+        max_size: int | None = None,
         symm_mem_enabled: bool = False,
     ) -> None:
         self.group = group

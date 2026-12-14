@@ -1,15 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Sat, 10 Oct 2026 03:42:53 +0000
+Date: Fri, 11 Dec 2026 11:33:28 +0800
 Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/quant_config.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/quant_config.py.patch
 ---
- vllm/models/deepseek_v4/quant_config.py | 80 ++++++++++++++++++++++++-
- 1 file changed, 78 insertions(+), 2 deletions(-)
+ vllm/models/deepseek_v4/quant_config.py | 88 ++++++++++++++++++++++++-
+ 1 file changed, 86 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/quant_config.py b/vllm/models/deepseek_v4/quant_config.py
-index f3aaf72d9b..4f6abeec1e 100644
+index f3aaf72d9b..4c181c39c5 100644
 --- a/vllm/models/deepseek_v4/quant_config.py
 +++ b/vllm/models/deepseek_v4/quant_config.py
 @@ -4,15 +4,18 @@
@@ -91,9 +91,18 @@ index f3aaf72d9b..4f6abeec1e 100644
      def get_quant_method(self, layer, prefix):
          if isinstance(layer, RoutedExperts):
              if is_layer_skipped(
-@@ -194,6 +233,43 @@ class DeepseekV4FP8Config(Fp8Config):
+@@ -193,7 +232,52 @@ class DeepseekV4FP8Config(Fp8Config):
+                         quant_config=self._get_nvfp4_config(),
                          moe_config=layer.moe_config,
                      )
++                from vllm.platforms import current_platform
++
++                if current_platform.device_type == "musa":
++                    from vllm_musa.model_executor.layers.quantization.mxfp4 import (
++                        MusaMxfp4MoEMethod,
++                    )
++
++                    return MusaMxfp4MoEMethod(layer.moe_config)
                  return Mxfp4MoEMethod(layer.moe_config)
 +            if (
 +                self.expert_weight_block_size is not None

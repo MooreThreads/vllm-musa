@@ -1,15 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Sat, 10 Oct 2026 03:42:53 +0000
+Date: Fri, 11 Dec 2026 11:33:29 +0800
 Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
 ---
- vllm/models/deepseek_v41/nvidia/model.py | 17 ++++++++++++++++-
- 1 file changed, 16 insertions(+), 1 deletion(-)
+ vllm/models/deepseek_v41/nvidia/model.py | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
-index 8ec0155f73..5f863a2b3f 100644
+index 8ec0155f73..44010a2cc1 100644
 --- a/vllm/models/deepseek_v41/nvidia/model.py
 +++ b/vllm/models/deepseek_v41/nvidia/model.py
 @@ -1426,6 +1426,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
@@ -34,7 +34,17 @@ index 8ec0155f73..5f863a2b3f 100644
  def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
      """Parameter name the linear quant method registers for weight scales.
  
-@@ -1561,7 +1576,7 @@ class DeepseekV41LLMForCausalLM(
+@@ -1434,7 +1449,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
+     block-FP8 linear layers register ``weight_scale_inv``.
+     """
+     use_mxfp8 = (
+-        getattr(vllm_config.quant_config, "weight_block_size", None) == [32, 32]
++        current_platform.device_type != "musa"
++        and getattr(vllm_config.quant_config, "weight_block_size", None) == [32, 32]
+         and expert_dtype == "fp4"
+     )
+     return "weight_scale" if use_mxfp8 else "weight_scale_inv"
+@@ -1561,7 +1577,7 @@ class DeepseekV41LLMForCausalLM(
  
          config = vllm_config.model_config.hf_config
          self.config = config

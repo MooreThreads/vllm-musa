@@ -325,17 +325,31 @@ def kernel_entrypoint():
         "_masked_workspace",
         "_scratch_views",
         "_workspace_manager",
+        "_is_stream_capturing",
+    }
+    constants = {
+        "_ATOMIC_FREE_ROUTE_THRESHOLD",
+        "_ROUTE_SCAN_MAX_EXPERTS",
+        "_ROUTE_SCAN_BLOCK",
     }
     tree.body = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in helpers
+        if (isinstance(node, ast.FunctionDef) and node.name in helpers)
+        or (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id in constants
+                for target in node.targets
+            )
+        )
     ]
     from math import prod
 
     from vllm_musa.kernels.w4afp8_policy import (
         _masked_capacity,
         _max_masked_routes,
+        _ragged_alignment,
         _use_group128,
     )
 
@@ -345,6 +359,7 @@ def kernel_entrypoint():
         "logger": logging.getLogger("vllm_musa.kernels.w4afp8_moe"),
         "_masked_capacity": _masked_capacity,
         "_max_masked_routes": _max_masked_routes,
+        "_ragged_alignment": _ragged_alignment,
         "_use_group128": _use_group128,
         "is_workspace_manager_initialized": lambda: False,
     }
@@ -382,7 +397,7 @@ def stubbed_kernel_entrypoint(kernel_entrypoint, monkeypatch):
 
     gemm = ModuleType("mate.gemm")
     calls = []
-    gemm.GemmMixedDType = SimpleNamespace(S4FP8=object())
+    gemm.GemmMixedDType = SimpleNamespace(S4FP8=object(), FP4FP8=object())
     gemm.masked_moe_gemm_mixed_dtype = lambda *args, **kwargs: calls.append(
         (args, kwargs)
     )
@@ -406,6 +421,10 @@ def stubbed_kernel_entrypoint(kernel_entrypoint, monkeypatch):
     for name in (
         "_initialize_ragged_indices",
         "_assign_expert_rows",
+        "_route_local_ranks",
+        "_route_chunk_prefix",
+        "_route_expert_offsets",
+        "_route_finalize_slots",
         "_quantize_tokens_group128",
         "_quantize_and_scatter_small",
         "_quantize_tokens_per_row",
@@ -794,3 +813,32 @@ def test_masked_workspace_handles_large_topk_exceeding_128(
     )
     assert calls[-1][1]["backend"] == "mutlass"
     assert calls[-1][0][0][0].shape == (experts, 128, intermediate)
+
+
+def test_large_ragged_prefill_uses_atomic_free_routing_and_m256(
+    stubbed_kernel_entrypoint,
+):
+    run, calls = stubbed_kernel_entrypoint
+    experts, tokens, topk, hidden, intermediate = 48, 1024, 6, 5120, 2304
+    routes = tokens * topk
+    run(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+    )
+
+    chunks = (routes + 255) // 256
+    launch_grids = {name: grid for name, grid, _, _ in run.launches}
+    assert launch_grids["_route_local_ranks"] == (experts, chunks)
+    assert launch_grids["_route_chunk_prefix"] == (experts,)
+    assert launch_grids["_route_expert_offsets"] == (1,)
+    assert launch_grids["_route_finalize_slots"] == (chunks,)
+    assert "_assign_expert_rows" not in launch_grids
+    assert len(calls) == 2
+    for _, options in calls:
+        assert options["backend"] == "mubin"
+        assert options["alignment_m"] == 256

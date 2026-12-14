@@ -51,9 +51,9 @@ indexer. For GLM-5.x FP8, DeepSelect supports both decode and prefill. In prefil
 selects from materialized logits for each eligible request, including in mixed
 batches. With `auto`, prefill keeps the MUSA windowed selector.
 
-Eligible GLM-5.x and DeepSeek-V4.1 FP8 prefill layers reuse MATE paged MQA
-scoring schedules for the same chunk and row tile by default. To rebuild the
-schedule per layer, pass
+Eligible GLM-5.x and DeepSeek-V4.1 (`FP8`, `W4AFP8`, and native `MXFP4`)
+prefill layers reuse MATE paged MQA scoring schedules for the same chunk and
+row tile by default. To rebuild the schedule per layer, pass
 `--attention-config '{"sparse_indexer_reuse_prefill_schedule":false}'`.
 
 ## Sparse MLA query sharding (ShardQ)
