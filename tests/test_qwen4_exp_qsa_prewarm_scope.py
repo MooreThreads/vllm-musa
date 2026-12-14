@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""TileLang prewarm never reserves split-k decode scratch."""
+"""TileLang prewarm only compiles the sparse prefill kernel."""
 
 import sys
 import types
@@ -53,10 +53,10 @@ def _config(capture_sizes, max_num_seqs: int = 256) -> SimpleNamespace:
     )
 
 
-def test_prewarm_reserves_no_decode_scratch(prewarm):
+def test_prewarm_compiles_prefill_only(prewarm):
     Qwen4ExpQSAAttention._musa_prewarm_qsa_tilelang(
         _layer(), _config([1, 2, 4, 8, 16, 24, 32])
     )
 
     assert len(prewarm.calls) == 1
-    assert prewarm.calls[0][1]["decode_rows"] == ()
+    assert prewarm.calls[0][1] == {}
