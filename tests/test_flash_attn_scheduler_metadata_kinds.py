@@ -38,6 +38,7 @@ FULL = (-1, -1)
 SWA_128 = (127, 0)
 SWA_1024 = (1023, 0)
 SCHEDULER_SLOTS = 16
+GEOMETRY = (16, 8, 128)
 
 
 # --------------------------------------------------------------------------- #
@@ -105,9 +106,7 @@ def _make_builder(
     builder = object.__new__(flash_attn.FlashAttentionMetadataBuilder)
     builder.device = torch.device("cpu")
     builder.vllm_config = SimpleNamespace()
-    builder.num_heads_q = 16
-    builder.num_heads_kv = 8
-    builder.headdim = 128
+    builder.num_heads_q, builder.num_heads_kv, builder.headdim = GEOMETRY
     builder.block_size = 64
     builder.kv_cache_dtype = torch.bfloat16
     builder.model_config = SimpleNamespace(dtype=torch.bfloat16)
@@ -167,9 +166,7 @@ def stub(monkeypatch):
     monkeypatch.setattr(
         flash_attn, "_use_musa_qwen_direct_decode_schedule", lambda **_kwargs: False
     )
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL,)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL))
     # Most tests exercise the per-window path, which is opt-in.
     monkeypatch.setattr(flash_attn, "_AOT_PER_WINDOW_ENABLED", True)
     scheduler = _SchedulerStub()
@@ -177,11 +174,20 @@ def stub(monkeypatch):
     return scheduler
 
 
-def _layer(*, window, attn_type=None):
+def _layer(*, window, attn_type=None, geometry=GEOMETRY):
     impl = object.__new__(flash_attn.FlashAttentionImpl)
+    impl.num_heads, impl.num_kv_heads, impl.head_size = geometry
     impl.sliding_window = window
     impl.attn_type = attn_type or flash_attn.AttentionType.DECODER
     return SimpleNamespace(impl=impl)
+
+
+def _set_layers(monkeypatch, *layers):
+    monkeypatch.setattr(
+        flash_attn,
+        "get_layers_from_vllm_config",
+        lambda *_args: {str(i): layer for i, layer in enumerate(layers)},
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -206,7 +212,7 @@ def test_layouts_are_deduplicated_and_full_attention_first(monkeypatch):
         "d": _layer(window=SWA_128),
     }
     monkeypatch.setattr(flash_attn, "get_layers_from_vllm_config", lambda *_a: layers)
-    assert flash_attn._get_attention_window_layouts(SimpleNamespace()) == (
+    assert flash_attn._get_attention_window_layouts(SimpleNamespace(), GEOMETRY) == (
         FULL,
         SWA_128,
         SWA_1024,
@@ -220,22 +226,94 @@ def test_layouts_exclude_encoder_layers(monkeypatch):
         "enc": _layer(window=(15, 15), attn_type=flash_attn.AttentionType.ENCODER_ONLY),
     }
     monkeypatch.setattr(flash_attn, "get_layers_from_vllm_config", lambda *_a: layers)
-    assert flash_attn._get_attention_window_layouts(SimpleNamespace()) == (FULL,)
+    assert flash_attn._get_attention_window_layouts(SimpleNamespace(), GEOMETRY) == (
+        FULL,
+    )
 
 
-def test_layouts_default_to_full_attention_without_layers(monkeypatch):
+def test_layouts_disable_aot_without_layers(monkeypatch):
     monkeypatch.setattr(flash_attn, "get_layers_from_vllm_config", lambda *_a: {})
-    assert flash_attn._get_attention_window_layouts(SimpleNamespace()) == (FULL,)
+    assert flash_attn._get_attention_window_layouts(SimpleNamespace(), GEOMETRY) == ()
 
 
 # --------------------------------------------------------------------------- #
 # builder: hybrid models keep AOT scheduling
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("field", ["num_heads", "num_kv_heads", "head_size"])
+@pytest.mark.parametrize("value", [None, 32])
+def test_variant_with_unknown_or_mismatched_geometry_disables_aot(
+    monkeypatch, stub, field, value
+):
+    full = _layer(window=FULL)
+    swa = _layer(window=SWA_128)
+    if value is None:
+        delattr(swa.impl, field)
+    else:
+        setattr(swa.impl, field, value)
+    composite = SimpleNamespace(
+        impl=SimpleNamespace(get_impl_variants=lambda: (swa.impl,))
+    )
+    _set_layers(monkeypatch, full, composite)
+    builder = _make_builder()
+    metadata = builder.build(0, _common_metadata())
+    assert metadata.scheduler_metadata is None
+    assert metadata.kind_scheduler_metadata is None
+    assert stub.calls == []
+
+
+def test_heterogeneous_paged_prefill_and_draft_refresh_disable_aot(monkeypatch, stub):
+    # At 64 queries, (16, 8, 512) schedules one M block. The SWA layer needs two.
+    full = _layer(window=FULL, geometry=(16, 8, 512))
+    swa = _layer(window=SWA_128, geometry=(16, 4, 256))
+    _set_layers(monkeypatch, full, swa)
+    builder = _make_builder()
+    builder.headdim = 512
+    batch = _common_metadata(num_reqs=1, num_actual_tokens=64, max_seq_len=256)
+    batch.max_query_len = 64
+    batch.block_table_tensor = torch.arange(4, dtype=torch.int32)[None, :]
+    monkeypatch.setattr(
+        flash_attn, "split_decodes_and_prefills", lambda *_a, **_kw: (0, 1, 0, 64)
+    )
+    metadata = builder.build(0, batch)
+    assert not builder.aot_schedule
+    assert metadata.scheduler_metadata is None
+    assert metadata.kind_scheduler_metadata is None
+    assert builder._kind_scheduler_metadata_buffers == {}
+
+    calls = []
+    monkeypatch.setattr(
+        flash_attn,
+        "flash_attn_varlen_func",
+        lambda **kw: calls.append(kw),
+        raising=False,
+    )
+    impl = _impl(window=SWA_128)
+    impl.num_heads, impl.num_kv_heads, impl.head_size = 16, 4, 256
+    impl.num_queries_per_kv, impl.scale = 4, 256**-0.5
+    query = torch.zeros((64, 16, 256), dtype=torch.bfloat16)
+    kv = torch.zeros((64, 4, 256), dtype=torch.bfloat16)
+    cache = torch.zeros((4, 4, 64, 512), dtype=torch.bfloat16)
+    impl.forward(
+        _layer_weights(), query, kv, kv, cache, metadata, torch.empty_like(query)
+    )
+    assert len(calls) == 1
+    assert calls[0]["scheduler_metadata"] is None
+    assert tuple(calls[0]["window_size"]) == SWA_128
+
+    monkeypatch.setattr(
+        flash_attn, "split_decodes_and_prefills", lambda *_a, **_kw: (2, 0, 2, 0)
+    )
+    decode = builder.build(0, _common_metadata())
+    decode.seq_lens.add_(1)
+    builder.update_draft_decode_metadata(decode)
+    assert decode.cu_seqlens_k.tolist() == [0, 4097, 8194]
+    assert decode.scheduler_metadata_for(SWA_128) is None
+    assert stub.calls == []
+
+
 def test_hybrid_model_keeps_aot_scheduling(monkeypatch, stub):
     """The upstream regression: >1 sliding-window config must not kill AOT."""
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL, SWA_128)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL), _layer(window=SWA_128))
     builder = _make_builder()
     builder.build(0, _common_metadata())
     assert builder.aot_schedule is True
@@ -276,7 +354,7 @@ def test_layouts_resolve_on_first_aot_build_not_on_fast_build(monkeypatch, stub)
     """A spec-decode fast build must not pin the model to full attention."""
     resolved = []
 
-    def layouts(_config):
+    def layouts(_config, geometry):
         resolved.append(True)
         return (FULL, SWA_128)
 
@@ -303,9 +381,7 @@ def test_per_window_aot_defaults_to_disabled():
 def test_multi_window_aot_is_opt_in(monkeypatch, stub):
     """Default behaviour must match upstream: one window schedule only."""
     monkeypatch.setattr(flash_attn, "_AOT_PER_WINDOW_ENABLED", False)
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL, SWA_128)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL), _layer(window=SWA_128))
     builder = _make_builder()
     metadata = builder.build(0, _common_metadata())
     assert builder.aot_schedule is False
@@ -318,9 +394,7 @@ def test_multi_window_aot_is_opt_in(monkeypatch, stub):
 
 def test_opt_in_multi_window_schedules_each_window(monkeypatch, stub):
     monkeypatch.setattr(flash_attn, "_AOT_PER_WINDOW_ENABLED", True)
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL, SWA_128)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL), _layer(window=SWA_128))
     builder = _make_builder()
     metadata = builder.build(0, _common_metadata())
     assert builder.aot_schedule is True
@@ -330,9 +404,7 @@ def test_opt_in_multi_window_schedules_each_window(monkeypatch, stub):
 
 def test_dcp_window_mixed_model_keeps_aot_disabled(monkeypatch, stub):
     """DCP still reads one two-sided slot, so a mixed model must not enable AOT."""
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL, SWA_128)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL), _layer(window=SWA_128))
     monkeypatch.setattr(
         flash_attn, "get_dcp_local_seq_lens", lambda seq_lens, *_a, **_k: seq_lens
     )
@@ -346,9 +418,7 @@ def test_dcp_window_mixed_model_keeps_aot_disabled(monkeypatch, stub):
 
 
 def test_dcp_single_window_model_keeps_aot(monkeypatch, stub):
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL,)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL))
     monkeypatch.setattr(
         flash_attn, "get_dcp_local_seq_lens", lambda seq_lens, *_a, **_k: seq_lens
     )
@@ -360,9 +430,7 @@ def test_dcp_single_window_model_keeps_aot(monkeypatch, stub):
 
 def test_cascade_batch_keeps_single_slot(monkeypatch, stub):
     """Cascade attention is only reachable for full-attention layers."""
-    monkeypatch.setattr(
-        flash_attn, "_get_attention_window_layouts", lambda _config: (FULL, SWA_128)
-    )
+    _set_layers(monkeypatch, _layer(window=FULL), _layer(window=SWA_128))
     builder = _make_builder()
     metadata = builder.build(64, _common_metadata())
     assert metadata.use_cascade is True
@@ -406,6 +474,19 @@ def test_graph_buffers_are_rewritten_in_place_each_build(stub):
     builder.build(0, _common_metadata())
     assert builder._kind_scheduler_metadata_buffers[SWA_128] is buffer
     assert buffer[0].item() != first
+
+
+def test_draft_refresh_updates_homogeneous_windows_in_place(monkeypatch, stub):
+    _set_layers(monkeypatch, _layer(window=FULL), _layer(window=SWA_128))
+    builder = _make_builder()
+    metadata = builder.build(0, _common_metadata())
+    slots = metadata.kind_scheduler_metadata.copy()
+    metadata.seq_lens.add_(1)
+    builder.update_draft_decode_metadata(metadata)
+    assert stub.windows == [FULL, SWA_128, FULL, SWA_128]
+    for window, slot in slots.items():
+        assert metadata.scheduler_metadata_for(window).data_ptr() == slot.data_ptr()
+        assert torch.equal(slot, stub.returned[window])
 
 
 def test_eager_build_passes_fresh_schedules_through(stub):

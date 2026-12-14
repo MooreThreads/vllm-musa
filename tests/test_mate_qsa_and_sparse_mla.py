@@ -313,24 +313,21 @@ def test_qsa_mate_caller_applies_output_gate_once(
     torch.testing.assert_close(res, torch.ones_like(res))
 
 
-def test_musa_fp8_kv_pages_flattens_non_contiguous_block64_shared_pool() -> None:
+@pytest.mark.parametrize("layer_index", [0, 1])
+def test_musa_fp8_kv_pages_flattens_non_contiguous_block64_shared_pool(layer_index):
     from vllm_musa.v1.attention.backends.mla.flashmla_sparse import _musa_fp8_kv_pages
 
-    # Simulate a shared BLHNC pool with 3 blocks, 2 interleaved 64x656 layers,
-    # and a nonzero spec offset (layer 1 starts at byte offset 64 * 656).
-    page_bytes = 64 * 656
-    slab = torch.arange(3 * 2 * page_bytes, dtype=torch.int32).to(torch.uint8)
-    layer1 = torch.as_strided(
-        slab,
-        size=(3, 64, 656),
-        stride=(2 * page_bytes, 656, 1),
-        storage_offset=page_bytes,
-    )
-    assert not layer1.is_contiguous()
-    pages, block_stride_rows = _musa_fp8_kv_pages(layer1, block_size=64)
+    # Tag each physical page and each row in a shared block-outermost pool.
+    slab = torch.empty((3, 2, 64, 656), dtype=torch.uint8)
+    slab.copy_(torch.arange(6, dtype=torch.uint8).view(3, 2, 1, 1))
+    slab[..., -1] = torch.arange(64, dtype=torch.uint8)
+    layer = slab[:, layer_index]
+    assert not layer.is_contiguous()
+    pages, block_stride_rows = _musa_fp8_kv_pages(layer, block_size=64)
+    assert pages.storage_offset() == layer_index * 64 * 656
+    assert pages.untyped_storage().data_ptr() == slab.untyped_storage().data_ptr()
     assert block_stride_rows == 128
-    # Consecutive rows within pages can now be viewed flat as (-1, 1, 656)!
     flat = pages.view(-1, 1, 656)
-    assert torch.equal(flat[0, 0], layer1[0, 0])
-    assert torch.equal(flat[128, 0], layer1[1, 0])
-    assert torch.equal(flat[256, 0], layer1[2, 0])
+    for block in range(3):
+        start = block * block_stride_rows
+        assert torch.equal(flat[start : start + 64, 0], layer[block])

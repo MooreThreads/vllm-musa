@@ -283,10 +283,7 @@ class MUSAFlashAttentionBackend(AttentionBackend):
     def supports_sliding_window(cls) -> bool:
         # mate's FA3 wrapper takes window_size=, and this impl resolves it per
         # LAYER (self.sliding_window -> sliding_window_size on the decode/prefill/
-        # split paths), so interleaved sliding/full models mix freely; only the AOT
-        # scheduler needs one window for all layers and it disables itself when the
-        # model mixes them. Answering False here rejects FLASH_ATTN for windowed
-        # models outright.
+        # split paths). Windowed attention also works without AOT scheduling.
         return True
 
     @classmethod
@@ -494,19 +491,26 @@ def _normalize_attention_window(window: tuple[int, int] | None) -> tuple[int, in
 
 def _get_attention_window_layouts(
     vllm_config: VllmConfig,
+    geometry: tuple[int, int, int],
 ) -> tuple[tuple[int, int], ...]:
-    """AOT-relevant attention windows, full attention first."""
+    """Return windows sharing the builder's head geometry, or disable AOT."""
     layouts: set[tuple[int, int]] = set()
     layers = get_layers_from_vllm_config(vllm_config, Attention)
     for layer in layers.values():
-        impl = layer.impl
-        if not isinstance(impl, FlashAttentionImpl):
-            continue
-        if impl.attn_type in (AttentionType.ENCODER_ONLY, AttentionType.ENCODER):
-            continue
-        layouts.add(_normalize_attention_window(impl.sliding_window))
-    if not layouts:
-        layouts.add(FULL_ATTENTION_WINDOW)
+        for impl in layer.impl.get_impl_variants():
+            if not isinstance(impl, FlashAttentionImpl):
+                continue
+            if impl.attn_type in (AttentionType.ENCODER_ONLY, AttentionType.ENCODER):
+                continue
+            # MATE derives the query tile count from GQA packing and head size.
+            # A schedule built with model-wide maxima can skip output rows.
+            if geometry != (
+                getattr(impl, "num_heads", None),
+                getattr(impl, "num_kv_heads", None),
+                getattr(impl, "head_size", None),
+            ):
+                return ()
+            layouts.add(_normalize_attention_window(impl.sliding_window))
     return tuple(sorted(layouts, key=lambda w: (w[0] >= 0, w)))
 
 
@@ -770,24 +774,24 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         aot_schedule = self.aot_schedule and not fast_build
 
         if self.aot_window_layouts is None and aot_schedule:
-            layouts = _get_attention_window_layouts(self.vllm_config)
-            self.aot_window_layouts = layouts
-            self.aot_sliding_window = layouts[0]
-            if len(layouts) > 1 and (
-                self.dcp_world_size > 1 or not _AOT_PER_WINDOW_ENABLED
+            layouts = _get_attention_window_layouts(
+                self.vllm_config, (self.num_heads_q, self.num_heads_kv, self.headdim)
+            )
+            if not layouts or (
+                len(layouts) > 1
+                and (self.dcp_world_size > 1 or not _AOT_PER_WINDOW_ENABLED)
             ):
                 self.aot_schedule = False
                 aot_schedule = False
-                self.aot_window_layouts = (FULL_ATTENTION_WINDOW,)
-                self.aot_sliding_window = FULL_ATTENTION_WINDOW
                 logger.info_once(
-                    "MUSA FA3: %d attention windows on DCP=%d with per-window AOT "
-                    "enabled=%s keeps AOT scheduling disabled.",
-                    len(layouts),
+                    "MUSA FA3 AOT disabled: compatible windows=%s, DCP=%d, "
+                    "per-window AOT=%s.",
+                    layouts,
                     self.dcp_world_size,
                     _AOT_PER_WINDOW_ENABLED,
                     scope="local",
                 )
+                layouts = (FULL_ATTENTION_WINDOW,)
             elif len(layouts) > 1:
                 logger.info_once(
                     "MUSA FA3 AOT scheduling across %d attention windows: %s",
@@ -795,6 +799,8 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                     layouts,
                     scope="local",
                 )
+            self.aot_window_layouts = layouts
+            self.aot_sliding_window = layouts[0]
         if self.aot_sliding_window is None:
             self.aot_sliding_window = (
                 self.aot_window_layouts[0]

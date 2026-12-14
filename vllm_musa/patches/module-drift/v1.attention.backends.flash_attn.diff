@@ -63,7 +63,7 @@
  import vllm.envs as envs
  from vllm.config import (
      VllmConfig,
-@@ -60,340 +18,275 @@
+@@ -60,340 +18,272 @@
      get_layers_from_vllm_config,
  )
  from vllm.config.cache import CacheDType
@@ -637,14 +637,11 @@
 -    def supports_non_causal(cls) -> bool:
 +        # mate's FA3 wrapper takes window_size=, and this impl resolves it per
 +        # LAYER (self.sliding_window -> sliding_window_size on the decode/prefill/
-+        # split paths), so interleaved sliding/full models mix freely; only the AOT
-+        # scheduler needs one window for all layers and it disables itself when the
-+        # model mixes them. Answering False here rejects FLASH_ATTN for windowed
-+        # models outright.
++        # split paths). Windowed attention also works without AOT scheduling.
          return True
 
      @classmethod
-@@ -408,8 +301,9 @@
+@@ -408,8 +298,9 @@
 
      @classmethod
      def supports_per_head_quant_scales(cls) -> bool:
@@ -656,7 +653,7 @@
 
      @staticmethod
      def get_impl_cls() -> type["FlashAttentionImpl"]:
-@@ -419,29 +313,60 @@
+@@ -419,29 +310,60 @@
      def get_builder_cls() -> type["FlashAttentionMetadataBuilder"]:
          return FlashAttentionMetadataBuilder
 
@@ -733,7 +730,7 @@
 
      @classmethod
      def supports_sink(cls) -> bool:
-@@ -451,7 +376,7 @@
+@@ -451,7 +373,7 @@
 
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -742,7 +739,7 @@
 
      @classmethod
      def supports_combination(
-@@ -466,46 +391,11 @@
+@@ -466,46 +388,11 @@
          use_mm_prefix: bool,
          device_capability: DeviceCapability,
      ) -> str | None:
@@ -792,7 +789,7 @@
          return None
 
 
-@@ -527,69 +417,97 @@
+@@ -527,69 +414,104 @@
      block_table: torch.Tensor
      slot_mapping: torch.Tensor
 
@@ -907,12 +904,13 @@
 -    metadata builders and are skipped.
 -    """
 -    sliding_window_configs: set[tuple[int, int] | None] = set()
++    geometry: tuple[int, int, int],
 +) -> tuple[tuple[int, int], ...]:
-+    """AOT-relevant attention windows, full attention first."""
++    """Return windows sharing the builder's head geometry, or disable AOT."""
 +    layouts: set[tuple[int, int]] = set()
      layers = get_layers_from_vllm_config(vllm_config, Attention)
      for layer in layers.values():
--        for impl in layer.impl.get_impl_variants():
+         for impl in layer.impl.get_impl_variants():
 -            if isinstance(impl, FlashAttentionImpl):
 -                sliding_window_configs.add(impl.sliding_window)
 -    return sliding_window_configs
@@ -930,19 +928,24 @@
 -    if window is not None and window[0] >= 0 and window[1] == 0 and non_causal:
 -        return (window[0], window[0])
 -    return window
-+        impl = layer.impl
-+        if not isinstance(impl, FlashAttentionImpl):
-+            continue
-+        if impl.attn_type in (AttentionType.ENCODER_ONLY, AttentionType.ENCODER):
-+            continue
-+        layouts.add(_normalize_attention_window(impl.sliding_window))
-+    if not layouts:
-+        layouts.add(FULL_ATTENTION_WINDOW)
++            if not isinstance(impl, FlashAttentionImpl):
++                continue
++            if impl.attn_type in (AttentionType.ENCODER_ONLY, AttentionType.ENCODER):
++                continue
++            # MATE derives the query tile count from GQA packing and head size.
++            # A schedule built with model-wide maxima can skip output rows.
++            if geometry != (
++                getattr(impl, "num_heads", None),
++                getattr(impl, "num_kv_heads", None),
++                getattr(impl, "head_size", None),
++            ):
++                return ()
++            layouts.add(_normalize_attention_window(impl.sliding_window))
 +    return tuple(sorted(layouts, key=lambda w: (w[0] >= 0, w)))
 
 
  class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetadata]):
-@@ -618,18 +536,148 @@
+@@ -618,18 +540,148 @@
      )
      supports_update_block_table: bool = True
 
@@ -1094,7 +1097,7 @@
          batch_size: int,
          cu_query_lens: torch.Tensor,
          max_query_len: int,
-@@ -637,13 +685,18 @@
+@@ -637,13 +689,18 @@
          max_seq_len: int,
          causal: bool | torch.Tensor,
          max_num_splits: int,
@@ -1118,7 +1121,7 @@
          else:
              qkv_dtype = self.kv_cache_dtype
          return get_scheduler_metadata(
-@@ -658,153 +711,11 @@
+@@ -658,153 +715,11 @@
              cu_seqlens_q=cu_query_lens,
              page_size=self.block_size,
              causal=causal,
@@ -1275,7 +1278,7 @@
 
      def build(
          self,
-@@ -812,7 +723,8 @@
+@@ -812,7 +727,8 @@
          common_attn_metadata: CommonAttentionMetadata,
          fast_build: bool = False,
      ) -> FlashAttentionMetadata:
@@ -1285,7 +1288,7 @@
          iterations i.e. spec-decode
          """
          num_reqs = common_attn_metadata.num_reqs
-@@ -825,27 +737,70 @@
+@@ -825,27 +741,72 @@
          slot_mapping = common_attn_metadata.slot_mapping
          causal = common_attn_metadata.causal
 
@@ -1328,24 +1331,24 @@
 +        aot_schedule = self.aot_schedule and not fast_build
 +
 +        if self.aot_window_layouts is None and aot_schedule:
-+            layouts = _get_attention_window_layouts(self.vllm_config)
-+            self.aot_window_layouts = layouts
-+            self.aot_sliding_window = layouts[0]
-+            if len(layouts) > 1 and (
-+                self.dcp_world_size > 1 or not _AOT_PER_WINDOW_ENABLED
++            layouts = _get_attention_window_layouts(
++                self.vllm_config, (self.num_heads_q, self.num_heads_kv, self.headdim)
++            )
++            if not layouts or (
++                len(layouts) > 1
++                and (self.dcp_world_size > 1 or not _AOT_PER_WINDOW_ENABLED)
 +            ):
 +                self.aot_schedule = False
 +                aot_schedule = False
-+                self.aot_window_layouts = (FULL_ATTENTION_WINDOW,)
-+                self.aot_sliding_window = FULL_ATTENTION_WINDOW
 +                logger.info_once(
-+                    "MUSA FA3: %d attention windows on DCP=%d with per-window AOT "
-+                    "enabled=%s keeps AOT scheduling disabled.",
-+                    len(layouts),
++                    "MUSA FA3 AOT disabled: compatible windows=%s, DCP=%d, "
++                    "per-window AOT=%s.",
++                    layouts,
 +                    self.dcp_world_size,
 +                    _AOT_PER_WINDOW_ENABLED,
 +                    scope="local",
 +                )
++                layouts = (FULL_ATTENTION_WINDOW,)
 +            elif len(layouts) > 1:
 +                logger.info_once(
 +                    "MUSA FA3 AOT scheduling across %d attention windows: %s",
@@ -1353,6 +1356,8 @@
 +                    layouts,
 +                    scope="local",
 +                )
++            self.aot_window_layouts = layouts
++            self.aot_sliding_window = layouts[0]
          if self.aot_sliding_window is None:
 -            self.aot_sliding_window = (-1, -1)
 -            # For the AOT scheduler we need the sliding window value to be
@@ -1376,7 +1381,7 @@
 
          max_num_splits = 0  # 0 means use FA3's heuristics, not CG compatible
          if (
-@@ -857,100 +812,298 @@
+@@ -857,100 +818,298 @@
              # usage, because the intermediate buffers of size [num_splits,
              # num_heads, num_tokens, head_size] are allocated. Therefore,
              # we only set num_splits when using cuda graphs.
@@ -1749,7 +1754,7 @@
 
          attn_metadata = FlashAttentionMetadata(
              num_actual_tokens=num_actual_tokens,
-@@ -958,63 +1111,109 @@
+@@ -958,63 +1117,109 @@
              query_start_loc=query_start_loc,
              max_seq_len=max_seq_len,
              seq_lens=seq_lens,
@@ -1908,7 +1913,7 @@
 
      def update_block_table(
          self,
-@@ -1024,34 +1223,18 @@
+@@ -1024,34 +1229,18 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1948,7 +1953,7 @@
 
      def __init__(
          self,
-@@ -1090,51 +1273,21 @@
+@@ -1090,51 +1279,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -2004,7 +2009,7 @@
              )
 
          self.sinks = sinks
-@@ -1147,32 +1300,33 @@
+@@ -1147,32 +1306,33 @@
                  "heads in the layer"
              )
 
@@ -2059,7 +2064,7 @@
 
      def forward(
          self,
-@@ -1182,33 +1336,28 @@
+@@ -1182,33 +1342,28 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -2098,7 +2103,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1248,181 +1397,699 @@
+@@ -1248,181 +1403,699 @@
                  layer,
              )
 
@@ -2966,7 +2971,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1437,9 +2104,7 @@
+@@ -1437,9 +2110,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2977,7 +2982,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1460,182 +2125,6 @@
+@@ -1460,182 +2131,6 @@
              layer._v_scale,
          )
 
@@ -3160,7 +3165,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1654,14 +2143,13 @@
+@@ -1654,14 +2149,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -3176,7 +3181,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1672,203 +2160,198 @@
+@@ -1672,203 +2166,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 
