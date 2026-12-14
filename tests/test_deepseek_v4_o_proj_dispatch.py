@@ -11,6 +11,19 @@ MODULE_PATH = (
 )
 GEMV_PATH = Path(__file__).resolve().parents[1] / "csrc" / "musa" / "gemv.mu"
 CUSTOM_OPS_PATH = Path(__file__).resolve().parents[1] / "vllm_musa" / "_custom_ops.py"
+INV_ROPE_PATCH_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "vllm_musa"
+    / "patches"
+    / "series"
+    / "02-models"
+    / "vllm"
+    / "models"
+    / "deepseek_v4"
+    / "common"
+    / "ops"
+    / "fused_inv_rope_fp8_quant.py.patch"
+)
 
 
 def _module_tree() -> ast.Module:
@@ -144,3 +157,8 @@ def test_musa_fused_gemv_accepts_caller_owned_fp8_output() -> None:
     )
     assert isinstance(native_call.args[2], ast.Name)
     assert native_call.args[2].id == "output"
+
+
+def test_musa_fused_inv_rope_patch_gates_native_fp8_op_on_quantize() -> None:
+    patch_text = INV_ROPE_PATCH_PATH.read_text(encoding="utf-8")
+    assert "+    if quantize and _musa_deepseek_v4_is_musa_tensor(o):" in patch_text

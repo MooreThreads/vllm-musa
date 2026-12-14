@@ -44,7 +44,8 @@ def _reference_group_sizes(routes, experts, hidden_k, intermediate_k):
 
 def test_ep8_reference_scale_granularity():
     assert _reference_group_sizes(64 * 6, 48, 512, 256) == (None, 128)
-    assert _reference_group_sizes(65 * 6, 48, 512, 256) == (None, None)
+    assert _reference_group_sizes(128 * 6, 48, 512, 256) == (None, 128)
+    assert _reference_group_sizes(129 * 6, 48, 512, 256) == (None, None)
 
 
 def _reference(
@@ -290,7 +291,7 @@ def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
             torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
-@pytest.mark.parametrize("tokens", [1, 32, 64, 65])
+@pytest.mark.parametrize("tokens", [1, 32, 64, 65, 128, 129, 1024])
 @requires_musa
 def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
@@ -345,6 +346,71 @@ def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     second = kernel.w4afp8_moe(*arguments, swiglu_limit=10.0)
     torch.testing.assert_close(first.cpu(), expected, rtol=0.04, atol=0.008)
     torch.testing.assert_close(second.cpu(), expected, rtol=0.04, atol=0.008)
+
+
+@pytest.mark.parametrize("routing", ["mapped", "all_remote", "hot_expert"])
+@requires_musa
+def test_dsv41_ep8_m256_prefill_and_zero_dummy_expert0(routing):
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
+
+    generator = torch.Generator().manual_seed(4096)
+    tokens, experts, total_experts, hidden, intermediate, topk = (
+        1024,
+        48,
+        384,
+        5120,
+        2304,
+        6,
+    )
+    states = (torch.randn(tokens, hidden, generator=generator) * 0.1).to(torch.bfloat16)
+    gateup = torch.randint(
+        -8,
+        8,
+        (experts, 2 * intermediate, hidden),
+        generator=generator,
+        dtype=torch.int8,
+    )
+    down = torch.randint(
+        -8,
+        8,
+        (experts, hidden, intermediate),
+        generator=generator,
+        dtype=torch.int8,
+    )
+    gateup_scale = (
+        torch.rand(experts, 2 * intermediate, hidden // 128, generator=generator) * 0.01
+        + 0.002
+    ).to(torch.bfloat16)
+    down_scale = (
+        torch.rand(experts, hidden, intermediate // 128, generator=generator) * 0.01
+        + 0.002
+    ).to(torch.bfloat16)
+    # Local rank owns global experts [48, 96).
+    expert_map = torch.full((total_experts,), -1, dtype=torch.int32)
+    expert_map[48:96] = torch.arange(experts, dtype=torch.int32)
+    ids = (
+        torch.arange(tokens * topk, dtype=torch.int32).reshape(tokens, topk) * 37
+    ) % total_experts
+    if routing == "all_remote":
+        ids = ids % 48
+    elif routing == "hot_expert":
+        ids.fill_(48)
+    weights = torch.softmax(torch.randn(tokens, topk, generator=generator), dim=-1)
+    expected = _reference(
+        states, gateup, down, gateup_scale, down_scale, weights, ids, expert_map
+    )
+    actual = w4afp8_moe(
+        states.to("musa"),
+        _pack_int4(gateup).to("musa"),
+        _pack_int4(down).to("musa"),
+        gateup_scale.to("musa"),
+        down_scale.to("musa"),
+        weights.to("musa"),
+        ids.to("musa"),
+        expert_map.to("musa"),
+        swiglu_limit=10.0,
+    )
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
 if __name__ == "__main__":

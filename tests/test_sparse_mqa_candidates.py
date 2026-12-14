@@ -77,14 +77,24 @@ class _FakeTensor:
         if isinstance(index, tuple):
             # A leading-rows/columns view keeps the row stride of its base.
             rows, columns = index
-            assert self.ndim == 2 and self._values is None
+            assert self.ndim == 2
             r_start, r_stop, r_step = rows.indices(self.shape[0])
             c_start, c_stop, c_step = columns.indices(self.shape[1])
             assert (r_start, r_step, c_start, c_step) == (0, 1, 0, 1)
+            values = (
+                None
+                if self._values is None
+                else tuple(
+                    self._values[r * self.shape[1] + c]
+                    for r in range(r_stop)
+                    for c in range(c_stop)
+                )
+            )
             view = _FakeTensor(
                 (r_stop, c_stop),
                 self.dtype,
                 strides=self._strides,
+                values=values,
                 device=self.device,
             )
             view.base = self.base
@@ -188,6 +198,26 @@ class _FakeTensor:
         )
         return _FakeTensor(resolved, self.dtype, device=self.device)
 
+    def index_select(self, dim: int, index: _FakeTensor) -> _FakeTensor:
+        assert dim == 0 and index.ndim == 1
+        rows = index.tolist()
+        if self._values is None:
+            return _FakeTensor(
+                (len(rows), *self.shape[1:]), self.dtype, device=self.device
+            )
+        row_width = prod(self.shape[1:])
+        values = tuple(
+            value
+            for row in rows
+            for value in self._values[row * row_width : (row + 1) * row_width]
+        )
+        return _FakeTensor(
+            (len(rows), *self.shape[1:]),
+            self.dtype,
+            values=values,
+            device=self.device,
+        )
+
 
 def _cumsum(
     tensor: _FakeTensor, dim: int = 0, *, dtype: str | None = None
@@ -227,6 +257,7 @@ def _host_functions() -> dict:
     names = {
         "_allocate_mqa_logits",
         "_sparse_width",
+        "_resolve_prefill_paged_mqa_schedules",
         "_try_deepgemm_dense_logits",
         "_fused_topk_remap_available",
         "_mate_deep_gemm",
@@ -1461,6 +1492,78 @@ def test_single_request_prefill_routes_dense_logits_through_mate_deepgemm(
     assert paged_mqa.call_args.kwargs["logits_dtype"] == "bf16"
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
     assert scoring_calls.namespace["_topk"].call_args.args[0].shape == (rows, 256)
+
+
+def test_multi_request_prefill_routes_dense_logits_and_reuses_schedule_cache(
+    scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    get_meta = Mock(side_effect=lambda ctx, bs, mps: _tensor((9, 2), "int32"))
+    paged_mqa = Mock(
+        side_effect=lambda q, *args, **kwargs: _tensor((q.shape[0], 192), "bf16")
+    )
+    fake_deep_gemm = SimpleNamespace(
+        __name__="mate.deep_gemm",
+        fp8_paged_mqa_logits=paged_mqa,
+        get_paged_mqa_logits_metadata=get_meta,
+        get_num_mps=lambda: 16,
+    )
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(deep_gemm=fake_deep_gemm))
+    monkeypatch.setitem(sys.modules, "mate.deep_gemm", fake_deep_gemm)
+
+    rows = 6
+    block_table = _tensor(
+        (2, 4),
+        "int32",
+        values=(10, 11, 12, 13, 20, 21, 22, 23),
+    )
+    schedules: dict[tuple[object, ...], _FakeTensor] = {}
+    scoring_calls.inputs.update(
+        query=_tensor((rows, 32, 128), "fp8"),
+        cache=_tensor((8, 64, 132), "uint8"),
+        weights=_tensor((rows, 32), "fp32"),
+        block_table=block_table,
+        requests=_tensor((rows,), "int32", values=(0, 0, 0, 1, 1, 1)),
+        lengths=_tensor((rows,), "int32", values=(16, 32, 64, 48, 96, 160)),
+        candidates=_tensor((rows, 13), "int32"),
+        output=_tensor((rows, 16), "int32"),
+        dense_width=192,
+        candidate_write=True,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=schedules,
+        schedule_row_base=12,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=schedules,
+        schedule_row_base=12,
+    )
+    assert get_meta.call_count == 1
+    assert paged_mqa.call_count == 2
+    sub_table = paged_mqa.call_args.args[4]
+    assert sub_table.shape == (rows, 3)
+    assert sub_table._values == (
+        10,
+        11,
+        12,
+        10,
+        11,
+        12,
+        10,
+        11,
+        12,
+        20,
+        21,
+        22,
+        20,
+        21,
+        22,
+        20,
+        21,
+        22,
+    )
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
 @pytest.mark.parametrize(

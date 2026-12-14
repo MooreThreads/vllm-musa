@@ -288,9 +288,31 @@ def test_shared_expert_preserves_original_block32_weights(
     layer, kernel, original, scales = _make_layer_kernel(
         monkeypatch, shape, prefix, fold_shared=fold_shared
     )
-    assert layer.weight.data_ptr() == original.data_ptr()
-    torch.testing.assert_close(layer.weight_scale_inv, scales, rtol=0, atol=0)
-    assert layer.weight_block_size == [32, 32]
+    if fold_shared:
+        assert layer.weight.data_ptr() == original.data_ptr()
+        torch.testing.assert_close(layer.weight_scale_inv, scales, rtol=0, atol=0)
+        assert layer.weight_block_size == [32, 32]
+        assert kernel._weight_block_size is block_gemv._Fp8WeightBlockSize.BLOCK32
+    else:
+        assert layer.weight.data_ptr() != original.data_ptr()
+        assert layer.weight.shape == (shape[0], (shape[1] + 127) // 128 * 128)
+        assert layer.weight_block_size == [128, 128]
+        assert kernel._weight_block_size is block_gemv._Fp8WeightBlockSize.BLOCK128
+
+
+def test_wo_a_bmm_layer_dequantizes_to_bf16_at_load_time(monkeypatch) -> None:
+    layer, kernel, original, scales = _make_layer_kernel(
+        monkeypatch,
+        (1024, 4096),
+        prefix="model.layers.0.self_attn.wo_a",
+        is_bmm=True,
+    )
+    expected = (
+        original.float() * scales.repeat_interleave(32, 0).repeat_interleave(32, 1)
+    ).to(torch.bfloat16)
+    assert layer.weight.dtype == torch.bfloat16
+    assert layer.weight.shape == (1024, 4096)
+    torch.testing.assert_close(layer.weight, expected, rtol=0, atol=0)
     assert kernel._weight_block_size is block_gemv._Fp8WeightBlockSize.BLOCK32
 
 
@@ -304,18 +326,33 @@ def test_dense_projection_with_shared_expert_shape_remains_eligible(
     assert kernel._weight_block_size is block_gemv._Fp8WeightBlockSize.BLOCK128
 
 
-@pytest.mark.parametrize("shape", [(64, 256)])
+@pytest.mark.parametrize("shape", [(64, 256), (5120, 288)])
 @pytest.mark.parametrize("rows", [1, 512])
 def test_converted_layer_rejects_legacy_fused_swiglu(monkeypatch, shape, rows) -> None:
     layer, kernel, original, scales = _make_layer_kernel(monkeypatch, shape)
     gate_up = torch.randn((rows, 2 * shape[1]), dtype=torch.bfloat16, device="musa")
     assert kernel._weight_block_size is block_gemv._Fp8WeightBlockSize.BLOCK128
+    calls = []
 
     def legacy_path(*args, **kwargs):
         pytest.fail("Converted dense layer must not use a block32 SwiGLU path")
 
+    def mudnn_swiglu(activations, weight, weight_scales, swiglu_limit, out_dtype):
+        calls.append((activations.shape, weight.shape, swiglu_limit))
+        return torch.zeros(
+            (activations.shape[0], weight.shape[0]),
+            dtype=out_dtype,
+            device=activations.device,
+        )
+
     monkeypatch.setattr(block_gemv, "fp8_block_gemv_quant_supported", legacy_path)
-    assert kernel.apply_swiglu_clamp_weights(layer, gate_up, 7.0) is None
+    monkeypatch.setattr(block_gemv, "fp8_block128_swiglu_clamp_linear", mudnn_swiglu)
+    result = kernel.apply_swiglu_clamp_weights(layer, gate_up, 7.0)
+    assert result is not None
+    assert result.shape == (rows, shape[0])
+    assert calls == [
+        ((rows, 2 * shape[1]), (shape[0], (shape[1] + 127) // 128 * 128), 7.0)
+    ]
 
 
 @pytest.mark.parametrize("rows", [0, 1, 4, 16, 512])

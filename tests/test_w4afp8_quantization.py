@@ -369,7 +369,10 @@ def kernel_entrypoint():
     namespace = {
         "torch": torch,
         "prod": prod,
-        "logger": logging.getLogger("vllm_musa.kernels.packed_fp8_moe"),
+        "logger": SimpleNamespace(
+            info=logging.getLogger("vllm_musa.kernels.packed_fp8_moe").info,
+            info_once=logging.getLogger("vllm_musa.kernels.packed_fp8_moe").info,
+        ),
         "_masked_capacity": _masked_capacity,
         "_max_masked_routes": _max_masked_routes,
         "_ragged_alignment": _ragged_alignment,
@@ -484,12 +487,14 @@ def test_output_allocation_is_contiguous_for_transposed_input(
         (5, 160, 1, "mutlass", 160),
         (5, 161, 1, "mubin", None),
         (96, 192, 1, "mutlass", 192),
-        (96, 193, 1, "mubin", None),
+        (96, 384, 1, "mutlass", 384),
+        (96, 385, 1, "mubin", None),
         (48, 15, 6, "mutlass", 96),
         (48, 40, 6, "mutlass", 256),
         (48, 64, 6, "mutlass", 384),
-        (48, 65, 6, "mubin", None),
-        (48, 128, 6, "mubin", None),
+        (48, 65, 6, "mutlass", 416),
+        (48, 128, 6, "mutlass", 768),
+        (48, 129, 6, "mubin", None),
         (1, 65, 2, "mubin", None),
         (4, 65, 2, "mubin", None),
     ],
@@ -596,6 +601,59 @@ def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(
     assert launch_grids["_swiglu_quantized_rows"] == (routes,)
     assert "_initialize_ragged_indices" not in launch_grids
     assert zeros_shapes == [(tokens, topk), (experts,)]
+
+
+@pytest.mark.parametrize("experts", [48, 96])
+def test_ragged_atomic_free_routing_and_m256_prefill_alignment(
+    stubbed_kernel_entrypoint, monkeypatch, caplog, experts
+):
+    kernel_entrypoint, calls = stubbed_kernel_entrypoint
+    zeros_shapes = []
+    real_zeros = torch.zeros
+
+    def tracked_zeros(*args, **kwargs):
+        result = real_zeros(*args, **kwargs)
+        zeros_shapes.append(tuple(result.shape))
+        return result
+
+    monkeypatch.setattr(torch, "zeros", tracked_zeros)
+    tokens, topk, hidden, intermediate = 1024, 6, 5120, 2304
+    routes = tokens * topk
+    chunks = (routes + 255) // 256
+    topk_ids = real_zeros(tokens, topk, dtype=torch.int32)
+    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.packed_fp8_moe")
+    kernel_entrypoint(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        topk_ids,
+    )
+
+    launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
+    if experts <= 64:
+        assert "_assign_expert_rows" not in launch_grids
+        assert launch_grids["_route_local_ranks"] == (experts, chunks)
+        assert launch_grids["_route_chunk_prefix"] == (experts,)
+        assert launch_grids["_route_expert_offsets"] == (1,)
+        assert launch_grids["_route_finalize_slots"] == (chunks,)
+        # Atomic-free routing eliminates torch.zeros(experts) and offsets fills.
+        assert zeros_shapes == []
+    else:
+        assert "_assign_expert_rows" in launch_grids
+    assert launch_grids["_initialize_ragged_indices"] == (
+        (((routes + experts * 255 + 255) // 256) * 256) // 256,
+    )
+    assert len(calls) == 2
+    for arguments, options in calls:
+        assert options["backend"] == "mubin"
+        assert options["alignment_m"] == 256
+        assert arguments[0][0].shape[0] % 256 == 0
+    assert any(
+        "Using M256 ragged W4AFP8 MUBIN tiles" in r.message for r in caplog.records
+    )
 
 
 def test_ragged_glue_eliminates_ones_and_zero_fills(
@@ -852,13 +910,13 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
     experts, tokens, topk, hidden, intermediate = 48, 1024, 6, 5120, 2304
     routes = tokens * topk
 
-    # Shared kernel defaults to M128 for S4FP8 without explicit ragged_alignment.
+    # Non-DSV4.1 shapes stay at M128 for S4FP8 without explicit ragged_alignment.
     run(
         torch.empty(tokens, hidden, dtype=torch.bfloat16),
-        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
-        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
-        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
-        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * 2048, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, 2048 // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * 2048, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, 2048 // 128, dtype=torch.bfloat16),
         torch.full((tokens, topk), 1.0 / topk),
         torch.zeros(tokens, topk, dtype=torch.int32),
     )
@@ -871,33 +929,36 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
     assert "_assign_expert_rows" not in launch_grids
     assert [options["alignment_m"] for _, options in calls] == [128, 128]
 
-    # MusaW4AFp8MoEMethod selects M256 from 1,024 tokens upward on DSV4.1 EP8.
-    calls.clear()
-    fake_module = ModuleType("vllm_musa.kernels.packed_fp8_moe")
-    fake_module.w4afp8_moe = run
-    monkeypatch.setitem(sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module)
-    method = method_type(config_type(), SimpleNamespace(swiglu_limit=10.0))
-    layer = SimpleNamespace(
-        apply_router_weight_on_input=False,
-        w13_weight=torch.empty(
-            experts, 2 * intermediate, hidden // 2, dtype=torch.int8
-        ),
-        w2_weight=torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
-        w13_weight_scale_inv=torch.ones(
-            experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16
-        ),
-        w2_weight_scale_inv=torch.ones(
-            experts, hidden, intermediate // 128, dtype=torch.bfloat16
-        ),
-        expert_map=None,
-    )
-    method.apply(
-        layer,
-        torch.empty(tokens, hidden, dtype=torch.bfloat16),
-        torch.full((tokens, topk), 1.0 / topk),
-        torch.zeros(tokens, topk, dtype=torch.int32),
-    )
-    assert [options["alignment_m"] for _, options in calls] == [256, 256]
+    # MusaW4AFp8MoEMethod selects M256 from 1,024 tokens upward across DSV4.1 EP widths.
+    for ep_experts in (48, 96):
+        calls.clear()
+        fake_module = ModuleType("vllm_musa.kernels.packed_fp8_moe")
+        fake_module.w4afp8_moe = run
+        monkeypatch.setitem(sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module)
+        method = method_type(config_type(), SimpleNamespace(swiglu_limit=10.0))
+        layer = SimpleNamespace(
+            apply_router_weight_on_input=False,
+            w13_weight=torch.empty(
+                ep_experts, 2 * intermediate, hidden // 2, dtype=torch.int8
+            ),
+            w2_weight=torch.empty(
+                ep_experts, hidden, intermediate // 2, dtype=torch.int8
+            ),
+            w13_weight_scale_inv=torch.ones(
+                ep_experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16
+            ),
+            w2_weight_scale_inv=torch.ones(
+                ep_experts, hidden, intermediate // 128, dtype=torch.bfloat16
+            ),
+            expert_map=None,
+        )
+        method.apply(
+            layer,
+            torch.empty(tokens, hidden, dtype=torch.bfloat16),
+            torch.full((tokens, topk), 1.0 / topk),
+            torch.zeros(tokens, topk, dtype=torch.int32),
+        )
+        assert [options["alignment_m"] for _, options in calls] == [256, 256]
 
     calls.clear()
     method.apply(

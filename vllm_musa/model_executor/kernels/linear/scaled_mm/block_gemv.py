@@ -33,7 +33,9 @@ from vllm_musa.kernels.fp8_block_gemv import (
     fp8_block_gemv_supported,
 )
 from vllm_musa.kernels.fp8_block_requant import (
+    dequantize_fp8_block_weight_to_bf16,
     fp8_block128_bf16_linear,
+    fp8_block128_swiglu_clamp_linear,
     requantize_fp8_block32_to_block128,
 )
 from vllm_musa.kernels.fp8_block_splitk import fp8_block_splitk_config
@@ -138,11 +140,33 @@ class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockScaledMMKernel):
         if fp32_scale is not scale:
             replace_parameter(layer, params.block_scale_attr, fp32_scale)
         config = get_current_vllm_config()
+        prefix = str(getattr(layer, "prefix", ""))
+        if (
+            prefers_feature(config, OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128)
+            and getattr(layer, "is_bmm", False)
+            and prefix.endswith(".wo_a")
+            and params.weight.ndim == 2
+            and params.weight.dtype == torch.float8_e4m3fn
+        ):
+            weight_bf16 = dequantize_fp8_block_weight_to_bf16(
+                params.weight, fp32_scale, tuple(layer.weight_block_size)
+            )
+            replace_parameter(layer, params.WEIGHT, weight_bf16)
+            logger.info_once(
+                "Dequantized DSV4.1 grouped wo_a fine-block FP8 weights to BF16 "
+                "at load time; runtime uses direct BF16 torch.bmm."
+            )
+            return
         if (
             prefers_feature(config, OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128)
             and tuple(layer.weight_block_size) == (32, 32)
             and not getattr(layer, "is_bmm", False)
-            and ".shared_experts." not in getattr(layer, "prefix", "")
+            and not (
+                ".shared_experts." in prefix
+                and prefers_feature(
+                    config, OptimizationFeature.DEEPSEEK_V41_SHARED_EXPERT_FOLD
+                )
+            )
             and params.weight.ndim == 2
             and params.weight.shape[0] % _BLOCK128_N_ALIGNMENT == 0
         ):
@@ -221,11 +245,30 @@ class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockScaledMMKernel):
 
         Returns ``None`` outside the small-M GEMV path.
         """
-        if self._weight_block_size is _Fp8WeightBlockSize.BLOCK128:
-            return None
-        group_size = self.config.activation_quant_key.scale.group_shape.col
         rows = gate_up.numel() // gate_up.shape[-1] if gate_up.dim() > 0 else 0
         params = self._get_layer_params(layer)
+        if self._weight_block_size is _Fp8WeightBlockSize.BLOCK128:
+            logical_k = gate_up.shape[-1] // 2 if gate_up.dim() > 0 else 0
+            padded_k = ((logical_k + 127) // 128) * 128
+            if not (
+                rows > 0
+                and logical_k > 0
+                and gate_up.dtype == torch.bfloat16
+                and gate_up.is_contiguous()
+                and gate_up.shape[-1] == 2 * logical_k
+                and padded_k == params.weight.shape[1]
+                and params.input_scale is None
+            ):
+                return None
+            output = fp8_block128_swiglu_clamp_linear(
+                gate_up.view(rows, gate_up.shape[-1]),
+                params.weight,
+                params.block_scale,
+                swiglu_limit,
+                self.config.out_dtype,
+            )
+            return output.view(*gate_up.shape[:-1], params.weight.shape[0])
+        group_size = self.config.activation_quant_key.scale.group_shape.col
         if not (
             rows > 0
             and gate_up.dtype == torch.bfloat16

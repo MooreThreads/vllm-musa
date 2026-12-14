@@ -345,3 +345,160 @@ def test_dsv4_sparse_direct_out_matches_public_path_on_musa(
     assert torch.equal(direct_out, public_out)
     assert torch.equal(direct_max, public_max)
     assert torch.equal(direct_lse, public_lse)
+
+
+def _reference_pack8_swa_fwd(
+    *,
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    indices: torch.Tensor | None,
+    topk_length: torch.Tensor | None = None,
+    row_masks: torch.Tensor | None = None,
+    sm_scale: float,
+    d_v: int = 512,
+    attn_sink: torch.Tensor | None = None,
+    causal_window: int = 0,
+    compressed_kv_len: int = 0,
+    compress_ratio: int = 1,
+):
+    del d_v, compressed_kv_len, compress_ratio
+    seq_len, heads, dim = q.shape
+    assert seq_len % 8 == 0 and heads == 8 and dim == 512
+    q_f = q.float()
+    kv_f = kv[:, 0, :].float()
+    out = torch.zeros((seq_len, heads, dim), dtype=torch.float32)
+
+    for row in range(seq_len):
+        pack_idx = row // 8
+        row_j = row % 8
+        if indices is None:
+            valid_idx = [
+                k
+                for k in range(kv_f.shape[0])
+                if k <= row and (causal_window <= 0 or k > row - causal_window)
+            ]
+        else:
+            t_len = (
+                int(topk_length[pack_idx].item())
+                if topk_length is not None
+                else indices.shape[-1]
+            )
+            valid_idx = []
+            for col in range(t_len):
+                k = int(indices[pack_idx, 0, col].item())
+                if k < 0 or k >= kv_f.shape[0]:
+                    continue
+                if row_masks is not None:
+                    mask_val = int(row_masks[pack_idx, 0, col].item())
+                    if ((mask_val >> row_j) & 1) == 0:
+                        continue
+                elif k > row or (causal_window > 0 and k <= row - causal_window):
+                    continue
+                valid_idx.append(k)
+        if not valid_idx:
+            continue
+        k_sel = kv_f[valid_idx]
+        scores = (q_f[row] @ k_sel.t()) * sm_scale
+        max_s = scores.max(dim=-1, keepdim=True).values
+        exp_s = torch.exp(scores - max_s)
+        denom = exp_s.sum(dim=-1, keepdim=True)
+        if attn_sink is not None:
+            denom = denom + torch.exp(attn_sink.float().unsqueeze(-1) - max_s)
+        out[row] = (exp_s / denom) @ k_sel
+
+    aux = torch.zeros((seq_len, heads), dtype=torch.float32)
+    return out.to(q.dtype), aux, aux
+
+
+def _exact_request_swa_reference(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    sm_scale: float,
+    attn_sink: torch.Tensor | None,
+    causal_window: int,
+) -> torch.Tensor:
+    q_len, heads, dim = q.shape
+    kv_len = kv.shape[0]
+    prefix_w = kv_len - q_len
+    q_f = q[:, :8, :].float()
+    kv_f = kv.float()
+    out = torch.zeros((q_len, 8, dim), dtype=torch.float32)
+    for t in range(q_len):
+        kv_pos = prefix_w + t
+        lo = max(0, kv_pos - (causal_window - 1))
+        k_sel = kv_f[lo : kv_pos + 1]
+        scores = (q_f[t] @ k_sel.t()) * sm_scale
+        max_s = scores.max(dim=-1, keepdim=True).values
+        exp_s = torch.exp(scores - max_s)
+        denom = exp_s.sum(dim=-1, keepdim=True)
+        if attn_sink is not None:
+            denom = denom + torch.exp(attn_sink[:8].float().unsqueeze(-1) - max_s)
+        out[t] = (exp_s / denom) @ k_sel
+    padded = torch.full((q_len, heads, dim), -7.0, dtype=q.dtype)
+    padded[:, :8, :] = out.to(q.dtype)
+    return padded
+
+
+def test_pack8_swa_prefill_supports_unaligned_multi_req_and_continuation() -> None:
+    torch.manual_seed(42)
+    query_lens = [5, 16, 11]
+    kv_lens = [5, 29, 43]
+    total_q = sum(query_lens)
+    max_kv = max(kv_lens)
+    causal_window = 16
+
+    q = torch.randn((total_q, 64, 512), dtype=torch.bfloat16)
+    kv = torch.randn((len(query_lens), max_kv, 512), dtype=torch.bfloat16)
+    attn_sink = torch.linspace(-2.0, 0.5, 64, dtype=torch.float32)
+    out = torch.full_like(q, -7.0)
+    calls = []
+
+    def _recording_pack8(**kwargs):
+        calls.append(
+            (
+                tuple(kwargs["q"].shape),
+                tuple(kwargs["kv"].shape),
+                kwargs["indices"] is not None,
+                kwargs["row_masks"] is not None,
+            )
+        )
+        return _reference_pack8_swa_fwd(**kwargs)
+
+    with patch.multiple(
+        flashmla,
+        _mate_sparse_pack8_fwd=_recording_pack8,
+        _is_musa_tensor=lambda tensor: True,
+        is_current_stream_capturing=lambda: False,
+    ):
+        handled = flashmla.maybe_flash_mla_swa_only_prefill_pack8(
+            q=q,
+            kv=kv,
+            sm_scale=512**-0.5,
+            attn_sink=attn_sink,
+            out=out,
+            local_heads=8,
+            causal_window=causal_window,
+            query_lens=query_lens,
+            kv_lens=kv_lens,
+        )
+
+    assert handled is True
+    assert calls == [
+        ((8, 8, 512), (8, 1, 512), False, False),
+        ((16, 8, 512), (29, 1, 512), True, True),
+        ((16, 8, 512), (43, 1, 512), True, True),
+    ]
+
+    offset = 0
+    for req_idx, (q_l, kv_l) in enumerate(zip(query_lens, kv_lens)):
+        expected = _exact_request_swa_reference(
+            q[offset : offset + q_l],
+            kv[req_idx, :kv_l],
+            512**-0.5,
+            attn_sink,
+            causal_window,
+        )
+        torch.testing.assert_close(
+            out[offset : offset + q_l], expected, rtol=1e-2, atol=1e-2
+        )
+        offset += q_l
