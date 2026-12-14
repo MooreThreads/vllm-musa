@@ -135,7 +135,7 @@ index 9f0934d5a0..75fdf9eef2 100644
 +            # 1k (3.0x), so very short prefill stays on the in-tree kernel.
 +            and attn_metadata.max_seq_len >= 256
 +        ):
-+            from vllm_musa.jit_kernel.mate.qsa import (
++            from vllm_musa.v1.attention.ops.qsa_mate import (
 +                mate_qsa_attention,
 +                mate_qsa_available,
 +                mate_query_positions,
