@@ -1,0 +1,53 @@
+name: Label pull requests
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.action != 'edited' || github.event.changes.title != null
+    runs-on: ubuntu-latest
+    steps:
+      # Keep this metadata-only. Never check out or execute PR code here.
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const pr = context.payload.pull_request
+            const labels = new Set()
+            const title = pr.title.trim().toLowerCase()
+            const prefix = title.match(/^(?:\[[^\]]+\]\s*)+/)?.[0] ?? ''
+            const tags = [...prefix.matchAll(/\[([^\]]+)\]/g)].map(m => m[1].trim())
+            const subject = title.slice(prefix.length)
+            const kind = subject.match(/^[a-z]+/)?.[0]
+            const has = (...names) => names.some(n => tags.includes(n) || kind === n)
+
+            if (has('perf', 'performance', 'optimize') || /^feat\(perf\):/.test(subject))
+              labels.add('perf')
+            if (has('bug', 'bugfix', 'fix', 'fixes')) labels.add('bug')
+            if (has('feat', 'feature', 'support')) labels.add('enhancement')
+            if (has('docs', 'doc')) labels.add('documentation')
+            if (has('ci')) labels.add('ci')
+            if (['OWNER', 'MEMBER'].includes(pr.author_association) &&
+                tags.some(t => ['high priority', 'p0'].includes(t)))
+              labels.add('high priority')
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo, pull_number: pr.number, per_page: 100
+            })
+            for (const { filename: path } of files) {
+              if (/^(docs\/|README(?:_CN)?\.md$)/.test(path)) labels.add('documentation')
+              if (path.startsWith('.github/')) labels.add('ci')
+              if (/^(csrc|vllm_musa\/(jit_kernel|kernels|deepseek_v4_jit))\//.test(path))
+                labels.add('kernel')
+              if (path.startsWith('vllm_musa/patches/')) labels.add('patches')
+              if (path.startsWith('requirements/')) labels.add('dependencies')
+            }
+            if (labels.size) {
+              await github.rest.issues.addLabels({
+                ...context.repo, issue_number: pr.number, labels: [...labels]
+              })
+            }
