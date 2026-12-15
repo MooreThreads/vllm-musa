@@ -75,6 +75,7 @@ class OptimizationFeature(str, Enum):
     GLM5_PER_EXPERT_FP8_GEMM = "glm5.per_expert_fp8_gemm"
     MOE_MASKED_FP8_ROW_SPLIT = "moe.masked_fp8_row_split"
     SPARSE_INDEXER_PREFILL_SCHEDULE = "sparse_indexer.prefill_schedule"
+    SPARSE_INDEXER_CONTIGUOUS_PREFILL = "sparse_indexer.contiguous_prefill"
     SPARSE_MLA_PACK_WEIGHTS = "sparse_mla.pack_weights"
     SPARSE_MLA_DIRECT_V_UP = "sparse_mla.direct_v_up"
     SPARSE_MLA_PACK_DECODE_QUERY = "sparse_mla.pack_decode_query"

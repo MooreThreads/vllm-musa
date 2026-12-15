@@ -61,6 +61,7 @@ def _config(
 
 def test_glm_contract_prefers_expected_features() -> None:
     contract = resolve_optimization_contract(_config())
+    assert contract.prefers(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
     assert contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
@@ -79,6 +80,7 @@ def test_glm_contract_prefers_expected_features() -> None:
 )
 def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
     contract = resolve_optimization_contract(_config(**override))
+    assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
@@ -150,6 +152,7 @@ def test_non_glm_contract_fails_closed(architecture, model_type) -> None:
     assert not contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert not contract.prefers(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
     assert resolve_glm_contract(contract.model, contract.execution) is None
+    assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
 
 

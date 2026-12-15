@@ -50,6 +50,8 @@ def resolve_glm_contract(
             and execution.prefill_context_parallel_size == 1
         ):
             preferred.add(OptimizationFeature.SPARSE_MLA_SHARD_Q)
+            if not execution.enable_dbo:
+                preferred.add(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
 
     return MusaOptimizationContract(
         model=model,

@@ -342,6 +342,7 @@ def test_indexer_build_passes_original_causal_positions(
         supports_varlen=False,
         use_shardq=enabled,
         reuse_prefill_schedule=reuse_schedule,
+        contiguous_prefill=False,
         device="cpu",
         dcp_rank=0,
         dcp_world_size=1,

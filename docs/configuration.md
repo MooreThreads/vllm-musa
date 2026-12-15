@@ -64,6 +64,11 @@ prefill layers reuse MATE paged MQA scoring schedules for the same chunk and
 row tile by default. To rebuild the schedule per layer, pass
 `--attention-config '{"sparse_indexer_reuse_prefill_schedule":false}'`.
 
+On GLM DSA FP8, eligible 64-token pages are gathered once per scoring
+chunk at 512 or more query rows, within the logits budget.
+Set `sparse_indexer_contiguous_prefill` to `false` in `--attention-config`
+to keep paged scoring, including its schedule reuse policy.
+
 ## Sparse MLA query sharding (ShardQ)
 
 `sparse_mla_shard_q` defaults to `true`: eligible GLM-5.3 FP8 prefill steps

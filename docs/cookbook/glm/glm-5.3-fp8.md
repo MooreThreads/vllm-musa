@@ -53,7 +53,12 @@ ShardQ, but this combination has not been validated on MUSA. Speculative decodin
 does not disqualify the target model; MTP draft layers do not use ShardQ.
 HiSparse uses a separate prefill path that is not yet adapted.
 Steps below the minimum (1024 prefill rows by default) or without a context
-longer than `index_topk` keep the existing attention and indexer policies.
+longer than `index_topk` do not use ShardQ.
+
+Contiguous FP8 indexer scoring defaults on for eligible GLM prefill steps.
+To compare against paged scoring, add
+`--attention-config '{"sparse_indexer_contiguous_prefill": false}'`.
+Keep the same top-k backend and MATE settings in both runs.
 
 ## Prerequisites
 
