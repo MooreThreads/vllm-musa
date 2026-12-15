@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/experts/triton_moe.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch
+---
+ .../layers/fused_moe/experts/triton_moe.py         | 23 ++++++++++++++++++----
+ 1 file changed, 19 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/model_executor/layers/fused_moe/experts/triton_moe.py b/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
+index ee3b9b3f4bb2e28cfc3160740204c3703dbccb74..a3874a4648ee558445f9e0f1e31379192f8e5a92 100644
+--- a/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
++++ b/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
+@@ -2,6 +2,8 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Triton-based MoE expert implementations."""
+ 
++import os
++
+ import torch
+ 
+ import vllm.model_executor.layers.fused_moe.modular_kernel as mk
+@@ -497,21 +499,34 @@ class TritonExperts(LoRAExpertsMixin, mk.FusedMoEExpertsModular):
+         a2q_scale: torch.Tensor | None = None
+ 
+         # Fuse SiLU+Mul + FP8 block quantize into a single kernel
+-        # when conditions permit (gated SiLU, fp8 block quant with
+-        # group_size=128, no LoRA requiring the BF16 intermediate).
++        # when conditions permit (gated SiLU, fp8 block quant with a
++        # supported group size, no LoRA requiring the BF16 intermediate).
++        # MUSA also enables the prefill-scale refined [64, 64]/[32, 32] blocks
++        # through the fast JIT row-tiled kernel.
+         # The fused kernel has no clamp parameter, so a configured
+         # SwiGLU clamp limit falls through to the unfused path.
+         if (
+             activation == MoEActivation.SILU
+             and self.activation_config.clamp_limit is None
+             and self.quant_config.use_fp8_w8a8
+-            and self.block_shape == [128, 128]
++            and (
++                self.block_shape == [128, 128]
++                or (
++                    current_platform.is_musa()
++                    and intermediate_cache1.numel() >= (1 << 20)
++                    and self.block_shape in ([32, 32], [64, 64])
++                    and os.environ.get(
++                        "VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1"
++                    ).lower()
++                    not in {"0", "false", "no", "off"}
++                )
++            )
+             and lora_context is None
+             and not is_deep_gemm_e8m0_used()
+         ):
+             qintermediate_cache2, a2q_scale = ops.silu_and_mul_per_block_quant(
+                 intermediate_cache1.view(-1, N),
+-                group_size=128,
++                group_size=self.block_shape[1],
+                 quant_dtype=current_platform.fp8_dtype(),
+             )
+         else:
