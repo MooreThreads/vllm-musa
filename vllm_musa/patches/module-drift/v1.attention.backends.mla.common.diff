@@ -1,6 +1,6 @@
 --- upstream
 +++ musa
-@@ -1,3281 +1,210 @@
+@@ -1,3281 +1,213 @@
  # SPDX-License-Identifier: Apache-2.0
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 -"""# MLA Common Components
@@ -1583,6 +1583,9 @@
 +        x = rocm_aiter_ops.triton_fp8_bmm(
 +            x, self.W_V, self.W_V_scale, group_size=128, transpose_bm=True, YQ=out
 +        )
++    elif getattr(self.impl, "direct_v_up", False) and out.dtype == x.dtype:
++        destination = out.unflatten(-1, (self.num_heads, self.v_head_dim))
++        torch.bmm(x, self.W_UV, out=destination.transpose(0, 1))
 +    else:
 +        # ==================== MUSA ADAPTATION ====================
 +        # Multiply (N, B, L) x (N, L, V) -> (N, B, V)
@@ -3451,7 +3454,7 @@
 
      def __init__(
          self,
-@@ -3297,31 +226,32 @@
+@@ -3297,31 +229,32 @@
          qk_head_dim: int,
          v_head_dim: int,
          kv_b_proj: ColumnParallelLinear,
@@ -3499,7 +3502,7 @@
 
          # Use flashinfer's optimized concat_mla_k kernel when available.
          # The kernel is optimized for DeepSeek V3 dimensions:
-@@ -3333,9 +263,496 @@
+@@ -3333,9 +266,496 @@
              and (self.qk_rope_head_dim == 64)
          )
 
@@ -3997,7 +4000,7 @@
 
      @abstractmethod
      def forward_mqa(
-@@ -3346,3 +763,25 @@
+@@ -3346,3 +766,25 @@
          layer: AttentionLayer,
      ) -> tuple[torch.Tensor, torch.Tensor | None]:
          raise NotImplementedError

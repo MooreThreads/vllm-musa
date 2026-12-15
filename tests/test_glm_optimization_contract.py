@@ -86,6 +86,25 @@ def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
 
 
 @pytest.mark.parametrize(
+    "override,expected",
+    [
+        ({}, True),
+        ({"index_topk": 1024}, True),
+        ({"use_mla": False}, False),
+        ({"dtype": "float16"}, False),
+        ({"quantization": "compressed-tensors"}, False),
+    ],
+)
+def test_glm_mla_layouts_do_not_depend_on_indexer_topk(override, expected):
+    contract = resolve_optimization_contract(_config(**override))
+    assert contract.prefers(OptimizationFeature.SPARSE_MLA_PACK_WEIGHTS) is expected
+    assert contract.prefers(OptimizationFeature.SPARSE_MLA_DIRECT_V_UP) is expected
+    assert (
+        contract.prefers(OptimizationFeature.SPARSE_MLA_PACK_DECODE_QUERY) is expected
+    )
+
+
+@pytest.mark.parametrize(
     "override, expected",
     [
         ({"dtype": "float16"}, False),
@@ -124,6 +143,9 @@ def test_non_glm_contract_fails_closed(architecture, model_type) -> None:
     )
     assert not contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
+    assert not contract.prefers(OptimizationFeature.SPARSE_MLA_PACK_WEIGHTS)
+    assert not contract.prefers(OptimizationFeature.SPARSE_MLA_DIRECT_V_UP)
+    assert not contract.prefers(OptimizationFeature.SPARSE_MLA_PACK_DECODE_QUERY)
     assert not contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert not contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert not contract.prefers(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)

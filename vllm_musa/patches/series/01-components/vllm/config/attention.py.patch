@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/config/attention.py
 
 Musa-Series: 01-components/vllm/config/attention.py.patch
 ---
- vllm/config/attention.py | 4 ++++
- 1 file changed, 4 insertions(+)
+ vllm/config/attention.py | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
 
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index 67605f3c7e..26afbc68c5 100644
+index 67605f3c7e..d3c99c8dc2 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
 @@ -112,6 +112,10 @@ class AttentionConfig:
@@ -23,3 +23,19 @@ index 67605f3c7e..26afbc68c5 100644
      sparse_mla_force_mqa: bool = False
      """Force sparse MLA to use forward_mqa for all requests, including prefill.
      When False (default), pure prefill batches use forward_mha when implemented.
+@@ -126,6 +130,15 @@ class AttentionConfig:
+     for a full-length request's context-parallel shard. If None, 5 when
+     `max_model_len` is at most 256K tokens, else 2."""
+ 
++    sparse_mla_pack_weights: bool = True
++    """Pack sparse MLA projection weights once at load time on supported MUSA models."""
++
++    sparse_mla_direct_v_up: bool = True
++    """Write the sparse MLA V projection directly to the output on supported MUSA models."""
++
++    sparse_mla_pack_decode_query: bool = True
++    """Fuse query concatenation and head padding for supported MUSA FP8 MLA decodes."""
++
+     flex_attn_block_m: int | None = None
+     """Triton kernel BLOCK_M tile size for flex attention.
+     Must be a power of 2 >= 16. If None and VLLM_BATCH_INVARIANT=1,
