@@ -26,7 +26,7 @@ def select(monkeypatch, batch=None, *, is_qwen_family=True, **kwargs):
     monkeypatch.setattr(
         "vllm_musa.v1.sample.topk_topp_sampler.can_use_qwen_v2_unfiltered_gumbel",
         lambda sampler, *args, **kw: sampler._musa_optimization_contract.prefers(
-            OptimizationFeature.QWEN_V2_SAMPLING
+            OptimizationFeature.QWEN_V2_GUMBEL
         ),
     )
     batch = batch or make_batch()

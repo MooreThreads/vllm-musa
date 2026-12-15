@@ -26,3 +26,8 @@ def _use_group128(capacity: int, k: int) -> bool:
     # At model widths, group-128 scales gave lower output cosine similarity
     # than per-token scales on MATE 0.2.8.post1.
     return capacity > 0 and k <= 256
+
+
+def _ragged_alignment(*, fp4: bool = False) -> int:
+    """Default ragged MUBIN tile height (MATE requires 256 for FP4FP8)."""
+    return 256 if fp4 else 128

@@ -23,13 +23,11 @@ class ModelRole(str, Enum):
 
 
 class OptimizationFeature(str, Enum):
-    DEEPSEEK_V4_SHARED_MLP_CLAMP_FP8 = "deepseek_v4.shared_mlp_clamp_fp8"
     DEEPSEEK_V4_NATIVE_SPARSE_INDEXER = "deepseek_v4.native_sparse_indexer"
     DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER = (
         "deepseek_v4.materialized_prefill_indexer"
     )
     DEEPSEEK_V4_TP8_FLASHMLA_SPARSE_PAGE256 = "deepseek_v4.tp8_flashmla_sparse_page256"
-    DEEPSEEK_V4_TP8_MTP_SPARSE_DIRECT_OUT = "deepseek_v4.tp8_mtp_sparse_direct_out"
     DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM = (
         "deepseek_v4.tp8_mtp_sparse_prefill_headroom"
     )
@@ -46,12 +44,14 @@ class OptimizationFeature(str, Enum):
         "deepseek_v4.mtp_car_graph_registered_inputs"
     )
     DEEPSEEK_V4_MTP_CAR_GRAPH_STAGING_ARENA = "deepseek_v4.mtp_car_graph_staging_arena"
+    DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP = (
+        "deepseek_v4.1.mxfp4_shared_expert_overlap"
+    )
     DEEPSEEK_V41_SHARED_EXPERT_FOLD = "deepseek_v4.1.shared_expert_fold"
     DEEPSEEK_V41_DENSE_FP8_BLOCK128 = "deepseek_v4.1.dense_fp8_block128"
     DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP = (
         "deepseek_v4.1.w4afp8_shared_expert_overlap"
     )
-    QWEN_V2_SAMPLING = "qwen.v2_sampling"
     QWEN_LEGACY_SAMPLING = "qwen.legacy_sampling"
     QWEN_FA3_SCHEDULER = "qwen.fa3_scheduler"
     QWEN_FA3_SINGLE_REQUEST_METADATA = "qwen.fa3_single_request_metadata"
@@ -60,13 +60,11 @@ class OptimizationFeature(str, Enum):
     QWEN3_QK_ROPE_KV_PRESPLIT = "qwen3.qk_rope_kv_presplit"
     QWEN3_DENSE_FP8_POST_GRAD_FUSIONS = "qwen3.dense_fp8_post_grad_fusions"
     QWEN35_GDN_WIDTH4_PREFILL = "qwen3.5_3.6.gdn_width4_prefill"
-    QWEN35_MOE_BF16_PREFILL = "qwen3.5_3.6.moe_bf16_prefill"
     QWEN_UNIFORM_DECODE_VIEWS = "qwen.uniform_decode_views"
     QWEN_UNIFORM_SAMPLE_COUNTS = "qwen.uniform_sample_counts"
     QWEN_SAMPLE_INPUT_VIEWS = "qwen.sample_input_views"
     QWEN_LEGACY_GUMBEL = "qwen.legacy_gumbel"
     QWEN_V2_GUMBEL = "qwen.v2_gumbel"
-    QWEN_TP_LOGITS_IPC_GATHER = "qwen.tp_logits_ipc_gather"
     QWEN_TP4_SHARDED_GUMBEL = "qwen.tp4_sharded_gumbel"
     QWEN35_SHARED_EXPERT_FOLD = "qwen3.5_3.6.shared_expert_fold"
     QWEN35_INTERLEAVED_MROPE_QK = "qwen3.5_3.6.interleaved_mrope_qk"

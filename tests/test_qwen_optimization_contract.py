@@ -22,6 +22,7 @@ def _config(
     num_attention_heads: int | None = None,
     num_key_value_heads: int | None = None,
     head_dim: int | None = None,
+    vocab_size: int | None = None,
     num_experts: int | None = None,
     num_experts_per_tok: int | None = None,
     moe_intermediate_size: int | None = None,
@@ -47,6 +48,7 @@ def _config(
         num_attention_heads=num_attention_heads,
         num_key_value_heads=num_key_value_heads,
         head_dim=head_dim,
+        vocab_size=vocab_size,
         num_experts=num_experts,
         num_experts_per_tok=num_experts_per_tok,
         moe_intermediate_size=moe_intermediate_size,
@@ -150,7 +152,6 @@ def test_qwen35_and_qwen36_share_the_current_hf_schema(checkpoint: str) -> None:
     )
 
     assert contract.model.family is ModelFamily.QWEN35_36, checkpoint
-    assert contract.prefers(OptimizationFeature.QWEN35_MOE_BF16_PREFILL)
     assert contract.prefers(OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD)
     assert contract.prefers(OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK)
 
@@ -198,7 +199,6 @@ def test_future_distinct_qwen36_schema_fails_closed() -> None:
 
     assert contract.model.family is ModelFamily.UNKNOWN
     for feature in (
-        OptimizationFeature.QWEN35_MOE_BF16_PREFILL,
         OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD,
         OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK,
     ):
@@ -278,9 +278,10 @@ def test_qwen_runner_and_fa3_architecture_sets_preserve_current_scope() -> None:
         _config(
             architecture="Qwen3_5ForCausalLM",
             model_type="qwen3_5_text",
+            vocab_size=248320,
         )
     )
-    assert causal_variant.prefers(OptimizationFeature.QWEN_V2_SAMPLING)
+    assert causal_variant.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
     assert not causal_variant.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
     assert not causal_variant.prefers(OptimizationFeature.QWEN_FA3_SCHEDULER)
 
@@ -288,17 +289,22 @@ def test_qwen_runner_and_fa3_architecture_sets_preserve_current_scope() -> None:
         _config(
             architecture="Qwen3_5ForConditionalGeneration",
             model_type="qwen3_5_text",
+            vocab_size=248320,
         )
     )
-    assert conditional_variant.prefers(OptimizationFeature.QWEN_V2_SAMPLING)
+    assert conditional_variant.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
     assert conditional_variant.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
     assert conditional_variant.prefers(OptimizationFeature.QWEN_FA3_SCHEDULER)
 
     cosyvoice = resolve_optimization_contract(
-        _config(architecture="CosyVoice3Model", model_type="cosyvoice3")
+        _config(
+            architecture="CosyVoice3Model",
+            model_type="cosyvoice3",
+            vocab_size=248320,
+        )
     )
     assert cosyvoice.prefers(OptimizationFeature.QWEN_FA3_SCHEDULER)
-    assert not cosyvoice.prefers(OptimizationFeature.QWEN_V2_SAMPLING)
+    assert not cosyvoice.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
 
 
 def test_exact_qwen3_dense_fp8_contract() -> None:
@@ -407,7 +413,6 @@ def test_qwen35_dense_gdn_and_moe_prefill_static_contracts() -> None:
     )
     moe_contract = resolve_optimization_contract(moe)
     assert moe_contract.model.gdn_conv_dim == 8192
-    assert moe_contract.prefers(OptimizationFeature.QWEN35_MOE_BF16_PREFILL)
     assert moe_contract.prefers(OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD)
     assert moe_contract.prefers(OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK)
     assert not moe_contract.prefers(OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL)

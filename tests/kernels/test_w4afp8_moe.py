@@ -4,7 +4,7 @@ import contextlib
 
 import pytest
 
-from vllm_musa.kernels import w4afp8_policy as policy
+from vllm_musa.kernels import packed_fp8_policy as policy
 
 with contextlib.suppress(ModuleNotFoundError):
     __import__("torchada")
@@ -193,7 +193,7 @@ def _make_case(tokens, routing):
 @pytest.mark.parametrize("routing", ["local", "mapped", "all_remote", "hot_expert"])
 @requires_musa
 def test_mate_s4fp8_moe_matches_dynamic_quantized_reference(tokens, routing):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(tokens, routing)
     actual = w4afp8_moe(*arguments, device_map, swiglu_limit=10.0)
@@ -202,7 +202,7 @@ def test_mate_s4fp8_moe_matches_dynamic_quantized_reference(tokens, routing):
 
 @requires_musa
 def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(1, "hot_expert")
     arguments[-1] = arguments[-1].repeat(1, 3)
@@ -219,7 +219,7 @@ def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
 def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
 
-    from vllm_musa.kernels import w4afp8_moe as kernel
+    from vllm_musa.kernels import packed_fp8_moe as kernel
 
     arguments, device_map, expected = _make_case(tokens, routing)
     device = arguments[0].device
@@ -246,7 +246,7 @@ def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
 @pytest.mark.parametrize("tokens", [2, 17, 65, 257])
 @requires_musa
 def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(tokens, "mapped")
     arguments[0] = arguments[0].T.contiguous().T
@@ -261,7 +261,7 @@ def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
 @pytest.mark.parametrize("tokens", [1, 8, 16, 17, 65, 257])
 @requires_musa
 def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(tokens, "mapped")
     for _ in range(3):
@@ -295,7 +295,7 @@ def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
 def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
 
-    from vllm_musa.kernels import w4afp8_moe as kernel
+    from vllm_musa.kernels import packed_fp8_moe as kernel
 
     generator = torch.Generator().manual_seed(2048 + tokens)
     experts, hidden, intermediate, topk = 48, 512, 256, 6

@@ -20,7 +20,9 @@ class MusaRotaryEmbedding(RotaryEmbedding):
         query: torch.Tensor,
         key: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if should_use_native_quantized_piecewise_op(self):
+        if query.device.type != "musa" or should_use_native_quantized_piecewise_op(
+            self
+        ):
             return self.forward_native(positions, query, key)
 
         # do NOT reassign self.cos_sin_cache inside forward.

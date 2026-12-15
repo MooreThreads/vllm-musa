@@ -100,6 +100,7 @@ MUSA_PROVIDER_IMPORTS = {
     "flash_attn_3": "flash_attn_3",
     "flash_mla": "flash_mla",
     "deep_gemm": "deep_gemm",
+    "vllm._deepselect_C": "vllm._deepselect_C",
     "flashinfer": "flashinfer",
     "sageattention": "sageattention",
     "deep_ep": "deep_ep",
@@ -386,9 +387,15 @@ def get_patch_report():
 
 
 def summarize_vllm_build_flags():
-    return "MUSA Archs: {}".format(
-        os.environ.get("MTGPU_TARGET", "Not Set"),
-    )
+    try:
+        from vllm_musa._build_info import MUSA_ARCHS, SOURCE_REVISIONS
+    except ImportError:
+        # Older wheels and unbuilt source trees have no revision record.
+        return "MUSA Archs: {}".format(os.environ.get("MTGPU_TARGET", "Not Set"))
+
+    archs = ", ".join(f"mp_{major}{minor}" for major, minor in MUSA_ARCHS)
+    pins = ", ".join(f"{key}={value}" for key, value in SOURCE_REVISIONS.items())
+    return f"MUSA Archs: {archs} ({pins})"
 
 
 def get_gpu_topo(run_lambda):
@@ -832,18 +839,19 @@ def main():
             dumps = [
                 os.path.join(minidump_dir, dump) for dump in os.listdir(minidump_dir)
             ]
-            latest = max(dumps, key=os.path.getctime)
-            ctime = os.path.getctime(latest)
-            creation_time = datetime.datetime.fromtimestamp(ctime).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-            msg = (
-                "\n*** Detected a minidump at {} created on {}, ".format(
-                    latest, creation_time
+            if dumps:
+                latest = max(dumps, key=os.path.getctime)
+                ctime = os.path.getctime(latest)
+                creation_time = datetime.datetime.fromtimestamp(ctime).strftime(
+                    "%Y-%m-%d %H:%M:%S"
                 )
-                + "if this is related to your bug please include it when you file a report ***"
-            )
-            print(msg, file=sys.stderr)
+                msg = (
+                    "\n*** Detected a minidump at {} created on {}, ".format(
+                        latest, creation_time
+                    )
+                    + "if this is related to your bug please include it when you file a report ***"
+                )
+                print(msg, file=sys.stderr)
 
 
 if __name__ == "__main__":

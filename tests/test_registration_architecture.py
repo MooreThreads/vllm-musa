@@ -194,7 +194,12 @@ def test_platform_import_kernels_covers_all_musa_aot_extensions() -> None:
     start = source.index("    def import_kernels(cls) -> None:")
     end = source.index("    @classmethod", start + 10)
     body = source[start:end]
-    for ext in ("vllm._C_stable_libtorch", "vllm._moe_C", "vllm_musa._C"):
+    for ext in (
+        "vllm._C_stable_libtorch",
+        "vllm._moe_C",
+        "vllm._deepselect_C",
+        "vllm_musa._C",
+    ):
         assert f'"{ext}"' in body
 
 

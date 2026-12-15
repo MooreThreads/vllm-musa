@@ -119,11 +119,15 @@ def _text_architectures(text_config: Any) -> tuple[str, ...]:
     return tuple(str(value) for value in values or ())
 
 
-def _quantization(model_config: Any, text_config: Any) -> str | None:
+def _quantization(
+    model_config: Any, text_config: Any, hf_config: Any = None
+) -> str | None:
     value = getattr(model_config, "quantization", None)
     if value is not None:
         return str(value).lower()
     quantization_config = config_attr(text_config, "quantization_config")
+    if quantization_config is None and hf_config is not None:
+        quantization_config = config_attr(hf_config, "quantization_config")
     if isinstance(quantization_config, dict):
         value = quantization_config.get("quant_method")
         return str(value).lower() if value is not None else None
@@ -166,16 +170,26 @@ def _gdn_conv_signature(text_config: Any) -> tuple[int | None, int | None]:
 
 def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignature:
     text_config = _text_config(model_config)
+    hf_config = getattr(model_config, "hf_config", None)
     gdn_width, gdn_dim = _gdn_conv_signature(text_config)
     architectures = _architectures(model_config, text_config)
     quant_config = getattr(vllm_config, "quant_config", None)
     quantization_config = config_attr(text_config, "quantization_config")
+    if quantization_config is None and hf_config is not None:
+        quantization_config = config_attr(hf_config, "quantization_config")
     quant_block_shape = _int_tuple(getattr(quant_config, "weight_block_size", None))
     if quant_block_shape is None and isinstance(quantization_config, dict):
         quant_block_shape = _int_tuple(
             quantization_config.get("weight_block_size")
             or quantization_config.get("weight_block_shape")
         )
+    expert_dtype = _str_attr(text_config, "expert_dtype")
+    if expert_dtype is None and hf_config is not None:
+        expert_dtype = _str_attr(hf_config, "expert_dtype")
+    if expert_dtype is None and isinstance(quantization_config, dict):
+        raw_expert_dtype = quantization_config.get("expert_dtype")
+        if raw_expert_dtype is not None:
+            expert_dtype = str(raw_expert_dtype).lower()
     uses_mla = getattr(model_config, "use_mla", None)
     if not isinstance(uses_mla, bool):
         uses_mla = getattr(text_config, "use_mla", None)
@@ -201,7 +215,7 @@ def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignatu
         architectures=architectures,
         model_type=getattr(text_config, "model_type", None),
         dtype=_normalize_dtype(getattr(model_config, "dtype", None)),
-        quantization=_quantization(model_config, text_config),
+        quantization=_quantization(model_config, text_config, hf_config),
         hidden_size=_int_attr(text_config, "hidden_size"),
         intermediate_size=_int_attr(text_config, "intermediate_size"),
         num_hidden_layers=_int_attr(text_config, "num_hidden_layers"),
@@ -228,7 +242,7 @@ def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignatu
             "n_shared_experts",
         ),
         moe_intermediate_size=_int_attr(text_config, "moe_intermediate_size"),
-        expert_dtype=_str_attr(text_config, "expert_dtype"),
+        expert_dtype=expert_dtype,
         hidden_act=_str_attr(text_config, "hidden_act"),
         swiglu_limit=_float_attr(text_config, "swiglu_limit"),
         gdn_conv_width=gdn_width,

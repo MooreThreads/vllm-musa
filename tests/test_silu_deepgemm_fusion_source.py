@@ -85,7 +85,6 @@ def test_contract_auto_enablement_is_limited_to_the_validated_scope():
     assert "def prefers_feature(" in policy_source
     assert "def deepseek_v4_flashmla_sparse_page_size(" in policy_source
     assert "== (4096, 12288, 36)" in qwen_source
-    assert "model.hidden_size == 2048" in qwen_source
     assert "VLLM_MUSA_SILU_DEEPGEMM_FUSION" not in platform_source
 
     environ_source = (ROOT / "vllm_musa" / "utils" / "environ.py").read_text()

@@ -100,17 +100,17 @@ template <typename T, bool IS_NEOX>
 __device__ __forceinline__ void apply_one(
     T* data,
     const T* cache,
-    int base,
-    int head_stride,
-    int dim_stride,
+    int64_t base,
+    int64_t head_stride,
+    int64_t dim_stride,
     int head_idx,
     int rot_offset,
     int half_rot_dim) {
   const int x_idx = IS_NEOX ? rot_offset : 2 * rot_offset;
   const int y_idx = IS_NEOX ? half_rot_dim + rot_offset : x_idx + 1;
-  const int head_base = base + head_idx * head_stride;
-  const int x_offset = head_base + x_idx * dim_stride;
-  const int y_offset = head_base + y_idx * dim_stride;
+  const int64_t head_base = base + static_cast<int64_t>(head_idx) * head_stride;
+  const int64_t x_offset = head_base + static_cast<int64_t>(x_idx) * dim_stride;
+  const int64_t y_offset = head_base + static_cast<int64_t>(y_idx) * dim_stride;
 
   const float x = to_float(data[x_offset]);
   const float y = to_float(data[y_offset]);
@@ -130,30 +130,30 @@ __global__ void rotary_embedding_decode_kernel(
     int num_kv_heads,
     int rot_dim,
     int seq_len,
-    int query_batch_stride,
-    int key_batch_stride,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride,
-    int query_dim_stride,
-    int key_dim_stride) {
+    int64_t query_batch_stride,
+    int64_t key_batch_stride,
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride,
+    int64_t query_dim_stride,
+    int64_t key_dim_stride) {
   const int token_idx = blockIdx.x;
   const int pair_idx = blockIdx.y * blockDim.x + threadIdx.x;
   const int half_rot_dim = rot_dim / 2;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const T* cache = cos_sin_cache + pos * rot_dim;
 
-  int q_token_base;
-  int k_token_base;
+  int64_t q_token_base;
+  int64_t k_token_base;
   if (seq_len > 0) {
-    const int batch_idx = token_idx / seq_len;
-    const int seq_idx = token_idx - batch_idx * seq_len;
+    const int64_t batch_idx = token_idx / seq_len;
+    const int64_t seq_idx = token_idx - batch_idx * seq_len;
     q_token_base = batch_idx * query_batch_stride + seq_idx * query_stride;
     k_token_base = batch_idx * key_batch_stride + seq_idx * key_stride;
   } else {
-    q_token_base = token_idx * query_stride;
-    k_token_base = token_idx * key_stride;
+    q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+    k_token_base = static_cast<int64_t>(token_idx) * key_stride;
   }
 
   if (pair_idx < num_heads * half_rot_dim) {
@@ -196,21 +196,21 @@ __global__ void rotary_embedding_prefill_kernel(
     int num_kv_heads,
     int rot_dim,
     int seq_len,
-    int query_batch_stride,
-    int key_batch_stride,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride,
-    int query_dim_stride,
-    int key_dim_stride) {
+    int64_t query_batch_stride,
+    int64_t key_batch_stride,
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride,
+    int64_t query_dim_stride,
+    int64_t key_dim_stride) {
   extern __shared__ unsigned char smem[];
   T* cache_shared = reinterpret_cast<T*>(smem);
 
   const int token_idx = blockIdx.x;
   const int half_rot_dim = rot_dim / 2;
   const int max_head_pairs = max(num_heads, num_kv_heads) * half_rot_dim;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const T* cache = cos_sin_cache + pos * rot_dim;
 
   for (int i = threadIdx.x; i < rot_dim; i += blockDim.x) {
@@ -218,16 +218,16 @@ __global__ void rotary_embedding_prefill_kernel(
   }
   __syncthreads();
 
-  int q_token_base;
-  int k_token_base;
+  int64_t q_token_base;
+  int64_t k_token_base;
   if (seq_len > 0) {
-    const int batch_idx = token_idx / seq_len;
-    const int seq_idx = token_idx - batch_idx * seq_len;
+    const int64_t batch_idx = token_idx / seq_len;
+    const int64_t seq_idx = token_idx - batch_idx * seq_len;
     q_token_base = batch_idx * query_batch_stride + seq_idx * query_stride;
     k_token_base = batch_idx * key_batch_stride + seq_idx * key_stride;
   } else {
-    q_token_base = token_idx * query_stride;
-    k_token_base = token_idx * key_stride;
+    q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+    k_token_base = static_cast<int64_t>(token_idx) * key_stride;
   }
 
   for (int pair_idx = threadIdx.x; pair_idx < max_head_pairs; pair_idx += blockDim.x) {
@@ -272,30 +272,30 @@ __global__ void rotary_embedding_prefill_direct_kernel(
     int num_kv_heads,
     int rot_dim,
     int seq_len,
-    int query_batch_stride,
-    int key_batch_stride,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride,
-    int query_dim_stride,
-    int key_dim_stride) {
+    int64_t query_batch_stride,
+    int64_t key_batch_stride,
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride,
+    int64_t query_dim_stride,
+    int64_t key_dim_stride) {
   const int token_idx = blockIdx.x;
   const int half_rot_dim = rot_dim / 2;
   const int max_head_pairs = max(num_heads, num_kv_heads) * half_rot_dim;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const T* cache = cos_sin_cache + pos * rot_dim;
 
-  int q_token_base;
-  int k_token_base;
+  int64_t q_token_base;
+  int64_t k_token_base;
   if (seq_len > 0) {
-    const int batch_idx = token_idx / seq_len;
-    const int seq_idx = token_idx - batch_idx * seq_len;
+    const int64_t batch_idx = token_idx / seq_len;
+    const int64_t seq_idx = token_idx - batch_idx * seq_len;
     q_token_base = batch_idx * query_batch_stride + seq_idx * query_stride;
     k_token_base = batch_idx * key_batch_stride + seq_idx * key_stride;
   } else {
-    q_token_base = token_idx * query_stride;
-    k_token_base = token_idx * key_stride;
+    q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+    k_token_base = static_cast<int64_t>(token_idx) * key_stride;
   }
 
   for (int pair_idx = threadIdx.x; pair_idx < max_head_pairs; pair_idx += blockDim.x) {
@@ -325,28 +325,28 @@ __global__ void rotary_embedding_prefill_neox_static_kernel(
     int num_heads,
     int num_kv_heads,
     int seq_len,
-    int query_batch_stride,
-    int key_batch_stride,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride) {
+    int64_t query_batch_stride,
+    int64_t key_batch_stride,
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride) {
   constexpr int half_rot_dim = ROT_DIM / 2;
   const int token_idx = blockIdx.x;
   const int max_head_pairs = max(num_heads, num_kv_heads) * half_rot_dim;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const T* cache = cos_sin_cache + pos * ROT_DIM;
 
-  int q_token_base;
-  int k_token_base;
+  int64_t q_token_base;
+  int64_t k_token_base;
   if constexpr (HAS_SEQ) {
-    const int batch_idx = token_idx / seq_len;
-    const int seq_idx = token_idx - batch_idx * seq_len;
+    const int64_t batch_idx = token_idx / seq_len;
+    const int64_t seq_idx = token_idx - batch_idx * seq_len;
     q_token_base = batch_idx * query_batch_stride + seq_idx * query_stride;
     k_token_base = batch_idx * key_batch_stride + seq_idx * key_stride;
   } else {
-    q_token_base = token_idx * query_stride;
-    k_token_base = token_idx * key_stride;
+    q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+    k_token_base = static_cast<int64_t>(token_idx) * key_stride;
   }
 
   for (int pair_idx = threadIdx.x; pair_idx < max_head_pairs; pair_idx += blockDim.x) {
@@ -369,13 +369,13 @@ template <int ROT_DIM>
 __device__ __forceinline__ void apply_neox_fp16_half2(
     half* __restrict__ data,
     const half* __restrict__ cache,
-    int base,
-    int head_stride,
+    int64_t base,
+    int64_t head_stride,
     int pair_idx) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int head_idx = pair_idx / HALF_ROT_DIM;
   const int rot = pair_idx & (HALF_ROT_DIM - 1);
-  const int head_base = base + head_idx * head_stride;
+  const int64_t head_base = base + static_cast<int64_t>(head_idx) * head_stride;
   const half2 c = *reinterpret_cast<const half2*>(cache + rot);
   const half2 s = *reinterpret_cast<const half2*>(cache + HALF_ROT_DIM + rot);
   const half2 x = *reinterpret_cast<const half2*>(data + head_base + rot);
@@ -390,12 +390,12 @@ template <int ROT_DIM>
 __device__ __forceinline__ void apply_neox_fp16_half2_hs128(
     half* __restrict__ data,
     const half* __restrict__ cache,
-    int base,
+    int64_t base,
     int pair_idx) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int head_idx = pair_idx / HALF_ROT_DIM;
   const int rot = pair_idx & (HALF_ROT_DIM - 1);
-  const int head_base = base + (head_idx << 7);
+  const int64_t head_base = base + (static_cast<int64_t>(head_idx) << 7);
   const half2 c = *reinterpret_cast<const half2*>(cache + rot);
   const half2 s = *reinterpret_cast<const half2*>(cache + HALF_ROT_DIM + rot);
   const half2 x = *reinterpret_cast<const half2*>(data + head_base + rot);
@@ -410,13 +410,13 @@ template <int ROT_DIM>
 __device__ __forceinline__ void apply_neox_bf16_bfloat162(
     __mt_bfloat16* __restrict__ data,
     const __mt_bfloat16* __restrict__ cache,
-    int base,
-    int head_stride,
+    int64_t base,
+    int64_t head_stride,
     int pair_idx) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int head_idx = pair_idx / HALF_ROT_DIM;
   const int rot = pair_idx & (HALF_ROT_DIM - 1);
-  const int head_base = base + head_idx * head_stride;
+  const int64_t head_base = base + static_cast<int64_t>(head_idx) * head_stride;
   const __mt_bfloat162 c = *reinterpret_cast<const __mt_bfloat162*>(cache + rot);
   const __mt_bfloat162 s = *reinterpret_cast<const __mt_bfloat162*>(cache + HALF_ROT_DIM + rot);
   const __mt_bfloat162 x = *reinterpret_cast<const __mt_bfloat162*>(data + head_base + rot);
@@ -431,12 +431,12 @@ template <int ROT_DIM>
 __device__ __forceinline__ void apply_neox_bf16_bfloat162_hs128(
     __mt_bfloat16* __restrict__ data,
     const __mt_bfloat16* __restrict__ cache,
-    int base,
+    int64_t base,
     int pair_idx) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int head_idx = pair_idx / HALF_ROT_DIM;
   const int rot = pair_idx & (HALF_ROT_DIM - 1);
-  const int head_base = base + (head_idx << 7);
+  const int64_t head_base = base + (static_cast<int64_t>(head_idx) << 7);
   const __mt_bfloat162 c = *reinterpret_cast<const __mt_bfloat162*>(cache + rot);
   const __mt_bfloat162 s = *reinterpret_cast<const __mt_bfloat162*>(cache + HALF_ROT_DIM + rot);
   const __mt_bfloat162 x = *reinterpret_cast<const __mt_bfloat162*>(data + head_base + rot);
@@ -455,16 +455,16 @@ __global__ void rotary_embedding_prefill_neox_fp16_h2_kernel(
     const half* __restrict__ cos_sin_cache,
     int num_heads,
     int num_kv_heads,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride) {
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int token_idx = blockIdx.x;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const half* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx * query_stride;
-  const int k_token_base = token_idx * key_stride;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) * key_stride;
   const int q_pairs = num_heads * HALF_ROT_DIM;
   const int k_pairs = num_kv_heads * HALF_ROT_DIM;
   const int max_pairs = HAS_KEY ? max(q_pairs, k_pairs) : q_pairs;
@@ -489,19 +489,19 @@ __global__ void rotary_embedding_decode_neox_fp16_h2_split_kernel(
     const half* __restrict__ cos_sin_cache,
     int num_heads,
     int num_kv_heads,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride) {
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int token_idx = blockIdx.x;
   const int pair_idx = (blockIdx.y * blockDim.x + threadIdx.x) * 2;
   const int q_pairs = num_heads * HALF_ROT_DIM;
   const int k_pairs = num_kv_heads * HALF_ROT_DIM;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const half* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx * query_stride;
-  const int k_token_base = token_idx * key_stride;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) * key_stride;
 
   if (pair_idx < q_pairs) {
     apply_neox_fp16_half2<ROT_DIM>(query, cache, q_token_base, query_head_stride, pair_idx);
@@ -524,10 +524,10 @@ __global__ void rotary_embedding_decode_neox_fp16_h2_32x8_hs128_kernel(
   constexpr int K_PAIRS = 8 * HALF_ROT_DIM;
   const int token_idx = blockIdx.x;
   const int pair_idx = (blockIdx.y * blockDim.x + threadIdx.x) * 2;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const half* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx << 12;
-  const int k_token_base = token_idx << 10;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) << 12;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) << 10;
 
   if (pair_idx < Q_PAIRS) {
     apply_neox_fp16_half2_hs128<ROT_DIM>(query, cache, q_token_base, pair_idx);
@@ -544,10 +544,10 @@ __global__ void rotary_embedding_decode_neox_fp16_h2_rd64_32x8_hs128_kernel(
     const half* __restrict__ cos_sin_cache) {
   const int token_idx = blockIdx.x;
   const int pair_idx = (blockIdx.y * blockDim.x + threadIdx.x) * 2;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const half* cache = cos_sin_cache + pos * 64;
-  const int q_token_base = token_idx << 12;
-  const int k_token_base = token_idx << 10;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) << 12;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) << 10;
 
   apply_neox_fp16_half2_hs128<64>(query, cache, q_token_base, pair_idx);
   if (blockIdx.y == 0) {
@@ -574,10 +574,10 @@ __global__ void rotary_embedding_decode_neox_fp16_h2_32x8_hs128_mtile_kernel(
     if (token_idx >= num_tokens) {
       return;
     }
-    const int pos = static_cast<int>(positions[token_idx]);
+    const int64_t pos = positions[token_idx];
     const half* cache = cos_sin_cache + pos * ROT_DIM;
-    const int q_token_base = token_idx << 12;
-    const int k_token_base = token_idx << 10;
+    const int64_t q_token_base = static_cast<int64_t>(token_idx) << 12;
+    const int64_t k_token_base = static_cast<int64_t>(token_idx) << 10;
     if (pair_idx < Q_PAIRS) {
       apply_neox_fp16_half2_hs128<ROT_DIM>(query, cache, q_token_base, pair_idx);
     }
@@ -603,10 +603,10 @@ __global__ void rotary_embedding_decode_neox_fp16_h2_rd64_32x8_hs128_mtile_kerne
     if (token_idx >= num_tokens) {
       return;
     }
-    const int pos = static_cast<int>(positions[token_idx]);
+    const int64_t pos = positions[token_idx];
     const half* cache = cos_sin_cache + pos * 64;
-    const int q_token_base = token_idx << 12;
-    const int k_token_base = token_idx << 10;
+    const int64_t q_token_base = static_cast<int64_t>(token_idx) << 12;
+    const int64_t k_token_base = static_cast<int64_t>(token_idx) << 10;
     apply_neox_fp16_half2_hs128<64>(query, cache, q_token_base, pair_idx);
     if (blockIdx.y == 0) {
       apply_neox_fp16_half2_hs128<64>(key, cache, k_token_base, pair_idx);
@@ -622,16 +622,16 @@ __global__ void rotary_embedding_prefill_neox_bf16_h2_kernel(
     const __mt_bfloat16* __restrict__ cos_sin_cache,
     int num_heads,
     int num_kv_heads,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride) {
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int token_idx = blockIdx.x;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const __mt_bfloat16* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx * query_stride;
-  const int k_token_base = token_idx * key_stride;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) * key_stride;
   const int q_pairs = num_heads * HALF_ROT_DIM;
   const int k_pairs = num_kv_heads * HALF_ROT_DIM;
   const int max_pairs = HAS_KEY ? max(q_pairs, k_pairs) : q_pairs;
@@ -656,19 +656,19 @@ __global__ void rotary_embedding_decode_neox_bf16_h2_split_kernel(
     const __mt_bfloat16* __restrict__ cos_sin_cache,
     int num_heads,
     int num_kv_heads,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride) {
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int token_idx = blockIdx.x;
   const int pair_idx = (blockIdx.y * blockDim.x + threadIdx.x) * 2;
   const int q_pairs = num_heads * HALF_ROT_DIM;
   const int k_pairs = num_kv_heads * HALF_ROT_DIM;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const __mt_bfloat16* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx * query_stride;
-  const int k_token_base = token_idx * key_stride;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) * query_stride;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) * key_stride;
 
   if (pair_idx < q_pairs) {
     apply_neox_bf16_bfloat162<ROT_DIM>(query, cache, q_token_base, query_head_stride, pair_idx);
@@ -691,10 +691,10 @@ __global__ void rotary_embedding_decode_neox_bf16_h2_32x8_hs128_kernel(
   constexpr int K_PAIRS = 8 * HALF_ROT_DIM;
   const int token_idx = blockIdx.x;
   const int pair_idx = (blockIdx.y * blockDim.x + threadIdx.x) * 2;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const __mt_bfloat16* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx << 12;
-  const int k_token_base = token_idx << 10;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) << 12;
+  const int64_t k_token_base = static_cast<int64_t>(token_idx) << 10;
 
   if (pair_idx < Q_PAIRS) {
     apply_neox_bf16_bfloat162_hs128<ROT_DIM>(query, cache, q_token_base, pair_idx);
@@ -710,13 +710,13 @@ __global__ void rotary_embedding_prefill_neox_fp16_q_h2x2_kernel(
     half* __restrict__ query,
     const half* __restrict__ cos_sin_cache,
     int num_heads,
-    int query_stride,
-    int query_head_stride) {
+    int64_t query_stride,
+    int64_t query_head_stride) {
   constexpr int HALF_ROT_DIM = ROT_DIM / 2;
   const int token_idx = blockIdx.x;
-  const int pos = static_cast<int>(positions[token_idx]);
+  const int64_t pos = positions[token_idx];
   const half* cache = cos_sin_cache + pos * ROT_DIM;
-  const int q_token_base = token_idx * query_stride;
+  const int64_t q_token_base = static_cast<int64_t>(token_idx) * query_stride;
   const int q_pairs = num_heads * HALF_ROT_DIM;
 
   for (int pair_idx = threadIdx.x * 4; pair_idx < q_pairs; pair_idx += blockDim.x * 4) {
@@ -739,14 +739,14 @@ void launch_rotary_embedding(
     int num_kv_heads,
     int rot_dim,
     int seq_len,
-    int query_batch_stride,
-    int key_batch_stride,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride,
-    int query_dim_stride,
-    int key_dim_stride,
+    int64_t query_batch_stride,
+    int64_t key_batch_stride,
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride,
+    int64_t query_dim_stride,
+    int64_t key_dim_stride,
     musaStream_t stream) {
   constexpr int kDecodeThreshold = 64;
   const int half_rot_dim = rot_dim / 2;
@@ -1179,14 +1179,14 @@ void dispatch_rotary_embedding(
     int num_kv_heads,
     int rot_dim,
     int seq_len,
-    int query_batch_stride,
-    int key_batch_stride,
-    int query_stride,
-    int key_stride,
-    int query_head_stride,
-    int key_head_stride,
-    int query_dim_stride,
-    int key_dim_stride,
+    int64_t query_batch_stride,
+    int64_t key_batch_stride,
+    int64_t query_stride,
+    int64_t key_stride,
+    int64_t query_head_stride,
+    int64_t key_head_stride,
+    int64_t query_dim_stride,
+    int64_t key_dim_stride,
     bool is_neox,
     bool has_key,
     musaStream_t stream) {
@@ -1282,14 +1282,14 @@ void sgl_rotary_embedding(
       static_cast<int>(num_kv_heads),                                           \
       static_cast<int>(rot_dim),                                                \
       static_cast<int>(seq_len),                                                \
-      static_cast<int>(query_batch_stride),                                     \
-      static_cast<int>(key_batch_stride),                                       \
-      static_cast<int>(query_stride),                                           \
-      static_cast<int>(key_stride),                                             \
-      static_cast<int>(query_head_stride),                                      \
-      static_cast<int>(key_head_stride),                                        \
-      static_cast<int>(query_dim_stride),                                       \
-      static_cast<int>(key_dim_stride),                                         \
+      query_batch_stride,                                                       \
+      key_batch_stride,                                                         \
+      query_stride,                                                             \
+      key_stride,                                                               \
+      query_head_stride,                                                        \
+      key_head_stride,                                                          \
+      query_dim_stride,                                                         \
+      key_dim_stride,                                                           \
       is_neox,                                                                  \
       has_key,                                                                  \
       stream)

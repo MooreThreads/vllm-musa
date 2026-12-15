@@ -16,8 +16,14 @@ from torchada import arch as musa_arch
 
 from build_utils.build_info import write_build_info
 from vllm_musa import native_arch
+from vllm_musa.collect_env import summarize_vllm_build_flags
 
 MP31 = musa_arch.MusaArch(3, 1)
+PINS = {
+    "VLLM_COMMIT": "a" * 40,
+    "FLASHINFER_COMMIT": "b" * 40,
+    "DEEPSELECT_COMMIT": "c" * 40,
+}
 
 
 def _read_record(path):
@@ -27,14 +33,38 @@ def _read_record(path):
 
 
 def test_write_build_info_records_sorted_unique_archs(tmp_path):
-    path = write_build_info(tmp_path, [(3, 1), (2, 2), (3, 1)])
+    path = write_build_info(tmp_path, [(3, 1), (2, 2), (3, 1)], PINS)
     assert path == tmp_path / "_build_info.py"
     assert _read_record(path) == ((2, 2), (3, 1))
 
 
 def test_write_build_info_rejects_no_arch(tmp_path):
     with pytest.raises(ValueError, match="at least one"):
-        write_build_info(tmp_path, [])
+        write_build_info(tmp_path, [], PINS)
+
+
+def test_collect_env_uses_installed_build_record(tmp_path, monkeypatch):
+    import runpy
+
+    pins = dict(PINS, VLLM_TAG="ignored")
+    path = write_build_info(tmp_path, [(3, 1)], pins)
+    pins["VLLM_COMMIT"] = "d" * 40
+    monkeypatch.setenv("MTGPU_TARGET", "mp_22")
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_musa._build_info",
+        SimpleNamespace(**runpy.run_path(str(path))),
+    )
+    expected = ", ".join(f"{key}={value}" for key, value in PINS.items())
+    assert summarize_vllm_build_flags() == f"MUSA Archs: mp_31 ({expected})"
+
+
+def test_collect_env_handles_legacy_record(monkeypatch):
+    monkeypatch.setenv("MTGPU_TARGET", "mp_31")
+    monkeypatch.setitem(
+        sys.modules, "vllm_musa._build_info", SimpleNamespace(MUSA_ARCHS=((3, 1),))
+    )
+    assert summarize_vllm_build_flags() == "MUSA Archs: mp_31"
 
 
 def test_built_archs_reads_the_record(monkeypatch):

@@ -1085,7 +1085,9 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         return new_metadata
 
     def use_cascade_attention(self, *args, **kwargs) -> bool:
-        return use_cascade_attention(*args, **kwargs)
+        # MUSA: FlashAttentionImpl does not yet wire cascade attention metadata
+        # through MATE's flash_attn_varlen_func / merge_attn_states path.
+        return False
 
 
 class FlashAttentionImpl(AttentionImpl):

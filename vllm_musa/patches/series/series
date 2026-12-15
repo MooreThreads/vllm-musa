@@ -112,13 +112,9 @@
 01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch
 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
 01-components/vllm/parser/engine/registered_adapters.py.patch
-01-components/vllm/parser/qwen4.py.patch
 01-components/vllm/reasoning/__init__.py.patch
-01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch
-01-components/vllm/renderers/qwen4.py.patch
 01-components/vllm/renderers/registry.py.patch
 01-components/vllm/tool_parsers/__init__.py.patch
-01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
 01-components/vllm/transformers_utils/config.py.patch
 01-components/vllm/utils/deep_gemm.py.patch
 01-components/vllm/v1/attention/backends/gdn_attn.py.patch
@@ -188,7 +184,11 @@
 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch
 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py.patch
 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
+02-models/vllm/parser/qwen4.py.patch
+02-models/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch
+02-models/vllm/renderers/qwen4.py.patch
 02-models/vllm/tokenizers/registry.py.patch
+02-models/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
 
 # 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)
 99-upstream/pp-shared-indexer-topk.patch

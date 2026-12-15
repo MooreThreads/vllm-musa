@@ -175,12 +175,10 @@ def resolve_deepseek_v4_contract(
     if _matches_flash_base(model):
         supported.update(
             {
-                OptimizationFeature.DEEPSEEK_V4_SHARED_MLP_CLAMP_FP8,
                 OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER,
                 OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER,
                 OptimizationFeature.DEEPSEEK_V4_TP8_FLASHMLA_SPARSE_PAGE256,
                 OptimizationFeature.DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256,
-                OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_DIRECT_OUT,
                 OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM,
             }
         )
@@ -197,22 +195,10 @@ def resolve_deepseek_v4_contract(
                     OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER,
                 }
             )
-        # The shared-expert clamp + FP8 down-projection is shape-safe for every
-        # positive max-num-seqs in the same no-MTP TP8 decode contract.  The
-        # original migration accidentally restricted this already-validated
-        # path to the single-sequence capture experiment, disabling it for the
-        # production capture ladder (e.g. max-num-seqs=64).
-        if _matches_tp8_reference(execution, allow_multi_batch=True) and not (
-            execution.batch_invariant_enabled
-        ):
-            preferred.add(OptimizationFeature.DEEPSEEK_V4_SHARED_MLP_CLAMP_FP8)
 
         if _matches_tp8_mtp(execution):
-            preferred.update(
-                {
-                    OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_DIRECT_OUT,
-                    OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM,
-                }
+            preferred.add(
+                OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM
             )
             if execution.async_scheduling and not execution.v2_model_runner:
                 preferred.add(
@@ -240,7 +226,6 @@ def resolve_deepseek_v4_contract(
 
     if _matches_mtp_draft_flash_base(model):
         mtp_draft_features = {
-            OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_DIRECT_OUT,
             OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM,
         }
         supported.update(mtp_draft_features)
