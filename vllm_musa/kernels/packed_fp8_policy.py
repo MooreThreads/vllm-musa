@@ -46,7 +46,7 @@ def _ragged_alignment(
     *,
     fp4: bool = False,
 ) -> int:
-    """Select ragged MUBIN tile height (FP4FP8 requires 256; S4FP8 upgrades DSV4.1 prefill)."""
+    """Select ragged MUBIN tile height (FP4FP8 uses 256; S4FP8 upgrades DSV4.1)."""
     if fp4:
         return 256
     resolved_total = _DSV41_TOTAL_EXPERTS if total_experts is None else total_experts

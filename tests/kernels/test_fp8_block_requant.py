@@ -420,3 +420,74 @@ def test_block128_bf16_helper_explicitly_selects_mudnn(monkeypatch) -> None:
     )
     assert backends == ["mudnn"]
     assert result.shape == (1, 64)
+
+
+@pytest.mark.parametrize(
+    ("logical_k", "padded_k"),
+    [(256, 256), (288, 384), (2304, 2304)],
+)
+@pytest.mark.parametrize("rows", [1, 7, 128])
+def test_fused_swiglu_clamp_pad_group128_quant_matches_reference(
+    logical_k: int, padded_k: int, rows: int
+) -> None:
+    import torch.nn.functional as F
+    from vllm.config import VllmConfig, set_current_vllm_config
+    from vllm.model_executor.layers.activation import SiluAndMulWithClamp
+
+    from vllm_musa.model_executor.layers.quantization.utils.fp8_utils import (
+        per_token_group_quant_fp8,
+    )
+
+    swiglu_limit = 7.0
+    generator = torch.Generator(device="cpu").manual_seed(4096 + rows + logical_k)
+    # Scale by 12 so inputs exercise both positive/negative clamping at +-7.0.
+    gate_up = (torch.randn((rows, 2 * logical_k), generator=generator) * 12.0).to(
+        device="musa", dtype=torch.bfloat16
+    )
+
+    actual_q, actual_s = requant_module.swiglu_clamp_pad_group128_quant_fp8(
+        gate_up, padded_k, swiglu_limit
+    )
+
+    with set_current_vllm_config(VllmConfig(), check_compile=False):
+        activated = SiluAndMulWithClamp(swiglu_limit, compile_native=False)(gate_up)
+    assert activated.dtype == torch.bfloat16
+    if padded_k > logical_k:
+        activated = F.pad(activated, (0, padded_k - logical_k))
+    expected_q, expected_s = per_token_group_quant_fp8(
+        activated, 128, use_ue8m0=False, column_major_scales=False
+    )
+
+    torch.testing.assert_close(actual_s, expected_s, rtol=1e-5, atol=1e-6)
+    actual_deq = actual_q.float() * actual_s.repeat_interleave(128, dim=-1)
+    expected_deq = expected_q.float() * expected_s.repeat_interleave(128, dim=-1)
+    torch.testing.assert_close(actual_deq, expected_deq, rtol=1e-2, atol=5e-2)
+    if padded_k > logical_k:
+        assert torch.all(actual_q[:, logical_k:].float() == 0)
+
+
+@pytest.mark.parametrize("rows", [1, 17, 128])
+def test_converted_swiglu_linear_matches_unfused_reference(monkeypatch, rows) -> None:
+    from vllm.config import VllmConfig, set_current_vllm_config
+    from vllm.model_executor.layers.activation import SiluAndMulWithClamp
+
+    shape = (512, 288)
+    swiglu_limit = 7.0
+    layer, kernel, original, scales = _make_layer_kernel(monkeypatch, shape)
+    generator = torch.Generator(device="cpu").manual_seed(8192 + rows)
+    gate_up = (torch.randn((rows, 2 * shape[1]), generator=generator) * 10.0).to(
+        device="musa", dtype=torch.bfloat16
+    )
+
+    actual = kernel.apply_swiglu_clamp_weights(layer, gate_up, swiglu_limit)
+    assert actual is not None
+    with set_current_vllm_config(VllmConfig(), check_compile=False):
+        activated = SiluAndMulWithClamp(swiglu_limit, compile_native=False)(gate_up)
+    expected_mudnn = kernel.apply_weights(layer, activated)
+    torch.testing.assert_close(actual, expected_mudnn, rtol=1e-2, atol=5e-2)
+
+    restored_weight = original.float() * scales.repeat_interleave(
+        32, 0
+    ).repeat_interleave(32, 1)
+    fp32_ref = activated.float() @ restored_weight[: shape[0], : shape[1]].t()
+    assert (actual.float() - fp32_ref).norm() / fp32_ref.norm() < 0.05

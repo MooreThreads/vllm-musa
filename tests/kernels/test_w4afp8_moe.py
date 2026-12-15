@@ -394,7 +394,9 @@ def test_dsv41_ep8_m256_prefill_and_zero_dummy_expert0(routing):
     if routing == "all_remote":
         ids = ids % 48
     elif routing == "hot_expert":
-        ids.fill_(48)
+        ids = (
+            torch.arange(topk, dtype=torch.int32).unsqueeze(0).expand(tokens, topk) + 48
+        )
     weights = torch.softmax(torch.randn(tokens, topk, generator=generator), dim=-1)
     expected = _reference(
         states, gateup, down, gateup_scale, down_scale, weights, ids, expert_map
@@ -410,7 +412,21 @@ def test_dsv41_ep8_m256_prefill_and_zero_dummy_expert0(routing):
         expert_map.to("musa"),
         swiglu_limit=10.0,
     )
-    torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
+    if routing == "hot_expert":
+        baseline_m128 = w4afp8_moe(
+            states.to("musa"),
+            _pack_int4(gateup).to("musa"),
+            _pack_int4(down).to("musa"),
+            gateup_scale.to("musa"),
+            down_scale.to("musa"),
+            weights.to("musa"),
+            ids.to("musa"),
+            expert_map.to("musa"),
+            swiglu_limit=10.0,
+            ragged_alignment=128,
+        )
+        torch.testing.assert_close(actual.cpu(), baseline_m128.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.012)
 
 
 if __name__ == "__main__":

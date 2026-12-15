@@ -934,7 +934,9 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
         calls.clear()
         fake_module = ModuleType("vllm_musa.kernels.packed_fp8_moe")
         fake_module.w4afp8_moe = run
-        monkeypatch.setitem(sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module)
+        monkeypatch.setitem(
+            sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module
+        )
         method = method_type(config_type(), SimpleNamespace(swiglu_limit=10.0))
         layer = SimpleNamespace(
             apply_router_weight_on_input=False,
