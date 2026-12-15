@@ -9,10 +9,12 @@ declares as a core requirement and is therefore read back from its metadata.
 from __future__ import annotations
 
 import importlib
+import inspect
 import os
 import re
 from importlib.metadata import requires, version
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(
     os.environ.get("VLLM_MUSA_REQUIREMENTS_ROOT", Path(__file__).resolve().parents[1])
@@ -138,6 +140,23 @@ def check(dist_name: str, module_name: str, pinned: str) -> None:
     print(f"PASS {action} {module_name} version={installed}")
 
 
+def check_deepep_ll_buffer() -> None:
+    """Validate the default LL constructor call without creating a process group."""
+    import deep_ep
+    from vllm.distributed.device_communicators.all2all import DeepEPLLAll2AllManager
+
+    kwargs = DeepEPLLAll2AllManager._make_all2all_kwargs(
+        SimpleNamespace(cpu_group=None, support_fault_tolerance=False),
+        max_num_tokens_per_dp_rank=64,
+        token_hidden_size=4096,
+        num_ep_ranks=8,
+        num_global_experts=64,
+        num_local_experts=8,
+    )
+    inspect.signature(deep_ep.Buffer).bind(**kwargs)
+    print("PASS DeepEP low-latency Buffer arguments")
+
+
 def main() -> None:
     for entry in expected():
         check(*entry)
@@ -145,6 +164,7 @@ def main() -> None:
         module = importlib.import_module(module_name)
         version_info = getattr(module, "__version__", "unknown")
         print(f"PASS import {module_name} version={version_info}")
+    check_deepep_ll_buffer()
 
 
 if __name__ == "__main__":

@@ -26,6 +26,41 @@ def load_function(path, name, *, owner=None, **bindings):
 
 
 @pytest.mark.parametrize(
+    "enabled,supported", [(False, False), (False, True), (True, False), (True, True)]
+)
+def test_deepep_ll_buffer_kwargs(monkeypatch, enabled, supported):
+    buffer = SimpleNamespace(get_low_latency_rdma_size_hint=Mock(return_value=4096))
+    monkeypatch.setitem(sys.modules, "deep_ep", SimpleNamespace(Buffer=buffer))
+    supports_kw = Mock(return_value=supported)
+    make_kwargs = load_function(
+        COMM / "all2all.py",
+        "_make_all2all_kwargs",
+        owner="DeepEPLLAll2AllManager",
+        envs=SimpleNamespace(
+            VLLM_DEEPEP_BUFFER_SIZE_MB=1, VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL=False
+        ),
+        supports_kw=supports_kw,
+    )
+    manager = SimpleNamespace(cpu_group=object(), support_fault_tolerance=enabled)
+    if enabled and not supported:
+        with pytest.raises(NotImplementedError, match="enable_shrink"):
+            make_kwargs(manager, 64, 4096, 8, 64, 8)
+        return
+
+    kwargs = make_kwargs(manager, 64, 4096, 8, 64, 8)
+    assert kwargs["group"] is manager.cpu_group
+    assert kwargs["low_latency_mode"] is True
+    assert kwargs["num_rdma_bytes"] == 4096
+    assert "explicitly_destroy" not in kwargs
+    if enabled:
+        supports_kw.assert_called_once_with(buffer, "enable_shrink")
+        assert kwargs["enable_shrink"] is True
+    else:
+        supports_kw.assert_not_called()
+        assert "enable_shrink" not in kwargs
+
+
+@pytest.mark.parametrize(
     ("backend", "override", "explicit", "expected"),
     [
         ("musa", None, None, "libmccl.so.2"),
