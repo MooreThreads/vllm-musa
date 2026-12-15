@@ -343,6 +343,7 @@ def test_indexer_build_passes_original_causal_positions(
         use_shardq=enabled,
         reuse_prefill_schedule=reuse_schedule,
         contiguous_prefill=False,
+        adaptive_tiling=False,
         device="cpu",
         dcp_rank=0,
         dcp_world_size=1,
@@ -376,6 +377,7 @@ def test_indexer_build_passes_original_causal_positions(
         _BUILD_PREFILL_CHUNK_METADATA_KERNEL=launch,
     )
     old_row_policy = Mock(return_value=None)
+    envs = SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1)
     build = _applied_function(
         file,
         "build",
@@ -394,7 +396,7 @@ def test_indexer_build_passes_original_causal_positions(
         MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK=256,
         MIN_TP_SHARD_ROWS_PER_RANK=16_384,
         balanced_prefill_row_shard=old_row_policy,
-        envs=SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1),
+        envs=envs,
     )
     prefill = build(builder, 0, common).prefill
     sharded = enabled and minimum <= sum(lengths)
@@ -428,6 +430,22 @@ def test_indexer_build_passes_original_causal_positions(
             )
         else:
             assert actual is None
+
+    if sharded:
+        builder.contiguous_prefill = builder.adaptive_tiling = True
+        builder.max_prefill_buffer_size = 65536
+        envs.VLLM_SPARSE_INDEXER_MAX_LOGITS_MB = 512
+        (grouped,) = build(builder, 0, common).prefill.chunks
+        assert grouped.num_reqs == 3
+        assert grouped.token_end == len(rows)
+
+        common.max_seq_len = 32768
+        seq_lens[-1] = common.max_seq_len
+        common.block_table_tensor = torch.arange(3 * 512).reshape(3, 512)
+        split = build(builder, 0, common).prefill.chunks
+        assert [chunk.num_reqs for chunk in split] == [2, 1]
+        assert split[0].token_end == split[1].token_start == int((requests < 2).sum())
+        assert split[-1].contiguous_tile_rows == int((requests == 2).sum())
 
 
 @pytest.mark.parametrize("enabled", [False, True])

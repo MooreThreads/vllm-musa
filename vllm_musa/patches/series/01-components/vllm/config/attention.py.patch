@@ -5,19 +5,22 @@ Subject: [PATCH] MUSA: adapt vllm/config/attention.py
 
 Musa-Series: 01-components/vllm/config/attention.py.patch
 ---
- vllm/config/attention.py | 16 ++++++++++++++++
- 1 file changed, 16 insertions(+)
+ vllm/config/attention.py | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
 
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index 67605f3c7e..fa75542cc6 100644
+index 67605f3c7e..84d4974f2e 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
-@@ -112,6 +112,13 @@ class AttentionConfig:
+@@ -112,6 +112,16 @@ class AttentionConfig:
      use_non_causal: bool = False
      """Whether to use non-causal (bidirectional) attention."""
  
 +    sparse_indexer_contiguous_prefill: bool = True
 +    """Gather FP8 keys for contiguous scoring on eligible MUSA prefill chunks."""
++
++    sparse_indexer_adaptive_prefill_tiling: bool = True
++    """Tile contiguous ShardQ scores per request within the logits budget."""
 +
 +    sparse_indexer_reuse_prefill_schedule: bool = True
 +    """On supported MUSA FP8 indexers, reuse the MATE paged scoring schedule
@@ -26,7 +29,7 @@ index 67605f3c7e..fa75542cc6 100644
      sparse_mla_force_mqa: bool = False
      """Force sparse MLA to use forward_mqa for all requests, including prefill.
      When False (default), pure prefill batches use forward_mha when implemented.
-@@ -126,6 +133,15 @@ class AttentionConfig:
+@@ -126,6 +136,15 @@ class AttentionConfig:
      for a full-length request's context-parallel shard. If None, 5 when
      `max_model_len` is at most 256K tokens, else 2."""
  

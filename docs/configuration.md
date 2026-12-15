@@ -65,9 +65,14 @@ row tile by default. To rebuild the schedule per layer, pass
 `--attention-config '{"sparse_indexer_reuse_prefill_schedule":false}'`.
 
 On GLM DSA FP8, eligible 64-token pages are gathered once per scoring
-chunk at 512 or more query rows, within the logits budget.
-Set `sparse_indexer_contiguous_prefill` to `false` in `--attention-config`
-to keep paged scoring, including its schedule reuse policy.
+chunk at 512 or more query rows. With a ShardQ plan, adaptive tiling uses
+one gather per request, up to 2048 rows per tile, and a 128-row minimum
+for contexts of at least 32768 tokens. Adjacent requests that do not qualify
+stay together subject to the original chunking limits. If none qualify,
+that rank keeps the original chunker. Both paths respect the logits budget.
+Set `sparse_indexer_adaptive_prefill_tiling` to `false` in `--attention-config`
+to retain the original chunker, or `sparse_indexer_contiguous_prefill` to
+`false` to keep paged scoring, including its schedule reuse policy.
 
 ## Sparse MLA query sharding (ShardQ)
 
