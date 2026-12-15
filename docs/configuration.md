@@ -37,6 +37,14 @@ automatically. Set
 `VLLM_USE_V2_MODEL_RUNNER=0` to force V1 or `1` to force V2 when diagnosing a
 model-specific issue.
 
+## MoE FP8 activation quantization
+
+On eligible GLM-5.x DSA models with BF16 activations and FP8 weights, batched
+DeepGEMM with DeepEP low latency splits masked SiLU and FP8 quantization
+across row groups by default. To use the original quantizer, pass
+`--kernel-config '{"enable_moe_masked_fp8_row_split":false}'`. Setting the
+key to `true` does not enable this path on other models.
+
 ## Sparse indexer top-k
 
 The DeepSeek-V4 family and GLM-5.x indexers score keys into BF16 logits and

@@ -12,6 +12,7 @@ from vllm_musa.optimization_contract.policy import (
     ExactIndexerMaterializationMode,
     exact_indexer_materialization_mode,
     per_expert_fp8_gemm_token_threshold,
+    select_masked_fp8_quant,
 )
 
 
@@ -64,6 +65,7 @@ def test_glm_contract_prefers_expected_features() -> None:
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
+    assert contract.prefers(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
 
 
 @pytest.mark.parametrize(
@@ -95,6 +97,7 @@ def test_glm_fp8_moe_features_require_bfloat16_fp8(override, expected) -> None:
     contract = resolve_optimization_contract(_config(**override))
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP) is expected
     assert contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM) is expected
+    assert contract.prefers(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT) is expected
 
 
 @pytest.mark.parametrize(
@@ -111,14 +114,19 @@ def test_exact_indexer_materialization_mode(override, expected):
     assert exact_indexer_materialization_mode(_config(**override)) is expected
 
 
-def test_non_glm_contract_fails_closed() -> None:
+@pytest.mark.parametrize(
+    "architecture,model_type",
+    [("Qwen3ForCausalLM", "qwen3"), ("DeepseekV3ForCausalLM", "deepseek_v3")],
+)
+def test_non_glm_contract_fails_closed(architecture, model_type) -> None:
     contract = resolve_optimization_contract(
-        _config(architecture="Qwen3ForCausalLM", model_type="qwen3")
+        _config(architecture=architecture, model_type=model_type)
     )
     assert not contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
     assert not contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert not contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
+    assert not contract.prefers(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
     assert resolve_glm_contract(contract.model, contract.execution) is None
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
 
@@ -197,6 +205,41 @@ def test_shardq_model_preference_defers_runtime_eligibility(cache_dtype):
     assert resolve_optimization_contract(config).prefers(
         OptimizationFeature.SPARSE_MLA_SHARD_Q
     )
+
+
+@pytest.mark.parametrize(
+    "config,enabled,deep_ep_ll,expected",
+    [
+        (_config(), True, True, True),
+        (_config(), False, True, False),
+        (_config(), True, False, False),
+        (None, True, True, False),
+        (
+            _config(architecture="Qwen3ForCausalLM", model_type="qwen3"),
+            True,
+            True,
+            False,
+        ),
+    ],
+)
+def test_masked_quant_binds_only_selected_experts(
+    monkeypatch, config, enabled, deep_ep_ll, expected
+) -> None:
+    if config is not None:
+        config.kernel_config = SimpleNamespace(enable_moe_masked_fp8_row_split=enabled)
+    moe = SimpleNamespace(use_deepep_ll_kernels=deep_ep_ll)
+    native, split = object(), object()
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.config",
+        SimpleNamespace(get_current_vllm_config_or_none=lambda: config),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_musa.model_executor.layers.fused_moe.masked_quant",
+        SimpleNamespace(row_split_masked_silu_mul_quant=split) if expected else None,
+    )
+    assert select_masked_fp8_quant(moe, native) is (split if expected else native)
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
