@@ -536,6 +536,8 @@ def _resolve_prefill_paged_mqa_schedules(
     device_type = getattr(device, "type", device)
     if device_type == "musa" and hasattr(torch, "musa"):
         stream = int(torch.musa.current_stream(device).musa_stream)
+    if paged_mqa_schedules is None:
+        return None, stream
     try:
         from vllm.config.compilation import CUDAGraphMode
         from vllm.forward_context import (
@@ -552,13 +554,7 @@ def _resolve_prefill_paged_mqa_schedules(
         CUDAGraphMode.NONE,
     ):
         return None, stream
-    if paged_mqa_schedules is not None:
-        return paged_mqa_schedules, stream
-    schedules = getattr(context, "_musa_candidate_paged_mqa_schedules", None)
-    if schedules is None:
-        schedules = {}
-        context._musa_candidate_paged_mqa_schedules = schedules
-    return schedules, stream
+    return paged_mqa_schedules, stream
 
 
 def _try_deepgemm_dense_logits(

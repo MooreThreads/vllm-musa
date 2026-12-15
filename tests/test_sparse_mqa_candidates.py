@@ -1564,6 +1564,19 @@ def test_multi_request_prefill_routes_dense_logits_and_reuses_schedule_cache(
     )
     assert get_meta.call_count == 1
     assert paged_mqa.call_count == 2
+    # When paged_mqa_schedules is None (reuse disabled), rebuild every call.
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=None,
+        schedule_row_base=12,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=None,
+        schedule_row_base=12,
+    )
+    assert get_meta.call_count == 3
+    assert paged_mqa.call_count == 4
     sub_table = paged_mqa.call_args.args[4]
     assert sub_table.shape == (rows, 3)
     assert sub_table._values == (
