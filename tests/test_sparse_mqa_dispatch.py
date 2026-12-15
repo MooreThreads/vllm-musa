@@ -218,6 +218,10 @@ def test_contract_context_cutoff():
     assert deepseek_v41_indexer_context_threshold(config) == 32768
     config.speculative_config = SimpleNamespace(method="dspark")
     assert deepseek_v41_indexer_context_threshold(config) == 32768
+    config.model_config.hf_text_config.model_type = "deepseek_v41_text"
+    assert deepseek_v41_indexer_context_threshold(config) == 32768
+    config.speculative_config = SimpleNamespace(method="mtp")
+    assert deepseek_v41_indexer_context_threshold(config) == 0
 
 
 def test_dspark_short_and_long_verify_batches_follow_cutoff():
