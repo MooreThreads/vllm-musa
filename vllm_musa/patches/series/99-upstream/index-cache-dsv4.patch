@@ -9,8 +9,9 @@ attention path: C4A layers selected by index_topk_freq or index_topk_pattern
 skip their lightning indexer and reuse the top-k buffer the preceding full C4A
 layer fills in the same forward pass. The public API mirrors upstream
 (use_index_cache, index_topk_freq, index_topk_pattern); the first C4A layer of
-every pipeline rank always computes its own top-k, and DBO/ubatching is
-rejected because the shared buffer is not partitioned per ubatch.
+every pipeline rank always computes its own top-k, and DBO/ubatching falls
+back to the full indexer while keeping DBO enabled because the shared buffer
+is not partitioned per ubatch.
 
 MUSA attention.py diverges around the indexer aux-stream overlap, so the hooks
 sit in regions the existing 02-models adaptation leaves alone: the skip layer
@@ -27,15 +28,15 @@ Co-authored-by: Claude Opus 5 (1M context)
 
 Musa-Series: 99-upstream/index-cache-dsv4.patch
 ---
- docs/features/index_cache.md         | 17 ++++++
- vllm/models/deepseek_v4/attention.py | 87 +++++++++++++++++++++++++++-
- 2 files changed, 103 insertions(+), 1 deletion(-)
+ docs/features/index_cache.md         | 19 ++++++
+ vllm/models/deepseek_v4/attention.py | 88 +++++++++++++++++++++++++++-
+ 2 files changed, 106 insertions(+), 1 deletion(-)
 
 diff --git a/docs/features/index_cache.md b/docs/features/index_cache.md
-index 7e73d09495..522c30c6b5 100644
+index 7e73d09495..98f442f97d 100644
 --- a/docs/features/index_cache.md
 +++ b/docs/features/index_cache.md
-@@ -42,6 +42,23 @@ vllm serve deepseek-ai/DeepSeek-V3.2 \
+@@ -42,6 +42,25 @@ vllm serve deepseek-ai/DeepSeek-V3.2 \
      --hf-overrides '{"use_index_cache": true, "index_topk_pattern": "FFSFSSSFSSFFFSSSFFFSFSSSSSSFFSFFSFFSSFFFFFFSFFFFFSFFSSSSSSFSF"}'
  ```
  
@@ -54,13 +55,15 @@ index 7e73d09495..522c30c6b5 100644
 +```
 +
 +`index_topk_freq: 2` runs 11 of the 21 indexers. Skipped layers keep their
-+indexer KV cache allocated; only the top-k computation is skipped.
++indexer KV cache allocated; only the top-k computation is skipped. When
++DBO/ubatching is enabled, IndexCache is disabled automatically and every C4A
++layer runs its full indexer while DBO/ubatching remains enabled.
 +
  ## How It Works
  
  1. When IndexCache is enabled, layers marked with `"F"` (Full) calculate and store top-k indices
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 26ce564c72..399fbd148f 100644
+index 26ce564c72..60d1169e1c 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
 @@ -41,6 +41,8 @@ from vllm.config import (
@@ -72,7 +75,7 @@ index 26ce564c72..399fbd148f 100644
  from vllm.forward_context import get_forward_context
  from vllm.logger import init_logger
  from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
-@@ -239,6 +241,67 @@ def _resolve_dsv4_kv_cache_dtype(
+@@ -239,6 +241,68 @@ def _resolve_dsv4_kv_cache_dtype(
      return kv_cache_dtype, torch.bfloat16
  
  
@@ -127,20 +130,21 @@ index 26ce564c72..399fbd148f 100644
 +    return pattern[c4a_idx] == "S"
 +
 +
-+def _validate_index_cache_ubatching(skip_topk: bool, use_ubatching: bool) -> None:
-+    """Reject IndexCache under DBO, where the shared top-k buffer is unsafe."""
++def _validate_index_cache_ubatching(skip_topk: bool, use_ubatching: bool) -> bool:
++    """Disable IndexCache under DBO/ubatching and fall back to the full indexer."""
 +    if skip_topk and use_ubatching:
-+        raise NotImplementedError(
-+            "DeepSeek-V4 IndexCache does not support DBO/ubatching: the shared "
-+            "top-k buffer is not partitioned per ubatch. Set index_topk_freq=1 "
-+            "or disable ubatching."
++        logger.warning_once(
++            "DeepSeek-V4 IndexCache is disabled under DBO/ubatching; "
++            "falling back to the full indexer and keeping DBO/ubatching enabled."
 +        )
++        return False
++    return skip_topk
 +
 +
  class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
      """DeepseekV4 MLA attention layer.
  
-@@ -406,6 +469,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -406,6 +470,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          self.topk_indices_buffer = topk_indices_buffer
  
          self.indexer = None
@@ -153,7 +157,7 @@ index 26ce564c72..399fbd148f 100644
 +        self.skip_topk = _resolve_skip_topk(
 +            config, layer_id, local_start_layer, local_end_layer
 +        )
-+        _validate_index_cache_ubatching(
++        self.skip_topk = _validate_index_cache_ubatching(
 +            self.skip_topk, vllm_config.parallel_config.use_ubatching
 +        )
 +        if self.skip_topk:
@@ -164,7 +168,7 @@ index 26ce564c72..399fbd148f 100644
          if self.compress_ratio == 4:
              # Only C4A uses sparse attention and hence has indexer.
              # aux_stream_list[2] is free here (outer GEMMs joined) for the inner
-@@ -707,6 +787,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -707,6 +788,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          index_q_scale: torch.Tensor | None = None
          index_weights_out: torch.Tensor | None = None
  
@@ -176,7 +180,7 @@ index 26ce564c72..399fbd148f 100644
          # Keep Q projection and KV insertion on the default stream. The indexer
          # and MLA compressor use aux streams 0 and 1; aux 2 is internal to the
          # indexer.
-@@ -817,7 +902,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -817,7 +903,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
  
              aux_fns[0] = compressor_kv_score
  

@@ -4,9 +4,9 @@
 
 ``_resolve_skip_topk`` and ``_validate_index_cache_ubatching`` are pure Python:
 they decide whether a C4A layer reuses the preceding full C4A layer's top-k
-buffer and reject DBO/ubatching. Only the forward skip needs hardware, so this
-module runs on CPU against the applied ``third_party/vllm`` tree that the
-patch series produces.
+buffer, and fall back to the full indexer under DBO/ubatching. Only the forward
+skip needs hardware, so this module runs on CPU against the applied
+``third_party/vllm`` tree that the patch series produces.
 
 These cases are written for the MUSA series and live in the vLLM-MUSA
 repository; run them with ``tools/run_applied_tests.py`` and
@@ -127,14 +127,13 @@ def test_pattern_ignores_trailing_layers_beyond_num_hidden_layers():
     assert resolve(config, 4) is False
 
 
-def test_ubatching_rejects_the_shared_buffer():
-    with pytest.raises(NotImplementedError, match="DBO/ubatching"):
-        _validate_index_cache_ubatching(True, True)
+def test_ubatching_falls_back_to_full_indexer():
+    assert _validate_index_cache_ubatching(True, True) is False
 
 
 def test_ubatching_allows_full_layers_and_plain_runs():
-    _validate_index_cache_ubatching(False, True)
-    _validate_index_cache_ubatching(True, False)
+    assert _validate_index_cache_ubatching(False, True) is False
+    assert _validate_index_cache_ubatching(True, False) is True
 
 
 def test_forward_skip_call_sites_survive_in_the_applied_module():
