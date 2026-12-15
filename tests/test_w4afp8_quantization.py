@@ -900,7 +900,7 @@ def test_masked_workspace_handles_large_topk_exceeding_128(
     assert calls[-1][0][0][0].shape == (experts, 128, intermediate)
 
 
-def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
+def test_large_ragged_prefill_uses_atomic_free_routing_and_policy_owned_m256(
     implementation,
     stubbed_kernel_entrypoint,
     monkeypatch,
@@ -929,11 +929,19 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
     assert "_assign_expert_rows" not in launch_grids
     assert [options["alignment_m"] for _, options in calls] == [128, 128]
 
-    # MusaW4AFp8MoEMethod selects M256 from 1,024 tokens upward across DSV4.1 EP widths.
+    # MusaW4AFp8MoEMethod delegates ragged_alignment=None so packed_fp8_policy
+    # owns the M256 schedule from 1,024 tokens upward across DSV4.1 EP widths.
+    received_kwargs: list[dict] = []
+
+    def spy_w4afp8_moe(*args, **kwargs):
+        received_kwargs.append(dict(kwargs))
+        return run(*args, **kwargs)
+
     for ep_experts in (48, 96):
         calls.clear()
+        received_kwargs.clear()
         fake_module = ModuleType("vllm_musa.kernels.packed_fp8_moe")
-        fake_module.w4afp8_moe = run
+        fake_module.w4afp8_moe = spy_w4afp8_moe
         monkeypatch.setitem(
             sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module
         )
@@ -960,15 +968,18 @@ def test_large_ragged_prefill_uses_atomic_free_routing_and_method_owned_m256(
             torch.full((tokens, topk), 1.0 / topk),
             torch.zeros(tokens, topk, dtype=torch.int32),
         )
+        assert received_kwargs[-1].get("ragged_alignment") is None
         assert [options["alignment_m"] for _, options in calls] == [256, 256]
 
     calls.clear()
+    received_kwargs.clear()
     method.apply(
         layer,
         torch.empty(1023, hidden, dtype=torch.bfloat16),
         torch.full((1023, topk), 1.0 / topk),
         torch.zeros(1023, topk, dtype=torch.int32),
     )
+    assert received_kwargs[-1].get("ragged_alignment") is None
     assert [options["alignment_m"] for _, options in calls] == [128, 128]
 
 

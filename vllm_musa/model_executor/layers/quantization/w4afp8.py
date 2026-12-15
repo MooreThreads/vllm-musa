@@ -22,16 +22,6 @@ from vllm.models.deepseek_v4.quant_config import DeepseekV4FP8Config
 
 logger = init_logger(__name__)
 
-# On MTT S5000, MATE S4FP8's M256 ragged MUBIN schedule (n_split=True) beats M128
-# from 1,024 prefill tokens upward on DeepSeek-V4.1 across supported EP widths
-# (384 // ep local experts, 2304 intermediate, 5120 hidden, top-6).
-_DSV41_TOTAL_EXPERTS = 384
-_DSV41_SUPPORTED_EP_SIZES = (1, 2, 4, 8)
-_DSV41_EP8_DOUBLED_INTERMEDIATE = 2 * 2304
-_DSV41_EP8_HIDDEN = 5120
-_DSV41_EP8_TOPK = 6
-_DSV41_EP8_RAGGED_M256_MIN_TOKENS = 1024
-
 
 class MusaW4AFp8Config(DeepseekV4FP8Config):
     """Packed signed INT4 experts alongside native DeepSeek FP8 linears."""
@@ -168,24 +158,6 @@ class MusaW4AFp8MoEMethod(FusedMoEMethodBase):
 
         if layer.apply_router_weight_on_input:
             raise NotImplementedError("W4AFP8 router weights must apply to the output")
-        ragged_alignment = None
-        local_experts = layer.w13_weight.shape[0]
-        resolved_total = (
-            layer.expert_map.numel()
-            if layer.expert_map is not None
-            else _DSV41_TOTAL_EXPERTS
-        )
-        if (
-            x.shape[0] >= _DSV41_EP8_RAGGED_M256_MIN_TOKENS
-            and x.shape[1] == _DSV41_EP8_HIDDEN
-            and local_experts > 0
-            and resolved_total == _DSV41_TOTAL_EXPERTS
-            and resolved_total % local_experts == 0
-            and resolved_total // local_experts in _DSV41_SUPPORTED_EP_SIZES
-            and layer.w13_weight.shape[1] == _DSV41_EP8_DOUBLED_INTERMEDIATE
-            and topk_ids.shape[1] == _DSV41_EP8_TOPK
-        ):
-            ragged_alignment = 256
         return w4afp8_moe(
             x,
             layer.w13_weight,
@@ -196,5 +168,4 @@ class MusaW4AFp8MoEMethod(FusedMoEMethodBase):
             topk_ids,
             layer.expert_map,
             swiglu_limit=self.moe.swiglu_limit,
-            ragged_alignment=ragged_alignment,
         )

@@ -426,6 +426,8 @@ def test_dsv41_ep8_m256_prefill_and_zero_dummy_expert0(routing):
             ragged_alignment=128,
         )
         torch.testing.assert_close(actual.cpu(), baseline_m128.cpu(), rtol=0, atol=0)
+    # 6-expert BF16 accumulation at K=5120/2304 reaches 0.0117 max abs diff vs CPU
+    # FP32-summed reference (identical on M128 and M256; p99.99 = 0.0068).
     torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.012)
 
 

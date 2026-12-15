@@ -23,7 +23,7 @@ class _FakeTensor:
     def __init__(
         self,
         shape: tuple[int, ...],
-        dtype: str,
+        dtype: str = "int32",
         *,
         strides: tuple[int, ...] | None = None,
         values: tuple[int, ...] | None = None,
@@ -80,25 +80,27 @@ class _FakeTensor:
             assert self.ndim == 2
             r_start, r_stop, r_step = rows.indices(self.shape[0])
             c_start, c_stop, c_step = columns.indices(self.shape[1])
-            assert (r_start, r_step, c_start, c_step) == (0, 1, 0, 1)
+            assert (r_step, c_step) == (1, 1)
             values = (
                 None
                 if self._values is None
                 else tuple(
                     self._values[r * self.shape[1] + c]
-                    for r in range(r_stop)
-                    for c in range(c_stop)
+                    for r in range(r_start, r_stop)
+                    for c in range(c_start, c_stop)
                 )
             )
             view = _FakeTensor(
-                (r_stop, c_stop),
+                (r_stop - r_start, c_stop - c_start),
                 self.dtype,
                 strides=self._strides,
                 values=values,
                 device=self.device,
             )
             view.base = self.base
-            view._offset = self._offset
+            view._offset = (
+                self._offset + r_start * self._strides[0] + c_start * self._strides[1]
+            )
             return view
         if not isinstance(index, slice):
             raise TypeError("host tensor fixture supports leading-axis slices only")
@@ -155,8 +157,26 @@ class _FakeTensor:
         return view
 
     def tolist(self) -> list:
-        assert self.ndim == 1 and self._values is not None
-        return list(self._values)
+        assert self._values is not None
+        if self.ndim == 1:
+            return list(self._values)
+        assert self.ndim == 2
+        cols = self.shape[1]
+        return [
+            list(self._values[r * cols : (r + 1) * cols]) for r in range(self.shape[0])
+        ]
+
+    def clamp(self, *, min: int | None = None, max: int | None = None) -> _FakeTensor:
+        assert self._values is not None
+        clamped = [
+            min
+            if min is not None and value < min
+            else (max if max is not None and value > max else value)
+            for value in self._values
+        ]
+        return _FakeTensor(
+            self.shape, self.dtype, values=tuple(clamped), device=self.device
+        )
 
     def fill_(self, value: int) -> _FakeTensor:
         self.filled_value = value
@@ -169,11 +189,12 @@ class _FakeTensor:
 
     def __sub__(self, other: _FakeTensor) -> _FakeTensor:
         assert self.shape == other.shape and self.device == other.device
+        assert self._values is not None and other._values is not None
         return _FakeTensor(
             self.shape,
             self.dtype,
             values=tuple(
-                left - right for left, right in zip(self.tolist(), other.tolist())
+                left - right for left, right in zip(self._values, other._values)
             ),
             device=self.device,
         )
@@ -244,11 +265,12 @@ def _searchsorted(
     boundaries: _FakeTensor, values: _FakeTensor, *, right: bool = False
 ) -> _FakeTensor:
     assert boundaries.device == values.device
+    assert boundaries._values is not None and values._values is not None
     search = bisect_right if right else bisect_left
     return _FakeTensor(
         values.shape,
         "int64",
-        values=tuple(search(boundaries.tolist(), value) for value in values.tolist()),
+        values=tuple(search(boundaries._values, value) for value in values._values),
         device=values.device,
     )
 

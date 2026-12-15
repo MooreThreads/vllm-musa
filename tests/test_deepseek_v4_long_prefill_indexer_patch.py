@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import ast
 import sys
-from bisect import bisect_left, bisect_right
-from math import prod
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+from tests.test_sparse_mqa_candidates import _FakeTensor, _searchsorted
 from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,151 +95,6 @@ def test_long_prefill_logits_budget_is_exported() -> None:
     assert "def deepseek_v4_long_prefill_tp_partition_min_seq_len() -> int:" in policy
     assert "deepseek_v4_long_prefill_logits_budget_mb" in init
     assert "deepseek_v4_long_prefill_tp_partition_min_seq_len" in init
-
-
-class _FakeTensor:
-    def __init__(
-        self,
-        shape: tuple[int, ...],
-        dtype: str = "int32",
-        *,
-        values: tuple[int, ...] | None = None,
-        device: str = "musa",
-    ) -> None:
-        self.shape = shape
-        self.ndim = len(shape)
-        self.dtype = dtype
-        self.device = device
-        self._values = values
-
-    def numel(self) -> int:
-        return prod(self.shape)
-
-    def contiguous(self) -> _FakeTensor:
-        return self
-
-    def to(self, dtype: str) -> _FakeTensor:
-        if dtype == self.dtype:
-            return self
-        return _FakeTensor(self.shape, dtype, values=self._values, device=self.device)
-
-    def reshape(self, *shape: int) -> _FakeTensor:
-        if -1 in shape:
-            known = prod(d for d in shape if d != -1)
-            shape = tuple(self.numel() // known if d == -1 else d for d in shape)
-        return _FakeTensor(shape, self.dtype, values=self._values, device=self.device)
-
-    def unsqueeze(self, axis: int) -> _FakeTensor:
-        if axis < 0:
-            axis += self.ndim + 1
-        shape = (*self.shape[:axis], 1, *self.shape[axis:])
-        return _FakeTensor(shape, self.dtype, values=self._values, device=self.device)
-
-    def expand(self, *sizes: int) -> _FakeTensor:
-        resolved = tuple(
-            cur if size == -1 else size for cur, size in zip(self.shape, sizes)
-        )
-        return _FakeTensor(resolved, self.dtype, device=self.device)
-
-    def clamp(self, *, min: int | None = None, max: int | None = None) -> _FakeTensor:
-        assert self._values is not None
-        clamped = []
-        for value in self._values:
-            if min is not None and value < min:
-                value = min
-            if max is not None and value > max:
-                value = max
-            clamped.append(value)
-        return _FakeTensor(
-            self.shape, self.dtype, values=tuple(clamped), device=self.device
-        )
-
-    def tolist(self) -> list[int]:
-        assert self._values is not None
-        if self.ndim == 1:
-            return list(self._values)
-        assert self.ndim == 2
-        cols = self.shape[1]
-        return [
-            list(self._values[r * cols : (r + 1) * cols]) for r in range(self.shape[0])
-        ]
-
-    def __sub__(self, other: _FakeTensor) -> _FakeTensor:
-        assert self.shape == other.shape and self._values is not None
-        assert other._values is not None
-        return _FakeTensor(
-            self.shape,
-            self.dtype,
-            values=tuple(a - b for a, b in zip(self._values, other._values)),
-            device=self.device,
-        )
-
-    def index_select(self, dim: int, index: _FakeTensor) -> _FakeTensor:
-        assert dim == 0 and index.ndim == 1 and index._values is not None
-        assert self._values is not None
-        width = prod(self.shape[1:])
-        values = tuple(
-            v
-            for row in index._values
-            for v in self._values[row * width : (row + 1) * width]
-        )
-        return _FakeTensor(
-            (len(index._values), *self.shape[1:]),
-            self.dtype,
-            values=values,
-            device=self.device,
-        )
-
-    def __getitem__(self, index: slice | tuple[slice, slice]) -> _FakeTensor:
-        if isinstance(index, tuple):
-            rows, cols = index
-            assert self.ndim == 2
-            r_start, r_stop, r_step = rows.indices(self.shape[0])
-            c_start, c_stop, c_step = cols.indices(self.shape[1])
-            assert (r_step, c_step) == (1, 1)
-            values = (
-                None
-                if self._values is None
-                else tuple(
-                    self._values[r * self.shape[1] + c]
-                    for r in range(r_start, r_stop)
-                    for c in range(c_start, c_stop)
-                )
-            )
-            return _FakeTensor(
-                (r_stop - r_start, c_stop - c_start),
-                self.dtype,
-                values=values,
-                device=self.device,
-            )
-        assert isinstance(index, slice)
-        start, stop, step = index.indices(self.shape[0])
-        assert step == 1
-        width = prod(self.shape[1:])
-        values = (
-            None
-            if self._values is None
-            else tuple(self._values[start * width : stop * width])
-        )
-        return _FakeTensor(
-            (stop - start, *self.shape[1:]),
-            self.dtype,
-            values=values,
-            device=self.device,
-        )
-
-
-def _searchsorted(
-    boundaries: _FakeTensor, values: _FakeTensor, *, right: bool = False
-) -> _FakeTensor:
-    assert boundaries._values is not None and values._values is not None
-    search = bisect_right if right else bisect_left
-    return _FakeTensor(
-        values.shape,
-        "int64",
-        values=tuple(search(boundaries._values, v) for v in values._values),
-        device=values.device,
-    )
 
 
 def test_materialized_prefill_multi_request_boundary_rebases_to_next_request(
