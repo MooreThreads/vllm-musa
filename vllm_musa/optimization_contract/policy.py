@@ -10,6 +10,7 @@ consumer.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -167,6 +168,27 @@ def deepseek_v41_indexer_context_threshold(vllm_config: Any) -> int:
 def prefers_feature(vllm_config: Any, feature: OptimizationFeature) -> bool:
     """Return whether a config's frozen contract prefers ``feature``."""
     return resolve_optimization_contract(vllm_config).prefers(feature)
+
+
+def select_masked_fp8_quant(moe_config: Any, default: Callable) -> Callable:
+    """Bind the DeepEP LL activation quantizer once per expert layer."""
+    if not moe_config.use_deepep_ll_kernels:
+        return default
+
+    from vllm.config import get_current_vllm_config_or_none
+
+    config = get_current_vllm_config_or_none()
+    if (
+        config is not None
+        and config.kernel_config.enable_moe_masked_fp8_row_split
+        and prefers_feature(config, OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
+    ):
+        from vllm_musa.model_executor.layers.fused_moe.masked_quant import (
+            row_split_masked_silu_mul_quant,
+        )
+
+        return row_split_masked_silu_mul_quant
+    return default
 
 
 def per_expert_fp8_gemm_token_threshold() -> int | None:

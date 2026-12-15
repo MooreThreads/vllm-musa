@@ -141,9 +141,11 @@ def test_forward_skip_call_sites_survive_in_the_applied_module():
     # disappears in a rebase; pin every call site by count, so deleting the
     # guard call or one of the two forward gates fails this case.
     source = Path(attention_module.__file__).read_text()
-    # One assignment in __init__, one DBO-guard definition plus one call, the
-    # logging branch plus the eager forward gate, and the parallel-input gate.
+    # One resolve assignment and one fallback assignment in __init__, one
+    # DBO-guard definition plus one call, the logging branch plus the eager
+    # forward gate, and the parallel-input gate.
     assert source.count("self.skip_topk = _resolve_skip_topk(") == 1
+    assert source.count("self.skip_topk = _validate_index_cache_ubatching(") == 1
     assert source.count("_validate_index_cache_ubatching(") == 2
     assert source.count("if self.skip_topk:") == 2
     assert source.count("if self.indexer is not None and not self.skip_topk:") == 1

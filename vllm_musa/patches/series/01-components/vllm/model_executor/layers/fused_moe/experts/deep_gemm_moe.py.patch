@@ -6,11 +6,11 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch
 ---
- .../layers/fused_moe/experts/deep_gemm_moe.py | 61 ++++++++++++++-----
- 1 file changed, 47 insertions(+), 14 deletions(-)
+ .../layers/fused_moe/experts/deep_gemm_moe.py | 70 ++++++++++++++-----
+ 1 file changed, 54 insertions(+), 16 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-index 0eef7a8335..799dec7046 100644
+index 0eef7a8335..23dd3a1f64 100644
 --- a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
 @@ -371,6 +371,10 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
@@ -32,7 +32,7 @@ index 0eef7a8335..799dec7046 100644
          )
          assert a1q.size(0) == M_sum
  
-@@ -402,13 +407,28 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+@@ -402,34 +407,67 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
          # under cudagraph replay.
          with mk_alignment_scope(align_used):
              mm1_out = _resize_cache(workspace2, (M_sum, N))
@@ -68,7 +68,21 @@ index 0eef7a8335..799dec7046 100644
  
              activation_out_dim = self.adjust_N_for_activation(N, activation)
              quant_out = _resize_cache(
-@@ -423,13 +443,26 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+                 workspace13.view(dtype=torch.float8_e4m3fn), (M_sum, activation_out_dim)
+             )
++            expert_ends = grouped_layout if use_psum_layout else None
++            if use_per_expert and self.moe_config.ep_size > 1:
++                # Both MATE GEMMs consume the aligned prefix. Quantize the
++                # same span without synchronizing its length to the host.
++                expert_ends = grouped_layout.sum(dim=0, keepdim=True, dtype=torch.int32)
+             a2q, a2q_scale = self._act_mul_quant(
+                 input=mm1_out.view(-1, N),
+                 output=quant_out,
+                 activation=activation,
+-                expert_ends=grouped_layout if use_psum_layout else None,
+-                expert_alignment=align_used if use_psum_layout else 0,
++                expert_ends=expert_ends,
++                expert_alignment=align_used if expert_ends is not None else 0,
              )
  
              mm2_out = _resize_cache(workspace2, (M_sum, K))
