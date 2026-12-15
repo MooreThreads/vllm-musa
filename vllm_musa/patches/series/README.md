@@ -128,6 +128,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch` | `01-components` | Bind the masked activation quantizer when constructing DeepEP LL experts. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | Dispatch eligible large-M gate/up and down projections using aligned per-expert row counts. |
+| `01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch` | `01-components` | MUSA prefill-scale fused SiLU+FP8 group-quant dispatch for refined TP block shapes |
 | `01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/fused_moe.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/routed_experts.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/routed_experts.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/router/gate_linear.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/router/gate_linear.py` |
