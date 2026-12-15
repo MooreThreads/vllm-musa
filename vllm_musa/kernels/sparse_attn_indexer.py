@@ -684,13 +684,15 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     *,
     topk_backend: str = "auto",
 ) -> bool:
+    num_reqs = int(chunk.num_reqs)
+    local_cu_seq_lens = getattr(chunk, "local_cu_seq_lens", None)
     if (
         mode
         not in (
             ExactIndexerMaterializationMode.STANDARD,
             ExactIndexerMaterializationMode.DEEPSEEK_V4,
         )
-        or int(chunk.num_reqs) != 1
+        or num_reqs <= 0
     ):
         return False
 
@@ -704,15 +706,60 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     if block_size != 64:
         return False
 
+    block_table = getattr(chunk, "block_table", None)
+    if (
+        block_table is None
+        or block_table.ndim != 2
+        or int(block_table.shape[0]) < num_reqs
+        or (
+            num_reqs > 1
+            and local_cu_seq_lens is not None
+            and local_cu_seq_lens is not chunk.cu_seq_lens
+        )
+    ):
+        return False
+
     is_deepseek_v4_mode = mode is ExactIndexerMaterializationMode.DEEPSEEK_V4
+    page_capacity = int(chunk.block_table.shape[1]) * block_size
+    if page_capacity <= 0:
+        return False
+    raw_total_seq_lens = total_seq_lens
+    if num_reqs > 1:
+        total_seq_lens = min(raw_total_seq_lens, page_capacity)
     # MUSA: paged-MQA must see live compressed pages, not max_model_len.
     needed_src_pages = (total_seq_lens + block_size - 1) // block_size
-    paged_block_table = chunk.block_table[:1, : max(1, needed_src_pages)].contiguous()
-
-    row_starts = chunk.cu_seqlen_ks[:rows].clamp(min=0, max=total_seq_lens).contiguous()
-    row_ends = chunk.cu_seqlen_ke[:rows].clamp(min=0, max=total_seq_lens).contiguous()
-    # Paged-MQA logits use absolute prefix coordinates; row_starts is applied
-    # below via window-local top-k selection over [row_starts, row_ends).
+    if num_reqs == 1:
+        paged_block_table = chunk.block_table[
+            :1, : max(1, needed_src_pages)
+        ].contiguous()
+        req_ids = None
+        row_starts = (
+            chunk.cu_seqlen_ks[:rows].clamp(min=0, max=total_seq_lens).contiguous()
+        )
+        row_ends = (
+            chunk.cu_seqlen_ke[:rows].clamp(min=0, max=total_seq_lens).contiguous()
+        )
+    else:
+        paged_block_table = chunk.block_table[
+            :num_reqs, : max(1, needed_src_pages)
+        ].contiguous()
+        cumulative = chunk.cu_seq_lens[: num_reqs + 1]
+        raw_starts = (
+            chunk.cu_seqlen_ks[:rows].clamp(min=0, max=raw_total_seq_lens).contiguous()
+        )
+        raw_ends = (
+            chunk.cu_seqlen_ke[:rows].clamp(min=0, max=raw_total_seq_lens).contiguous()
+        )
+        req_ids = torch.searchsorted(cumulative[1:], raw_starts, right=True).clamp(
+            min=0, max=num_reqs - 1
+        )
+        req_bases = cumulative.index_select(0, req_ids)
+        row_starts = (
+            (raw_starts - req_bases).clamp(min=0, max=total_seq_lens).contiguous()
+        )
+        row_ends = (raw_ends - req_bases).clamp(min=0, max=total_seq_lens).contiguous()
+    # Paged-MQA logits use absolute prefix coordinates per request; row_starts
+    # is applied below via window-local top-k selection over [row_starts, row_ends).
     context_lens = row_ends.reshape(rows, 1).contiguous()
     if context_lens.dtype != torch.int32:
         context_lens = context_lens.to(torch.int32)
@@ -723,6 +770,7 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     work_starts = row_starts
     work_ends = row_ends
     work_context_lens = context_lens
+    work_req_ids = req_ids
     work_output = topk_indices[:rows, :topk]
     work_rows = rows
     tp_group = get_tp_group()
@@ -738,7 +786,7 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
         is_deepseek_v4_mode
         and not row_sharded
         and tp_world_size > 1
-        and total_seq_lens > deepseek_v4_long_prefill_tp_partition_min_seq_len()
+        and raw_total_seq_lens > deepseek_v4_long_prefill_tp_partition_min_seq_len()
     )
     tp_rows_per_rank = 0
     if tp_partition_rows:
@@ -774,6 +822,8 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
         work_starts = _musa_slice_and_pad_rows(row_starts)
         work_ends = _musa_slice_and_pad_rows(row_ends)
         work_context_lens = _musa_slice_and_pad_rows(context_lens)
+        if req_ids is not None:
+            work_req_ids = _musa_slice_and_pad_rows(req_ids)
         work_output = torch.empty(
             tp_rows_per_rank,
             topk,
@@ -801,7 +851,7 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
         total_seq_lens,
         mode=mode,
     )
-    if is_deepseek_v4_mode and total_seq_lens > 4096:
+    if is_deepseek_v4_mode and raw_total_seq_lens > 4096:
         logger.info_once(
             "Using bounded MUSA DeepSeek-V4 materialized indexer prefill "
             "for %d compressed keys (%d query rows per logits tile, "
@@ -812,6 +862,8 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
             work_rows,
         )
     windows_start_at_zero = _musa_indexer_windows_start_at_zero(work_starts, topk)
+    if work_req_ids is not None:
+        paged_block_table = paged_block_table.index_select(0, work_req_ids).contiguous()
 
     def _musa_fill_chunk_from_logits(
         logits: torch.Tensor,
@@ -889,12 +941,17 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
                 )
                 if schedules is not None:
                     schedules[tile] = schedule_meta
+            tile_table = (
+                paged_block_table[row_start:row_end].contiguous()
+                if paged_block_table.ndim == 2 and paged_block_table.shape[0] > 1
+                else paged_block_table.expand(chunk_rows, -1).contiguous()
+            )
             logits = _musa_deep_gemm.fp8_paged_mqa_logits(
                 work_q[row_start:row_end].unsqueeze(1).contiguous(),
                 kv_paged,
                 work_weights[row_start:row_end].contiguous(),
                 context_chunk,
-                paged_block_table.expand(chunk_rows, -1).contiguous(),
+                tile_table,
                 schedule_meta,
                 total_seq_lens,
                 False,
@@ -921,12 +978,17 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
                 block_size,
                 _vllm_deep_gemm.get_num_sms(),
             )
+            tile_table = (
+                paged_block_table[row_start:row_end].contiguous()
+                if paged_block_table.ndim == 2 and paged_block_table.shape[0] > 1
+                else paged_block_table.expand(chunk_rows, -1).contiguous()
+            )
             logits = _vllm_deep_gemm.fp8_fp4_paged_mqa_logits(
                 (work_q[row_start:row_end].unsqueeze(1).contiguous(), None),
                 kv_paged,
                 work_weights[row_start:row_end].contiguous(),
                 context_chunk,
-                paged_block_table.expand(chunk_rows, -1).contiguous(),
+                tile_table,
                 schedule_metadata=schedule_meta,
                 max_model_len=total_seq_lens,
                 clean_logits=False,

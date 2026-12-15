@@ -361,20 +361,20 @@ def test_swa_only_pack8_routes_aligned_single_request_to_mate(
     assert torch.all(out[:, :8, :] == 4.0)
     assert torch.all(out[:, 8:, :] == -5.0)
 
-    # Unaligned sequence lengths or prefix-cached chunks (kv.shape[0] != q.shape[0])
-    # fail closed so the caller falls through to MATE direct-out sparse prefill.
+    # Invalid shapes (e.g. kv shorter than q or mismatched kv_group) fail closed
+    # so the caller falls through to MATE direct-out sparse prefill.
     assert not flashmla.maybe_flash_mla_swa_only_prefill_pack8(
-        q=torch.ones((12, 64, 512), dtype=torch.bfloat16),
+        q=q,
         kv=torch.ones((12, 1, 512), dtype=torch.bfloat16),
         sm_scale=0.125,
         attn_sink=sink,
-        out=torch.empty((12, 64, 512), dtype=torch.bfloat16),
+        out=out,
         local_heads=8,
         causal_window=128,
     )
     assert not flashmla.maybe_flash_mla_swa_only_prefill_pack8(
         q=q,
-        kv=torch.ones((24, 1, 512), dtype=torch.bfloat16),
+        kv=torch.ones((16, 2, 512), dtype=torch.bfloat16),
         sm_scale=0.125,
         attn_sink=sink,
         out=out,

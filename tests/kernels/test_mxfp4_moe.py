@@ -197,7 +197,7 @@ def test_mxfp4_masked_workspace_uses_tight_policy_capacity():
     views = kernel._masked_workspace(
         manager, device, experts=48, topk=6, hidden=512, intermediate=256, fp4=True
     )
-    expected_capacity = _masked_capacity(_max_masked_routes(48), 48)
+    expected_capacity = _masked_capacity(_max_masked_routes(48, fp4=True), 48, fp4=True)
     assert expected_capacity == 384
     assert views[4].numel() == 48 * expected_capacity
     assert views[5].numel() == 48 * expected_capacity * 512

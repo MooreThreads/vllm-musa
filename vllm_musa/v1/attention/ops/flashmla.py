@@ -724,6 +724,128 @@ def _flash_mla_sparse_fwd_direct_out(
     return out, max_logits, lse
 
 
+def _build_pack8_swa_continuation_inputs(
+    q_len: int,
+    kv_len: int,
+    causal_window: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build per-pack ``(indices, topk_length, row_masks)`` for SWA continuation.
+
+    Query rows ``0..q_len-1`` sit at KV coordinates ``prefix_w..prefix_w+q_len-1``
+    where ``prefix_w = kv_len - q_len > 0``; tail padding rows ``q_len..padded_q_len-1``
+    have zero row-mask bits so they never read valid keys.
+    """
+    pack_s = 8
+    padded_q_len = round_up(q_len, pack_s)
+    packed_seq = padded_q_len // pack_s
+    prefix_w = kv_len - q_len
+    max_pack_k = min(kv_len, causal_window + pack_s - 1)
+    topk = max(64, round_up(max_pack_k, 64))
+
+    pack_ids = torch.arange(packed_seq, dtype=torch.int32, device=device)
+    pack_q_starts = pack_ids * pack_s
+    pack_q_ends = torch.clamp(pack_q_starts + pack_s - 1, max=q_len - 1)
+
+    pack_kv_starts = torch.clamp(
+        prefix_w + pack_q_starts - (causal_window - 1),
+        min=0,
+    )
+    pack_kv_ends = torch.clamp(prefix_w + pack_q_ends, min=0, max=kv_len - 1)
+    topk_length = torch.clamp(pack_kv_ends - pack_kv_starts + 1, min=0, max=topk)
+
+    offsets = torch.arange(topk, dtype=torch.int32, device=device)
+    kv_pos = pack_kv_starts[:, None] + offsets[None, :]
+    valid_col = offsets[None, :] < topk_length[:, None]
+    indices_2d = torch.where(
+        valid_col,
+        kv_pos,
+        torch.full_like(kv_pos, -1),
+    )
+
+    row_j = torch.arange(pack_s, dtype=torch.int32, device=device)
+    q_idx = pack_q_starts[:, None, None] + row_j[None, :, None]
+    row_kv_pos = prefix_w + q_idx
+    kv_3d = kv_pos[:, None, :]
+    bit_valid = (
+        valid_col[:, None, :]
+        & (q_idx < q_len)
+        & (kv_3d <= row_kv_pos)
+        & (kv_3d >= row_kv_pos - (causal_window - 1))
+    )
+    bit_weights = (1 << row_j).to(torch.int32)[None, :, None]
+    row_masks_2d = (bit_valid.to(torch.int32) * bit_weights).sum(
+        dim=1, dtype=torch.int32
+    )
+    return (
+        indices_2d[:, None, :].contiguous(),
+        topk_length.contiguous(),
+        row_masks_2d[:, None, :].contiguous(),
+    )
+
+
+def _run_pack8_single_request_swa(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    sm_scale: float,
+    sink_local: torch.Tensor | None,
+    out: torch.Tensor,
+    *,
+    local_heads: int,
+    causal_window: int,
+    kv_len: int,
+) -> None:
+    assert _mate_sparse_pack8_fwd is not None
+    q_len = int(q.shape[0])
+    pad_q = (-q_len) % 8
+    q_local = q[:, :local_heads, :].contiguous()
+    if pad_q > 0:
+        padded_q = torch.zeros(
+            (q_len + pad_q, local_heads, 512),
+            dtype=q.dtype,
+            device=q.device,
+        )
+        padded_q[:q_len].copy_(q_local)
+        q_local = padded_q
+
+    if kv_len == q_len:
+        if pad_q > 0:
+            kv_contig = torch.zeros(
+                (q_len + pad_q, 1, 512),
+                dtype=kv.dtype,
+                device=kv.device,
+            )
+            kv_contig[:q_len].copy_(kv[:q_len])
+        else:
+            kv_contig = kv[:q_len].contiguous()
+        indices = None
+        topk_length = None
+        row_masks = None
+    else:
+        kv_contig = kv[:kv_len].contiguous()
+        indices, topk_length, row_masks = _build_pack8_swa_continuation_inputs(
+            q_len=q_len,
+            kv_len=kv_len,
+            causal_window=causal_window,
+            device=q.device,
+        )
+
+    result, _, _ = _mate_sparse_pack8_fwd(
+        q=q_local,
+        kv=kv_contig,
+        indices=indices,
+        topk_length=topk_length,
+        row_masks=row_masks,
+        sm_scale=sm_scale,
+        d_v=512,
+        attn_sink=sink_local,
+        causal_window=causal_window,
+        compressed_kv_len=0,
+        compress_ratio=1,
+    )
+    out[:, :local_heads, :].copy_(result[:q_len])
+
+
 def maybe_flash_mla_swa_only_prefill_pack8(
     q: torch.Tensor,
     kv: torch.Tensor,
@@ -733,16 +855,19 @@ def maybe_flash_mla_swa_only_prefill_pack8(
     *,
     local_heads: int,
     causal_window: int,
+    query_lens: list[int] | tuple[int, ...] | None = None,
+    kv_lens: list[int] | tuple[int, ...] | None = None,
 ) -> bool:
-    """Run MATE's H=8 sequence-pack prefill on single-request initial SWA chunks.
+    """Run MATE's H=8 sequence-pack prefill on SWA-only chunks.
 
     ``flash_mla_sparse_fwd_pack8`` packs 8 adjacent query tokens of 8 local
     heads into one BM64 tile without padding Q/output to 64 heads or running
-    ``combine_topk_swa_indices``. Its causal mask assumes query row ``t`` is at
-    sequence position ``t`` and ``kv`` starts at position 0, so we restrict it
-    to chunks where ``seq_len_q == seq_len_kv`` and ``seq_len_q % 8 == 0``;
-    chunked continuations and multi-request chunks return ``False`` and fall
-    through to ``flash_mla_sparse_fwd`` direct-out.
+    ``combine_topk_swa_indices``. Supports:
+    - single-request and multi-request prefill chunks (``kv`` shaped either
+      ``[kv_len, 1, 512]`` or ``[num_reqs, chunk_M, 512]``),
+    - non-multiple-of-8 query lengths via zero-padded tail rows, and
+    - chunked-prefill continuations (``kv_len > q_len``) via packed 8-bit
+      ``row_masks``.
     """
     if (
         local_heads != 8
@@ -751,12 +876,11 @@ def maybe_flash_mla_swa_only_prefill_pack8(
         or is_current_stream_capturing()
         or q.ndim != 3
         or q.shape[0] <= 0
-        or q.shape[0] % 8 != 0
         or q.shape[1] < local_heads
         or q.shape[2] != 512
         or q.dtype != torch.bfloat16
         or kv.ndim != 3
-        or kv.shape != (q.shape[0], 1, 512)
+        or kv.shape[2] != 512
         or kv.dtype != torch.bfloat16
         or kv.device != q.device
         or out.shape != q.shape
@@ -775,6 +899,31 @@ def maybe_flash_mla_swa_only_prefill_pack8(
     ):
         return False
 
+    if query_lens is None and kv_lens is None:
+        if kv.shape[1] != 1 or kv.shape[0] < q.shape[0]:
+            return False
+        req_q_lens = [int(q.shape[0])]
+        req_kv_lens = [int(kv.shape[0])]
+        batched_kv = False
+    else:
+        if query_lens is None or kv_lens is None or len(query_lens) != len(kv_lens):
+            return False
+        req_q_lens = [int(v) for v in query_lens]
+        req_kv_lens = [int(v) for v in kv_lens]
+        if not req_q_lens or sum(req_q_lens) != q.shape[0]:
+            return False
+        if len(req_q_lens) == 1 and kv.shape[1] == 1 and kv.shape[0] >= req_kv_lens[0]:
+            batched_kv = False
+        elif kv.shape[0] >= len(req_q_lens) and all(
+            0 < q_l <= kv_l <= kv.shape[1] for q_l, kv_l in zip(req_q_lens, req_kv_lens)
+        ):
+            batched_kv = True
+        else:
+            return False
+
+    if any(q_l <= 0 or kv_l < q_l for q_l, kv_l in zip(req_q_lens, req_kv_lens)):
+        return False
+
     if _mate_sparse_pack8_fwd is None:
         logger.warning_once(
             "MATE pack8 is unavailable (%s); using sparse prefill.",
@@ -782,21 +931,24 @@ def maybe_flash_mla_swa_only_prefill_pack8(
         )
         return False
 
-    q_local = q[:, :local_heads, :].contiguous()
-    kv_contig = kv.contiguous()
     sink_local = attn_sink[:local_heads].contiguous() if attn_sink is not None else None
-    result, _, _ = _mate_sparse_pack8_fwd(
-        q=q_local,
-        kv=kv_contig,
-        indices=None,
-        sm_scale=sm_scale,
-        d_v=512,
-        attn_sink=sink_local,
-        causal_window=causal_window,
-        compressed_kv_len=0,
-        compress_ratio=1,
-    )
-    out[:, :local_heads, :].copy_(result)
+    q_offset = 0
+    for req_idx, (q_len, kv_len) in enumerate(zip(req_q_lens, req_kv_lens)):
+        req_q = q[q_offset : q_offset + q_len]
+        req_out = out[q_offset : q_offset + q_len]
+        req_kv = kv[req_idx, :kv_len].unsqueeze(1) if batched_kv else kv[:kv_len]
+        _run_pack8_single_request_swa(
+            q=req_q,
+            kv=req_kv,
+            sm_scale=sm_scale,
+            sink_local=sink_local,
+            out=req_out,
+            local_heads=local_heads,
+            causal_window=causal_window,
+            kv_len=kv_len,
+        )
+        q_offset += q_len
+
     logger.info_once(
         "Using MATE flash_mla_sparse_fwd_pack8 for SWA-only prefill with 8 local heads."
     )

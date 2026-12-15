@@ -144,3 +144,152 @@ def fp8_block128_bf16_linear(
     )
     fp8_gemm_nt((quantized, scales), (weight, weight_scales), output, backend="mudnn")
     return output
+
+
+@triton.jit(do_not_specialize=["rows"])
+def _swiglu_clamp_pad_group128_quant_kernel(
+    gate_up_ptr,
+    out_q_ptr,
+    out_s_ptr,
+    rows,
+    stride_gu_row,
+    stride_q_row,
+    stride_s_row,
+    LOGICAL_K: tl.constexpr,
+    SWIGLU_LIMIT: tl.constexpr,
+    FP8_MAX: tl.constexpr,
+    QUANT_EPS: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    group = tl.program_id(1)
+    if row >= rows:
+        return
+    cols = group * 128 + tl.arange(0, 128)
+    valid = cols < LOGICAL_K
+    gate = tl.load(gate_up_ptr + row * stride_gu_row + cols, mask=valid, other=0.0).to(
+        tl.float32
+    )
+    up = tl.load(
+        gate_up_ptr + row * stride_gu_row + LOGICAL_K + cols,
+        mask=valid,
+        other=0.0,
+    ).to(tl.float32)
+    up = tl.minimum(tl.maximum(up, -SWIGLU_LIMIT), SWIGLU_LIMIT)
+    gate = tl.minimum(gate, SWIGLU_LIMIT)
+    silu = (gate / (1.0 + tl.exp(-gate))).to(tl.bfloat16).to(tl.float32)
+    act = (silu * up).to(tl.bfloat16).to(tl.float32)
+    act = tl.where(valid, act, 0.0)
+    scale = tl.maximum(tl.max(tl.abs(act), axis=0), QUANT_EPS) / FP8_MAX
+    quant = tl.clamp(act / scale, -FP8_MAX, FP8_MAX).to(tl.float8e4nv)
+    # Each block writes one 128-column group (zero-filled past LOGICAL_K).
+    tl.store(
+        out_q_ptr + row * stride_q_row + cols,
+        quant.to(out_q_ptr.dtype.element_ty, bitcast=True),
+    )
+    tl.store(out_s_ptr + row * stride_s_row + group, scale)
+
+
+def swiglu_clamp_pad_group128_quant_fp8(
+    gate_up: torch.Tensor,
+    padded_k: int,
+    swiglu_limit: float,
+    *,
+    eps: float = 1e-10,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fuse clamped SwiGLU, zero-padding to ``padded_k``, and group-128 FP8 quant."""
+    from vllm.model_executor.layers.quantization.utils.quant_utils import (
+        get_fp8_min_max,
+    )
+
+    if gate_up.ndim != 2 or gate_up.dtype != torch.bfloat16:
+        raise ValueError("Expected two-dimensional BF16 gate_up activations")
+    if gate_up.shape[1] % 2 != 0:
+        raise ValueError("Expected even gate_up width")
+    logical_k = gate_up.shape[1] // 2
+    if padded_k <= 0 or padded_k % 128 != 0 or padded_k < logical_k:
+        raise ValueError(
+            f"Expected 128-aligned padded_k >= {logical_k}, got {padded_k}"
+        )
+    rows = gate_up.shape[0]
+    num_groups = padded_k // 128
+    quantized = torch.empty(
+        (rows, padded_k), dtype=torch.float8_e4m3fn, device=gate_up.device
+    )
+    scales = torch.empty((rows, num_groups), dtype=torch.float32, device=gate_up.device)
+    if rows == 0:
+        return quantized, scales
+    if gate_up.stride(1) != 1:
+        gate_up = gate_up.contiguous()
+    _, fp8_max = get_fp8_min_max()
+    _swiglu_clamp_pad_group128_quant_kernel[(rows, num_groups)](
+        gate_up,
+        quantized,
+        scales,
+        rows,
+        gate_up.stride(0),
+        quantized.stride(0),
+        scales.stride(0),
+        LOGICAL_K=logical_k,
+        SWIGLU_LIMIT=float(swiglu_limit),
+        FP8_MAX=float(fp8_max),
+        QUANT_EPS=float(eps),
+        num_warps=4,
+    )
+    return quantized, scales
+
+
+def fp8_block128_swiglu_clamp_linear(
+    gate_up: torch.Tensor,
+    weight: torch.Tensor,
+    weight_scales: torch.Tensor,
+    swiglu_limit: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Run fused clamped-SwiGLU + pad + group128 FP8 quant + muDNN W8A8 GEMM."""
+    from mate.deep_gemm import fp8_gemm_nt
+
+    if gate_up.ndim != 2 or gate_up.dtype != torch.bfloat16:
+        raise ValueError("Expected two-dimensional BF16 gate_up activations")
+    rows = gate_up.shape[0]
+    output = torch.empty(
+        (rows, weight.shape[0]), dtype=out_dtype, device=gate_up.device
+    )
+    if rows == 0:
+        return output
+    quantized, scales = swiglu_clamp_pad_group128_quant_fp8(
+        gate_up, weight.shape[1], swiglu_limit
+    )
+    fp8_gemm_nt((quantized, scales), (weight, weight_scales), output, backend="mudnn")
+    return output
+
+
+def dequantize_fp8_block_weight_to_bf16(
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    block_size: tuple[int, int] | list[int],
+) -> torch.Tensor:
+    """Dequantize a fine-block 2D FP8 weight to contiguous BF16 once at load time."""
+    from vllm_musa.kernels.fp8_block_bf16 import _dequant
+
+    if weight.ndim != 2 or weight.dtype != torch.float8_e4m3fn:
+        raise ValueError("Expected a two-dimensional E4M3 weight")
+    if scales.ndim != 2 or scales.dtype != torch.float32:
+        raise ValueError("Expected two-dimensional FP32 block scales")
+    if len(block_size) != 2:
+        raise ValueError(f"Expected 2D weight_block_size, got {block_size!r}")
+    group_r, group_c = int(block_size[0]), int(block_size[1])
+    rows, cols = weight.shape
+    if rows <= 0 or cols <= 0 or group_r <= 0 or group_c <= 0:
+        raise ValueError("Expected positive weight and block dimensions")
+    expected_scales = (triton.cdiv(rows, group_r), triton.cdiv(cols, group_c))
+    if tuple(scales.shape) != expected_scales:
+        raise ValueError(
+            f"Expected scale shape {expected_scales} for weight {tuple(weight.shape)} "
+            f"and block_size {(group_r, group_c)}, got {tuple(scales.shape)}"
+        )
+    if 256 % group_c == 0 and weight.stride(-1) == 1 and scales.stride(-1) == 1:
+        return _dequant(weight, scales, group_r, group_c)
+    expanded = scales.repeat_interleave(group_r, dim=0)[:rows].repeat_interleave(
+        group_c, dim=1
+    )[:, :cols]
+    return (weight.to(torch.float32) * expanded).to(torch.bfloat16).contiguous()

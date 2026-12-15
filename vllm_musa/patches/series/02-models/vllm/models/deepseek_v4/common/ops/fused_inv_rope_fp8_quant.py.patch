@@ -10,7 +10,7 @@ Musa-Series: 02-models/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_qua
  1 file changed, 23 insertions(+)
 
 diff --git a/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py b/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
-index dd25c73af7..fb5b73352c 100644
+index dd25c73af7..9c19bcfd90 100644
 --- a/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
 +++ b/vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
 @@ -22,6 +22,14 @@ from vllm.triton_utils import tl, triton
@@ -32,7 +32,7 @@ index dd25c73af7..fb5b73352c 100644
          empty when quantization is disabled.
  
      """
-+    if _musa_deepseek_v4_is_musa_tensor(o):
++    if quantize and _musa_deepseek_v4_is_musa_tensor(o):
 +        from vllm_musa import _custom_ops as _musa_custom_ops
 +
 +        return _musa_custom_ops.deepseek_v4_fused_inv_rope_fp8_quant(
