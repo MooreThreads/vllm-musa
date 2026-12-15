@@ -52,6 +52,8 @@ def resolve_glm_contract(
             preferred.add(OptimizationFeature.SPARSE_MLA_SHARD_Q)
             if not execution.enable_dbo:
                 preferred.add(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
+                if execution.compilation_mode == "none":
+                    preferred.add(OptimizationFeature.SPARSE_MLA_QKV_A_ROW_SPLIT)
 
     return MusaOptimizationContract(
         model=model,

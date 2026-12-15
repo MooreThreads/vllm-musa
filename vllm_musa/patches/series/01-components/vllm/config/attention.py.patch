@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/config/attention.py
 
 Musa-Series: 01-components/vllm/config/attention.py.patch
 ---
- vllm/config/attention.py | 22 ++++++++++++++++++++++
- 1 file changed, 22 insertions(+)
+ vllm/config/attention.py | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
 
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index 67605f3c7e..97b24d0222 100644
+index 67605f3c7e..13fb1bfea7 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
-@@ -112,6 +112,19 @@ class AttentionConfig:
+@@ -112,6 +112,22 @@ class AttentionConfig:
      use_non_causal: bool = False
      """Whether to use non-causal (bidirectional) attention."""
  
@@ -29,10 +29,13 @@ index 67605f3c7e..97b24d0222 100644
 +    sparse_mla_head_major_output: bool = True
 +    """Restore ShardQ prefill rows in V projection order on MUSA."""
 +
++    sparse_mla_qkv_a_row_split: bool = True
++    """Split the Q/KV A projection by token row on eligible ShardQ prefills."""
++
      sparse_mla_force_mqa: bool = False
      """Force sparse MLA to use forward_mqa for all requests, including prefill.
      When False (default), pure prefill batches use forward_mha when implemented.
-@@ -126,6 +139,15 @@ class AttentionConfig:
+@@ -126,6 +142,15 @@ class AttentionConfig:
      for a full-length request's context-parallel shard. If None, 5 when
      `max_model_len` is at most 256K tokens, else 2."""
  

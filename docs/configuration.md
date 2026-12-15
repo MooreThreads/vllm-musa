@@ -90,6 +90,14 @@ for the V projection. Set `sparse_mla_head_major_output` to `false` in
 `--attention-config` to restore token-major storage instead. Direct peer
 writes and decode-only steps are unaffected.
 
+On GLM DSA FP8, `sparse_mla_qkv_a_row_split` defaults to `true` and splits
+the replicated Q/KV A projection across TP ranks. An all-gather
+restores token order before normalization. This requires compilation mode `NONE`
+and an active ShardQ plan covering all 4096–16384 rows of a pure prefill step.
+The row count must be divisible by the TP size. Target-model prefill with MTP
+is eligible. Mixed steps, decode, LoRA and DBO keep the full projection.
+Set the key to `false` to keep the full projection without disabling ShardQ.
+
 ## Sparse MLA FP8 layouts
 
 These `--attention-config` options default to `true` on eligible GLM-5.x DSA

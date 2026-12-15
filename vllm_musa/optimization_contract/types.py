@@ -80,6 +80,7 @@ class OptimizationFeature(str, Enum):
     SPARSE_MLA_DIRECT_V_UP = "sparse_mla.direct_v_up"
     SPARSE_MLA_PACK_DECODE_QUERY = "sparse_mla.pack_decode_query"
     SPARSE_MLA_SHARD_Q = "sparse_mla.shard_q"
+    SPARSE_MLA_QKV_A_ROW_SPLIT = "sparse_mla.qkv_a_row_split"
     PADDLEOCR_VL_ROTARY = "paddleocr_vl.rotary"
 
 

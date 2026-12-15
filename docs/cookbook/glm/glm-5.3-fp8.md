@@ -49,6 +49,13 @@ JSON object. DeepSelect and prefill schedule reuse keep their own settings.
 To compare only ShardQ output layout, keep ShardQ enabled and pass
 `--attention-config '{"sparse_mla_head_major_output": false}'` on both stages.
 
+Eligible ShardQ prefills split the Q/KV A projection across TP ranks by
+default. To disable only this split, pass
+`--attention-config '{"sparse_mla_qkv_a_row_split": false}'` on both stages.
+With compilation mode `NONE`, only pure ShardQ prefill
+steps with 4096–16384 rows divisible by the TP size qualify. This includes
+target-model prefill with MTP and `FULL_DECODE_ONLY`.
+
 The tested layout is TP8 with FP8 KV. ShardQ requires TP greater than one,
 PCP1/DCP1, and the FP8 mixed-batch kernel (fewer than 32 query heads per TP
 rank). Full mixed-batch capture is excluded. Enabling DBO does not disable
