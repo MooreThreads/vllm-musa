@@ -239,10 +239,10 @@ index c21fc15a52..4a9269478d 100644
              num_batch_tokens, dtype=torch.int32, device=DEVICE_TYPE
          ),
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index 84d4974f2e..47af854214 100644
+index 97b24d0222..b9f7e00891 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
-@@ -127,6 +127,21 @@ class AttentionConfig:
+@@ -130,6 +130,21 @@ class AttentionConfig:
      When False (default), pure prefill batches use forward_mha when implemented.
      Set to True to always use the MQA path."""
  

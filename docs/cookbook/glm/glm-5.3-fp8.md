@@ -46,6 +46,9 @@ FP8 KV and the other settings unchanged and add
 If a command already has `--attention-config`, merge the key into its existing
 JSON object. DeepSelect and prefill schedule reuse keep their own settings.
 
+To compare only ShardQ output layout, keep ShardQ enabled and pass
+`--attention-config '{"sparse_mla_head_major_output": false}'` on both stages.
+
 The tested layout is TP8 with FP8 KV. ShardQ requires TP greater than one,
 PCP1/DCP1, and the FP8 mixed-batch kernel (fewer than 32 query heads per TP
 rank). Full mixed-batch capture is excluded. Enabling DBO does not disable

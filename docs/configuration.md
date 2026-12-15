@@ -85,6 +85,11 @@ To disable only ShardQ, run `vllm serve` with
 has `--attention-config`, add the key to that JSON object. This does not change
 the top-k backend (including DeepSelect) or prefill schedule reuse.
 
+Eligible MUSA ShardQ exchanges restore the output in head-major storage
+for the V projection. Set `sparse_mla_head_major_output` to `false` in
+`--attention-config` to restore token-major storage instead. Direct peer
+writes and decode-only steps are unaffected.
+
 ## Sparse MLA FP8 layouts
 
 These `--attention-config` options default to `true` on eligible GLM-5.x DSA

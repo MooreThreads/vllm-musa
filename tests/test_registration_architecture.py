@@ -372,6 +372,13 @@ load_general_plugins()
 vllm_musa.register_out_of_tree()
 vllm_musa.register_attn_backends()
 
+from vllm.model_executor.layers.attention import mla_attention
+from vllm.v1.attention.ops import shardq
+from vllm_musa.v1.attention.ops.shardq import unshard_out
+
+assert mla_attention.unshard_out is unshard_out
+assert shardq.unshard_out is not unshard_out
+
 assert (
     AttentionBackendEnum.FLASH_ATTN.get_path()
     == "vllm_musa.v1.attention.backends.flash_attn.MUSAFlashAttentionBackend"

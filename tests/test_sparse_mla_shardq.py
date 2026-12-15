@@ -170,6 +170,27 @@ def test_variable_owner_exchange_and_inverse(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "owner,workspace",
+    [
+        (SimpleNamespace(), None),
+        (SimpleNamespace(head_major_output=False), None),
+        (SimpleNamespace(head_major_output=True), object()),
+    ],
+)
+def test_unshard_delegates_to_upstream(owner, workspace, monkeypatch):
+    from vllm.v1.attention.ops import shardq
+
+    from vllm_musa.v1.attention.ops.shardq import unshard_out
+
+    original = Mock()
+    monkeypatch.setattr(shardq, "_workspace", workspace)
+    monkeypatch.setattr(shardq, "unshard_out", original)
+    args = (object(), SimpleNamespace(attn_metadata=owner), object())
+    assert unshard_out(*args) is original.return_value
+    original.assert_called_once_with(*args)
+
+
 @pytest.mark.parametrize("decodes", range(9))
 def test_zigzag_rows_restore_upstream_chunk_boundaries(decodes):
     lengths = (509, 518)
@@ -721,8 +742,9 @@ def test_pp_shared_cut_roles(cut, readers, producer, enabled):
         (True, ["local", "incoming"], True),
     ],
 )
+@pytest.mark.parametrize("head_major", [True, False])
 def test_pp_topk_metadata_only_for_receiving_group(
-    enabled, layer_names, reads_full_topk
+    enabled, layer_names, reads_full_topk, head_major
 ):
     layers = {
         "local": SimpleNamespace(impl=SimpleNamespace()),
@@ -732,7 +754,8 @@ def test_pp_topk_metadata_only_for_receiving_group(
         use_shardq=enabled,
         layer_names=layer_names,
         vllm_config=SimpleNamespace(
-            compilation_config=SimpleNamespace(static_forward_context=layers)
+            compilation_config=SimpleNamespace(static_forward_context=layers),
+            attention_config=SimpleNamespace(sparse_mla_head_major_output=head_major),
         ),
     )
     backend = "v1/attention/backends/mla/flashmla_sparse.py"
@@ -753,6 +776,7 @@ def test_pp_topk_metadata_only_for_receiving_group(
         metadata = SimpleNamespace(shardq=step_plan)
         parent.build.return_value = metadata
         assert build(builder, 0, object()) is metadata
+    assert owner_metadata.head_major_output is (enabled and head_major)
     if reads_full_topk:
         assert owner_metadata.pp_topk_rows.tolist() == [5, 2]
     else:
@@ -1142,7 +1166,11 @@ def _pp_rank_transfer(rank, rendezvous, tp_size):
                         build=lambda *_: parent
                     ),
                 )
-                build(SimpleNamespace(reads_full_topk=True), 0, object())
+                build(
+                    SimpleNamespace(reads_full_topk=True, head_major_output=False),
+                    0,
+                    object(),
+                )
                 reader = _applied_function(
                     backend,
                     "_forward_fp8_kv_mixed_batch",
