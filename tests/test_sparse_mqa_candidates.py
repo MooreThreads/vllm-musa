@@ -8,7 +8,7 @@ from bisect import bisect_left, bisect_right
 from functools import cache
 from math import prod
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -1564,6 +1564,24 @@ def test_multi_request_prefill_routes_dense_logits_and_reuses_schedule_cache(
     )
     assert get_meta.call_count == 1
     assert paged_mqa.call_count == 2
+    # Stub a live forward_context (CUDAGraphMode.NONE) so pre-fix fallback caching
+    # would attach _musa_candidate_paged_mqa_schedules and reuse across calls.
+    sentinel_none = object()
+    live_context = SimpleNamespace(cudagraph_runtime_mode=sentinel_none)
+    fake_vllm = ModuleType("vllm")
+    fake_vllm_config = ModuleType("vllm.config")
+    fake_compilation = ModuleType("vllm.config.compilation")
+    fake_compilation.CUDAGraphMode = SimpleNamespace(NONE=sentinel_none)
+    fake_fwd_ctx = ModuleType("vllm.forward_context")
+    fake_fwd_ctx.is_forward_context_available = lambda: True
+    fake_fwd_ctx.get_forward_context = lambda: live_context
+    fake_vllm_config.compilation = fake_compilation
+    fake_vllm.config = fake_vllm_config
+    fake_vllm.forward_context = fake_fwd_ctx
+    monkeypatch.setitem(sys.modules, "vllm", fake_vllm)
+    monkeypatch.setitem(sys.modules, "vllm.config", fake_vllm_config)
+    monkeypatch.setitem(sys.modules, "vllm.config.compilation", fake_compilation)
+    monkeypatch.setitem(sys.modules, "vllm.forward_context", fake_fwd_ctx)
     # When paged_mqa_schedules is None (reuse disabled), rebuild every call.
     scoring_calls.namespace["_score_and_select_rows"](
         **scoring_calls.inputs,
@@ -1575,6 +1593,7 @@ def test_multi_request_prefill_routes_dense_logits_and_reuses_schedule_cache(
         paged_mqa_schedules=None,
         schedule_row_base=12,
     )
+    assert not hasattr(live_context, "_musa_candidate_paged_mqa_schedules")
     assert get_meta.call_count == 3
     assert paged_mqa.call_count == 4
     sub_table = paged_mqa.call_args.args[4]
