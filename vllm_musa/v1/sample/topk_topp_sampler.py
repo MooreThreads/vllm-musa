@@ -1804,6 +1804,8 @@ def install_hooks() -> None:
         topk_cls._musa_sampling_hooks_installed = True
 
     vllm_topk_topp_sampler.apply_top_k_top_p = _apply_top_k_top_p
+    vllm_worker_states.apply_top_k_top_p = _apply_top_k_top_p
+    vllm_worker_sampler.apply_top_k_top_p = _apply_top_k_top_p
 
     sample_cls = vllm_sample_sampler.Sampler
     if not getattr(sample_cls, "_musa_sampling_hooks_installed", False):
