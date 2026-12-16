@@ -107,7 +107,8 @@ def materialized_prefill(monkeypatch):
         node
         for node in tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name in {
+        and node.name
+        in {
             "_musa_try_fill_prefill_topk_from_materialized_logits",
             "_musa_indexer_windows_start_at_zero",
         }

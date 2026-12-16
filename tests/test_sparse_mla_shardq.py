@@ -116,6 +116,7 @@ def test_sharded_deepselect_matches_replicated_by_token(decodes):
 @_offline_shardq_imports()
 def _check_gloo_exchange(rank, rendezvous):
     from vllm.v1.attention.ops import shardq as common
+
     from vllm_musa.distributed.all_gatherv import _all_gatherv
 
     world = 2
