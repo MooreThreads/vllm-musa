@@ -14,6 +14,7 @@ def _config(
     *,
     architecture: str,
     model_type: str,
+    outer_model_type: str | None = None,
     dtype: object = "bfloat16",
     quantization: str | None = None,
     hidden_size: int | None = None,
@@ -61,10 +62,19 @@ def _config(
             {"quant_method": quantization} if quantization is not None else None
         ),
     )
+    hf_config = (
+        SimpleNamespace(
+            model_type=outer_model_type,
+            architectures=[architecture],
+            text_config=text_config,
+        )
+        if outer_model_type is not None
+        else text_config
+    )
     model_config = SimpleNamespace(
         architectures=[architecture],
         hf_text_config=text_config,
-        hf_config=text_config,
+        hf_config=hf_config,
         dtype=dtype,
         quantization=quantization,
         enforce_eager=enforce_eager,
@@ -123,6 +133,147 @@ def test_resolves_qwen_family_without_model_name(
     )
     assert contract.model.family is family
     assert contract.model.role is role
+
+
+@pytest.mark.parametrize(
+    (
+        "architecture",
+        "outer_model_type",
+        "text_model_type",
+        "geometry",
+        "tp",
+        "expect_tp_logits",
+        "expect_tp4_gumbel",
+    ),
+    [
+        (
+            "Qwen4MoeForConditionalGeneration",
+            "qwen4_moe",
+            "qwen4_moe_text",
+            (2048, 40, 256, 8, 640),
+            1,
+            False,
+            False,
+        ),
+        (
+            "Qwen4MoeForConditionalGeneration",
+            "qwen4_exp",
+            "qwen4_exp_text",
+            (2048, 40, 256, 8, 640),
+            4,
+            True,
+            True,
+        ),
+        (
+            "Qwen4ExpForConditionalGeneration",
+            "qwen4_exp",
+            "qwen4_exp_text",
+            (2560, 48, 512, 10, 640),
+            8,
+            True,
+            False,
+        ),
+    ],
+)
+def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
+    architecture: str,
+    outer_model_type: str,
+    text_model_type: str,
+    geometry: tuple[int, int, int, int, int],
+    tp: int,
+    expect_tp_logits: bool,
+    expect_tp4_gumbel: bool,
+) -> None:
+    hidden_size, layers, experts, experts_per_tok, moe_intermediate = geometry
+    contract = resolve_optimization_contract(
+        _config(
+            architecture=architecture,
+            model_type=text_model_type,
+            outer_model_type=outer_model_type,
+            vocab_size=248320,
+            dtype="bfloat16",
+            quantization="fp8",
+            hidden_size=hidden_size,
+            num_hidden_layers=layers,
+            num_attention_heads=24,
+            num_key_value_heads=2,
+            head_dim=256,
+            num_experts=experts,
+            num_experts_per_tok=experts_per_tok,
+            moe_intermediate_size=moe_intermediate,
+            tp=tp,
+        )
+    )
+
+    assert contract.model.family is ModelFamily.QWEN4_EXP
+    assert contract.model.role is ModelRole.TEXT
+    assert contract.profile == "qwen4_exp.moe"
+    assert contract.model.outer_model_type == outer_model_type
+    assert contract.model.model_type == text_model_type
+    for feature in (
+        OptimizationFeature.QWEN_V2_SAMPLING,
+        OptimizationFeature.QWEN_LEGACY_SAMPLING,
+        OptimizationFeature.QWEN_V2_GUMBEL,
+        OptimizationFeature.QWEN_LEGACY_GUMBEL,
+        OptimizationFeature.QWEN_UNIFORM_DECODE_VIEWS,
+        OptimizationFeature.QWEN_UNIFORM_SAMPLE_COUNTS,
+        OptimizationFeature.QWEN_SAMPLE_INPUT_VIEWS,
+    ):
+        assert contract.prefers(feature), feature
+    assert (
+        contract.prefers(OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER)
+        is expect_tp_logits
+    )
+    assert (
+        contract.prefers(OptimizationFeature.QWEN_TP4_SHARDED_GUMBEL)
+        is expect_tp4_gumbel
+    )
+    for feature in (
+        OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL,
+        OptimizationFeature.QWEN35_MOE_BF16_PREFILL,
+        OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD,
+        OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK,
+        OptimizationFeature.QWEN35_VISION_ROTARY_BF16,
+        OptimizationFeature.QWEN_FA3_SCHEDULER,
+    ):
+        assert not contract.supports(feature), feature
+        assert not contract.prefers(feature), feature
+
+
+def test_qwen4_exp_model_types_resolve_without_a_known_architecture() -> None:
+    for outer_model_type, text_model_type in (
+        ("qwen4_exp", "qwen4_exp_text"),
+        ("qwen4_moe", "qwen4_moe_text"),
+    ):
+        contract = resolve_optimization_contract(
+            _config(
+                architecture="FutureQwen4Wrapper",
+                model_type=text_model_type,
+                outer_model_type=outer_model_type,
+            )
+        )
+        assert contract.model.family is ModelFamily.QWEN4_EXP
+        assert contract.model.outer_model_type == outer_model_type
+        assert contract.model.model_type == text_model_type
+        # Unknown wrapper architectures fail closed for optimized sampling.
+        assert not contract.supported_features
+
+
+def test_qwen4_exp_causal_variant_keeps_v2_sampling_only() -> None:
+    contract = resolve_optimization_contract(
+        _config(
+            architecture="Qwen4ExpForCausalLM",
+            model_type="qwen4_exp_text",
+            outer_model_type="qwen4_exp",
+            vocab_size=248320,
+            tp=1,
+        )
+    )
+    assert contract.model.family is ModelFamily.QWEN4_EXP
+    assert contract.prefers(OptimizationFeature.QWEN_V2_SAMPLING)
+    assert contract.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
+    assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
+    assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_GUMBEL)
 
 
 @pytest.mark.parametrize(

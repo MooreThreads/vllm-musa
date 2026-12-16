@@ -13,6 +13,7 @@ class ModelFamily(str, Enum):
     QWEN2 = "qwen2"
     QWEN3 = "qwen3"
     QWEN35_36 = "qwen3.5_3.6"
+    QWEN4_EXP = "qwen4_exp"
 
 
 class ModelRole(str, Enum):
