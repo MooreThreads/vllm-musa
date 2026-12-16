@@ -116,6 +116,7 @@ def test_sharded_deepselect_matches_replicated_by_token(decodes):
 @_offline_shardq_imports()
 def _check_gloo_exchange(rank, rendezvous):
     from vllm.v1.attention.ops import shardq as common
+    from vllm_musa.distributed.all_gatherv import _all_gatherv
 
     world = 2
     dist.init_process_group("gloo", init_method=rendezvous, rank=rank, world_size=world)
@@ -124,6 +125,15 @@ def _check_gloo_exchange(rank, rendezvous):
             world_size=world, rank_in_group=rank, device_group=dist.group.WORLD
         )
         common.get_tp_group = lambda: group
+        # A narrower Top-k slice may have a wider backing buffer. Check both
+        # equal and uneven shard sizes, including an empty participant.
+        for sizes in ([5, 5], [3, 5], [0, 4]):
+            rows = torch.arange(sum(sizes) * 7, dtype=torch.int32).view(-1, 7)
+            start = sum(sizes[:rank])
+            local = rows[start : start + sizes[rank], :5]
+            result = _all_gatherv(group, world, local, 0, sizes)
+            assert torch.equal(result, rows[:, :5])
+            assert result.is_contiguous()
         for decodes in (0, 2, 3, 4, 5, 7):
             lengths = (10, 15)
             plan, _ = _plan(lengths, decodes, rank, world)
@@ -540,6 +550,9 @@ def test_scorer_consumes_builder_indices(backend, decodes):
     def score(q, pages, w, chunk, out, *args, **kwargs):
         assert args[-1] is ExactIndexerMaterializationMode.STANDARD
         assert kwargs["topk_backend"] == backend
+        if chunk is not metadata.decode:
+            # The next replicated batch must not inherit the previous split.
+            assert kwargs["row_sharded"] == (layout != "replicated")
         values = q.view(torch.uint8)[:, 0, 0]
         assert torch.equal(w[:, 0], values.float())
         out.copy_(values[:, None])

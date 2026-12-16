@@ -2,8 +2,8 @@
 """MUSA fallback for ``GroupCoordinator.all_gatherv``.
 
 On MUSA the DeepSeek-V4 indexer uses the TP device process group directly.
-Pad to a common row count for ``torch.distributed.all_gather``, then discard
-padding so each rank contributes exactly its ShardQ rows in rank order.
+Gather equal-sized shards directly into rank order. For uneven shards, pad
+to a common row count and discard padding before returning the result.
 """
 
 from __future__ import annotations
@@ -32,6 +32,16 @@ def _all_gatherv(
     )
     max_rows = max(sizes)
     tail = tuple(input_.shape[1:])
+    # The coordinator wraps the ProcessGroup used by torch.distributed.
+    process_group = getattr(group, "device_group", None) or group
+    if max_rows and min(sizes) == max_rows:
+        # Avoid copying a flat MCCL result into a list and concatenating it again.
+        output = input_.new_empty((world_size * max_rows, *tail))
+        torch.distributed.all_gather_into_tensor(
+            output, input_.contiguous(), group=process_group
+        )
+        return output
+
     send = input_
     if input_.shape[dim] != max_rows:
         send = torch.cat(
@@ -41,8 +51,6 @@ def _all_gatherv(
         torch.empty((max_rows,) + tail, dtype=input_.dtype, device=input_.device)
         for _ in range(world_size)
     ]
-    # ``group`` is a GroupCoordinator; torch.distributed needs its ProcessGroup.
-    process_group = getattr(group, "device_group", None) or group
     torch.distributed.all_gather(recv, send.contiguous(), group=process_group)
     return torch.cat([recv[i][: sizes[i]] for i in range(world_size)], dim)
 
