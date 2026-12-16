@@ -161,3 +161,69 @@ def test_prepare_preserves_an_already_quantized_shared_expert() -> None:
     assert torch.count_nonzero(w13[80:128].float()) == 0
     assert torch.count_nonzero(w13[128 + 80 :].float()) == 0
     assert torch.count_nonzero(w2[:, 80:].float()) == 0
+
+
+def test_fp8_fold_hook_appends_a_padded_shared_slot() -> None:
+    from vllm_musa.model_executor.layers.quantization.fp8 import (
+        _fold_shared_expert_weights,
+    )
+
+    torch.manual_seed(100069)
+    shared = SimpleNamespace(
+        gate_up_proj=SimpleNamespace(
+            weight=torch.nn.Parameter(
+                torch.randn((160, 256), dtype=torch.bfloat16)
+            )
+        ),
+        down_proj=SimpleNamespace(
+            weight=torch.nn.Parameter(
+                torch.randn((256, 80), dtype=torch.bfloat16)
+            )
+        ),
+    )
+    routed_w13 = torch.empty((4, 256, 256), dtype=torch.float8_e4m3fn)
+    routed_w2 = torch.empty((4, 256, 128), dtype=torch.float8_e4m3fn)
+    routed_w13.view(torch.uint8).zero_()
+    routed_w2.view(torch.uint8).zero_()
+    layer = SimpleNamespace(
+        w13_weight=torch.nn.Parameter(routed_w13, requires_grad=False),
+        w2_weight=torch.nn.Parameter(routed_w2, requires_grad=False),
+        w13_weight_scale_inv=torch.nn.Parameter(
+            torch.ones((4, 2, 2), dtype=torch.float32),
+            requires_grad=False,
+        ),
+        w2_weight_scale_inv=torch.nn.Parameter(
+            torch.ones((4, 2, 1), dtype=torch.float32),
+            requires_grad=False,
+        ),
+        w13_input_scale=None,
+        w2_input_scale=None,
+        _musa_shared_mlp=shared,
+    )
+    bound: dict[str, torch.Tensor] = {}
+
+    def setup_kernel(layer, w13, w2, w13_scale, w2_scale, *input_scales) -> None:
+        bound.update(
+            w13=w13,
+            w2=w2,
+            w13_scale=w13_scale,
+            w2_scale=w2_scale,
+        )
+
+    method = SimpleNamespace(
+        weight_scale_name="weight_scale_inv",
+        moe_block_shape=[128, 128],
+        weight_block_size=[128, 128],
+        _setup_kernel=setup_kernel,
+    )
+    _fold_shared_expert_weights(method, layer)
+
+    assert bound["w13"].shape == (5, 256, 256)
+    assert bound["w13_scale"].shape == (5, 2, 2)
+    assert bound["w2"].shape == (5, 256, 128)
+    assert bound["w2_scale"].shape == (5, 2, 1)
+    assert torch.count_nonzero(bound["w13"][-1, 80:128].float()) == 0
+    assert torch.count_nonzero(bound["w13"][-1, 128 + 80 :].float()) == 0
+    assert torch.count_nonzero(bound["w2"][-1, :, 80:].float()) == 0
+    assert layer._musa_shared_folded is True
+    assert layer._musa_shared_expert_id == 4

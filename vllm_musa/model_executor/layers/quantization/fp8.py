@@ -134,29 +134,42 @@ def _fold_shared_expert_weights(self, layer: RoutedExperts) -> None:
     block_shape = getattr(self, "moe_block_shape", None) or getattr(
         self, "weight_block_size", None
     )
-    if block_shape is None:
-        raise RuntimeError(
-            "MUSA shared-expert fold requires block-quantized FP8 weights, "
-            f"got block shape {block_shape!r}."
-        )
 
     routed_w13 = layer.w13_weight.data
     routed_w2 = layer.w2_weight.data
     routed_s13 = getattr(layer, f"w13_{scale_name}").data
     routed_s2 = getattr(layer, f"w2_{scale_name}").data
-    from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
-        prepare_shared_expert_weights_for_fp8_fold,
-    )
-
-    shared_w13, shared_s13, shared_w2, shared_s2 = (
-        prepare_shared_expert_weights_for_fp8_fold(
-            mlp,
-            target_w13_shape=tuple(routed_w13.shape[1:]),
-            target_w2_shape=tuple(routed_w2.shape[1:]),
-            block_shape=list(block_shape),
-            fp8_dtype=routed_w13.dtype,
+    if block_shape is None:
+        # Preserve direct compatibility with already-quantized shared MLPs
+        # when a custom method does not expose a block shape.
+        shared_w13 = mlp.gate_up_proj.weight.data
+        shared_s13 = getattr(mlp.gate_up_proj, scale_name).data
+        shared_w2 = mlp.down_proj.weight.data
+        shared_s2 = getattr(mlp.down_proj, scale_name).data
+    else:
+        from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
+            prepare_shared_expert_weights_for_fp8_fold,
         )
-    )
+
+        shared_w13, shared_s13, shared_w2, shared_s2 = (
+            prepare_shared_expert_weights_for_fp8_fold(
+                mlp,
+                target_w13_shape=tuple(routed_w13.shape[1:]),
+                target_w2_shape=tuple(routed_w2.shape[1:]),
+                block_shape=list(block_shape),
+                fp8_dtype=routed_w13.dtype,
+            )
+        )
+    if (
+        shared_w13.shape != routed_w13.shape[1:]
+        or shared_w2.shape != routed_w2.shape[1:]
+    ):
+        raise RuntimeError(
+            "MUSA shared-expert fold: shared weight shape does not match "
+            f"routed experts: shared={tuple(shared_w13.shape)}/"
+            f"{tuple(shared_w2.shape)} routed={tuple(routed_w13.shape[1:])}/"
+            f"{tuple(routed_w2.shape[1:])}."
+        )
     if shared_w13.dtype != routed_w13.dtype or shared_w2.dtype != routed_w2.dtype:
         raise RuntimeError(
             "MUSA shared-expert fold: prepared FP8 dtype does not match "
