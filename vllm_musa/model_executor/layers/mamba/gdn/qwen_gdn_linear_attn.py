@@ -11,7 +11,7 @@ from typing import Any
 import torch
 from mate.gdn_decode import gated_delta_rule_decode
 from mate.gdn_prefill import chunk_gated_delta_rule
-from vllm.config import CUDAGraphMode, get_current_vllm_config
+from vllm.config import CUDAGraphMode
 from vllm.forward_context import get_forward_context
 from vllm.logger import init_logger
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
@@ -21,6 +21,10 @@ from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
 from vllm_musa.optimization_contract import (
     OptimizationFeature,
     resolve_optimization_contract,
+)
+from vllm_musa.optimization_contract.qwen import (
+    matches_qwen3_next_80b_gdn_layer,
+    matches_qwen3_next_80b_gdn_layout,
 )
 
 logger = init_logger(__name__)
@@ -44,6 +48,23 @@ def _log_once(method_name: str, message: str, *args) -> None:
     if log_method is None:
         log_method = getattr(logger, method_name)
     log_method(message, *args)
+
+
+def _next_80b_vk_indices(slots: torch.Tensor, count: int) -> torch.Tensor:
+    """Remap V2 null slots once per block table and forward for MATE."""
+    context = get_forward_context()
+    cache = getattr(context, "_musa_next_80b_vk_indices", None)
+    if cache is None:
+        cache = {}
+        context._musa_next_80b_vk_indices = cache
+    key = (id(slots), count)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[1]
+    active = slots[:count]
+    indices = active.masked_fill(active == 0, -1)
+    cache[key] = (slots, indices)  # Keep the table alive while its id is cached.
+    return indices
 
 
 def _is_current_stream_capturing() -> bool:
@@ -121,20 +142,33 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             gqa_interleaved_layout,
             reduce_results=reduce_results,
         )
-        # These v0.28 fast paths can hang with the v0.30 GDN metadata and
-        # torch 2.11/MUSA 5.2. Keep them available for targeted validation,
-        # while using the verified functional paths by default.
+        # Keep the legacy decode kernels opt-in outside the Next-80B contract.
         self._musa_enable_tilelang_causal_conv = (
             os.environ.get("VLLM_MUSA_ENABLE_TILELANG_CAUSAL_CONV") == "1"
-        )
-        self._musa_enable_mate_gdn_decode = (
-            os.environ.get("VLLM_MUSA_ENABLE_MATE_GDN_DECODE") == "1"
         )
         self.enable_packed_recurrent_decode = (
             self.enable_packed_recurrent_decode
             and os.environ.get("VLLM_MUSA_ENABLE_PACKED_RECURRENT_DECODE") == "1"
         )
-        self._musa_optimization_contract = resolve_optimization_contract(vllm_config)
+        contract = resolve_optimization_contract(vllm_config)
+        self._musa_optimization_contract = contract
+        next_decode = OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE
+        self._musa_next_80b_decode = contract.supports(next_decode)
+        override = os.environ.get("VLLM_MUSA_ENABLE_MATE_GDN_DECODE")
+        if self._musa_next_80b_decode:
+            self._musa_enable_mate_gdn_decode = (
+                override in (None, "1")
+                and contract.prefers(next_decode)
+                and _MATE_GDN_DECODE_HAS_OUTPUT
+                and contract.prefers(OptimizationFeature.HYBRID_SEPARATE_MAMBA_POOL)
+                and not self._musa_enable_tilelang_causal_conv
+                and not self.enable_packed_recurrent_decode
+                and matches_qwen3_next_80b_gdn_layer(
+                    vllm_config, self, gqa_interleaved_layout=gqa_interleaved_layout
+                )
+            )
+        else:
+            self._musa_enable_mate_gdn_decode = override == "1"
         compilation_config = vllm_config.compilation_config
         self._gdn_cudagraph_capture_sizes = tuple(
             compilation_config.cudagraph_capture_sizes or ()
@@ -292,11 +326,11 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         ):
             return False
 
-        from vllm.third_party.flash_linear_attention.ops import (
-            fused_sigmoid_gating_delta_rule_update,
-        )
         from vllm.model_executor.layers.mamba.mamba_utils import (
             is_conv_state_dim_first,
+        )
+        from vllm.third_party.flash_linear_attention.ops import (
+            fused_sigmoid_gating_delta_rule_update,
         )
 
         from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
@@ -321,6 +355,27 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         ssm_state = self_kv_cache[1]
 
         state_indices = non_spec_state_indices_tensor[:num_decode_tokens]
+        if self._musa_next_80b_decode and not (
+            attn_metadata.num_decodes == num_decode_tokens
+            and state_indices.dtype == torch.int32
+            and ssm_state.dtype == self.A_log.dtype == torch.float32
+            and conv_state.dtype in (torch.bfloat16, torch.float32)
+            and self.dt_bias.dtype in (torch.bfloat16, torch.float32)
+            and mixed_qkv.dtype == a.dtype == b.dtype == core_attn_out.dtype
+            and mixed_qkv.dtype == torch.bfloat16
+            and matches_qwen3_next_80b_gdn_layout(
+                self,
+                mixed_qkv,
+                a,
+                b,
+                core_attn_out,
+                conv_state,
+                ssm_state,
+                state_indices,
+                num_tokens=num_decode_tokens,
+            )
+        ):
+            return False
 
         conv_weights = self.conv1d.weight.view(
             self.conv1d.weight.size(0),
@@ -351,7 +406,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 self.conv1d.bias,
                 self.activation,
                 conv_state_indices=state_indices,
-                validate_data=False,
+                validate_data=self._musa_next_80b_decode,
             )
         else:
             mixed_qkv = mixed_qkv_tilelang
@@ -365,12 +420,8 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         key = _k.unflatten(-1, (-1, self.head_k_dim)).unsqueeze(1)
         value = _v.unflatten(-1, (-1, self.head_v_dim)).unsqueeze(1)
 
-        # MUSA: the mamba pool is page-aligned (it must not be laid out contiguously,
-        # or its bytes would alias the attention KV in the shared hybrid tensor), so
-        # ssm_state is not contiguous. Gather the active per-sequence states into a
-        # small contiguous buffer for mate's fp32 VK decode (identity mapping), then
-        # scatter the updated states back. This keeps the fast mate kernel without a
-        # whole-pool contiguity copy.
+        # MATE updates a separate contiguous pool in place. Shared paged pools
+        # require gathering and scattering only the active states.
         if ssm_state.dtype == torch.float32:
             try:
                 _musa_sep = self._musa_optimization_contract.prefers(
@@ -387,6 +438,15 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 if _musa_sep and ssm_state.is_contiguous():
                     # MUSA: separate contiguous mamba pool -> mate decodes in
                     # place (block b at b*state_numel); no gather/scatter copy.
+                    if self._musa_next_80b_decode:
+                        state_indices = _next_80b_vk_indices(
+                            non_spec_state_indices_tensor, num_decode_tokens
+                        )
+                        # MATE promotes BF16 bias; read live parameters after reloads.
+                        a_log, dt_bias = self.A_log, self.dt_bias
+                    else:
+                        a_log = self._gdn_A_log_f32()
+                        dt_bias = self._gdn_dt_bias_f32()
                     mate_kwargs = {
                         "q": query,
                         "k": key,
@@ -395,9 +455,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                         "state_layout": "VK",
                         "state_indices": state_indices,
                         "scale": self.head_k_dim**-0.5,
-                        "A_log": self._gdn_A_log_f32(),
+                        "A_log": a_log,
                         "a": a.view(num_decode_tokens, 1, -1),
-                        "dt_bias": self._gdn_dt_bias_f32(),
+                        "dt_bias": dt_bias,
                         "b": b.view(num_decode_tokens, 1, -1),
                         "disable_state_update": False,
                         "use_qk_l2norm": True,
@@ -437,6 +497,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                     )
                 return True
             except Exception as e:
+                if self._musa_next_80b_decode:
+                    # An in-place update may already have mutated the VK pool.
+                    raise
                 _log_once(
                     "warning",
                     "MATE GDN decode failed; using recurrent fallback: %s",
@@ -547,15 +610,15 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         core_attn_out: torch.Tensor,
         attn_metadata,
     ) -> None:
-        from vllm.third_party.flash_linear_attention.ops import (
-            fused_sigmoid_gating_delta_rule_update,
-        )
         from vllm.model_executor.layers.mamba.mamba_utils import (
             is_conv_state_dim_first,
         )
         from vllm.model_executor.layers.mamba.ops.causal_conv1d import (
             causal_conv1d_fn,
             causal_conv1d_update,
+        )
+        from vllm.third_party.flash_linear_attention.ops import (
+            fused_sigmoid_gating_delta_rule_update,
         )
 
         causal_conv1d_kwargs = {}

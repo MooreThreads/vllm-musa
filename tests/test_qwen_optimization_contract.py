@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from vllm_musa.optimization_contract import (
     OptimizationFeature,
     resolve_optimization_contract,
 )
+from vllm_musa.optimization_contract.qwen import resolve_qwen_contract
 
 
 def _config(
@@ -434,3 +436,67 @@ def test_static_contract_rejects_one_field_mismatches() -> None:
     config.cache_config.block_size = 16
     contract = resolve_optimization_contract(config)
     assert not contract.prefers(OptimizationFeature.QWEN3_QK_ROPE_KV_PRESPLIT)
+
+
+def _qwen3_next_config(*, max_num_seqs: int = 128, **overrides) -> SimpleNamespace:
+    config = dict(
+        architecture="Qwen3NextForCausalLM",
+        model_type="qwen3_next",
+        hidden_size=2048,
+        num_hidden_layers=48,
+        num_experts=512,
+        num_experts_per_tok=10,
+        moe_intermediate_size=512,
+        linear_conv_kernel_dim=4,
+        linear_num_key_heads=16,
+        linear_num_value_heads=32,
+        linear_key_head_dim=128,
+        linear_value_head_dim=128,
+        tp=8,
+    )
+    config.update(overrides)
+    cfg = _config(**config)
+    cfg.scheduler_config.max_num_seqs = max_num_seqs
+    cfg.compilation_config = SimpleNamespace(cudagraph_mode="PIECEWISE")
+    return cfg
+
+
+def test_exact_qwen3_next_80b_gdn_decode_contract() -> None:
+    contract = resolve_optimization_contract(_qwen3_next_config())
+    feature = OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE
+    assert contract.preferred_features == {
+        feature,
+        OptimizationFeature.HYBRID_SEPARATE_MAMBA_POOL,
+    }
+    quantized = replace(contract.execution, has_quant_config=True)
+    assert resolve_qwen_contract(contract.model, quantized) is None
+    for execution in (
+        replace(contract.execution, cudagraph_mode="full"),
+        replace(contract.execution, cudagraph_mode=None),
+        replace(contract.execution, batch_invariant_enabled=True),
+    ):
+        disabled = resolve_qwen_contract(contract.model, execution)
+        assert disabled is not None and disabled.supports(feature)
+        assert not disabled.prefers(feature)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"architecture": "Qwen3_5MoeForConditionalGeneration"},
+        {"dtype": "float16"},
+        {"enforce_eager": True},
+        {"num_experts": 256},
+        {"linear_num_value_heads": 64},
+        {"quantization": "fp8"},
+        {"tp": 4},
+        {"pp": 2},
+        {"dp": 2},
+        {"dcp": 2},
+        {"max_num_seqs": 64},
+        {"speculative": True},
+    ],
+)
+def test_qwen3_next_80b_gdn_rejects_mismatches(overrides: dict) -> None:
+    contract = resolve_optimization_contract(_qwen3_next_config(**overrides))
+    assert not contract.supports(OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE)

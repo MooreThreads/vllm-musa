@@ -55,6 +55,7 @@ class OptimizationFeature(str, Enum):
     MINERU_QWEN2_VL_ROTARY = "qwen2_vl.mineru_rotary"
     QWEN3_QK_ROPE_KV_PRESPLIT = "qwen3.qk_rope_kv_presplit"
     QWEN3_DENSE_FP8_POST_GRAD_FUSIONS = "qwen3.dense_fp8_post_grad_fusions"
+    QWEN3_NEXT_80B_GDN_DECODE = "qwen3_next_80b.gdn_decode"
     QWEN35_GDN_WIDTH4_PREFILL = "qwen3.5_3.6.gdn_width4_prefill"
     QWEN35_MOE_BF16_PREFILL = "qwen3.5_3.6.moe_bf16_prefill"
     QWEN_UNIFORM_DECODE_VIEWS = "qwen.uniform_decode_views"

@@ -18,6 +18,9 @@ def _fake_attention(
     *, separate_pool: bool = True
 ) -> gdn.MusaQwenGatedDeltaNetAttention:
     attention = object.__new__(gdn.MusaQwenGatedDeltaNetAttention)
+    attention._musa_enable_mate_gdn_decode = True
+    attention._musa_enable_tilelang_causal_conv = False
+    attention._musa_next_80b_decode = False
     attention.key_dim = 4
     attention.value_dim = 4
     attention.head_k_dim = 2
@@ -161,3 +164,113 @@ def test_mate_decode_output_reuse_only_writes_decode_prefix(monkeypatch) -> None
 
     assert torch.equal(core_attn_out[:num_decode_tokens], torch.full((2, 2, 2), 7.0))
     assert torch.equal(core_attn_out[num_decode_tokens:], torch.full((1, 2, 2), -3.0))
+
+
+def test_next_80b_vk_indices_follow_block_table_and_forward(monkeypatch) -> None:
+    context = SimpleNamespace()
+    monkeypatch.setattr(gdn, "get_forward_context", lambda: context)
+    tables = torch.tensor([[7, 0], [0, 5], [-1, 1]], dtype=torch.int32)
+    groups = tables.unbind()
+    convert = gdn._next_80b_vk_indices
+    first = [convert(group, 2) for group in groups]
+    assert [v.tolist() for v in first] == [[7, -1], [-1, 5], [-1, 1]]
+    for layer in range(3, 36):
+        i = layer % 3
+        assert convert(groups[i], 2) is first[i]
+    assert convert(groups[1], 1).tolist() == [-1]
+    assert convert(groups[1], 2) is first[1]
+    assert tables.tolist() == [[7, 0], [0, 5], [-1, 1]]
+
+    # The runner can reuse the same tensor in a later forward.
+    context = SimpleNamespace()
+    tables[1, 0] = 6
+    assert convert(groups[1], 2).tolist() == [6, 5]
+
+
+def _next_80b_attention() -> gdn.MusaQwenGatedDeltaNetAttention:
+    attention = _fake_attention()
+    attention._musa_next_80b_decode = True
+    attention.tp_size = 8
+    attention.key_dim, attention.value_dim = 2048, 4096
+    attention.num_v_heads = 32
+    attention.head_k_dim = attention.head_v_dim = 128
+    attention.A_log = torch.ones(4)
+    attention.dt_bias = torch.ones(4, dtype=torch.bfloat16)
+    attention.conv1d = SimpleNamespace(weight=torch.ones(1024, 1, 4), bias=None)
+    attention.kv_cache = (torch.zeros(129, 1024, 3), torch.zeros(129, 4, 128, 128))
+    return attention
+
+
+def test_next_80b_decode_rejects_incompatible_pools_before_conv(monkeypatch) -> None:
+    attention = _next_80b_attention()
+    conv, pool = attention.kv_cache
+    metadata = _metadata(1, [1])
+    metadata.non_spec_state_indices_tensor = torch.ones(1, dtype=torch.int32)
+    qkv = torch.ones(1, 1024, dtype=torch.bfloat16)
+    gates = torch.ones(1, 4, dtype=torch.bfloat16)
+    out = torch.zeros(1, 4, 128, dtype=torch.bfloat16)
+    _patch_decode_prerequisites(monkeypatch)
+
+    def unexpected_conv(*args, **kwargs):
+        raise AssertionError("invalid pools must not advance convolution state")
+
+    monkeypatch.setattr(
+        "vllm.model_executor.layers.mamba.ops.causal_conv1d.causal_conv1d_update",
+        unexpected_conv,
+    )
+    for invalid in (
+        (conv, pool.transpose(-1, -2)),
+        (conv, pool[:-1]),
+        (conv[:-1], pool),
+        (conv[:, :, :2], pool),
+        (conv.to("meta"), pool),
+        (conv, pool.to("meta")),
+    ):
+        attention.kv_cache = invalid
+        assert not attention._try_mate_decode(qkv, gates, gates, out, metadata)
+
+
+def test_next_80b_decode_isolates_padding_and_uses_live_weights(monkeypatch) -> None:
+    attention = _next_80b_attention()
+    context = SimpleNamespace()
+    monkeypatch.setattr(gdn, "get_forward_context", lambda: context)
+    metadata = _metadata(4, [2, 0, 1, 0])
+    table = torch.tensor([[2, 4], [0, 5], [1, 6], [0, 7]], dtype=torch.int32)
+    metadata.non_spec_state_indices_tensor = table[:, 0]
+    original = table.clone()
+    qkv = torch.ones(4, 1024, dtype=torch.bfloat16)
+    gates = torch.ones(4, 4, dtype=torch.bfloat16)
+    out = torch.zeros(4, 4, 128, dtype=torch.bfloat16)
+    calls = []
+
+    def fake_conv(x, *args, **kwargs):
+        assert kwargs["validate_data"]
+        assert torch.equal(kwargs["conv_state_indices"], original[:, 0])
+        calls.append("conv")
+        return x
+
+    def fake_decode(**kwargs):
+        assert kwargs["state_layout"] == "VK"
+        assert kwargs["state"] is attention.kv_cache[1]
+        assert all(kwargs[name].stride(0) == 1024 for name in ("q", "k", "v"))
+        assert kwargs["state_indices"].tolist() == [2, -1, 1, -1]
+        assert kwargs["state_indices"].is_contiguous()
+        assert kwargs["A_log"] is attention.A_log
+        assert kwargs["dt_bias"] is attention.dt_bias
+        calls.append("mate")
+        return kwargs["output"], kwargs["state"]
+
+    _patch_decode_prerequisites(monkeypatch)
+    monkeypatch.setattr(
+        "vllm.model_executor.layers.mamba.ops.causal_conv1d.causal_conv1d_update",
+        fake_conv,
+    )
+    monkeypatch.setattr(gdn, "_MATE_GDN_DECODE_HAS_OUTPUT", True)
+    monkeypatch.setattr(gdn, "gated_delta_rule_decode", fake_decode)
+    assert attention._try_mate_decode(qkv, gates, gates, out, metadata)
+    attention.A_log = torch.full_like(attention.A_log, 2)
+    attention.dt_bias.fill_(3)
+    context = SimpleNamespace()
+    assert attention._try_mate_decode(qkv, gates, gates, out, metadata)
+    assert calls == ["conv", "mate"] * 2
+    assert torch.equal(table, original)
