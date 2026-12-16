@@ -378,6 +378,7 @@ def kernel_entrypoint():
         "_ragged_alignment": _ragged_alignment,
         "_use_group128": _use_group128,
         "is_workspace_manager_initialized": lambda: False,
+        "is_current_stream_capturing": lambda: False,
     }
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
     return namespace["w4afp8_moe"]
@@ -784,13 +785,13 @@ def test_large_row_pointer_offsets_promote_indices_before_multiplication(
     assert casts, f"{kernel_name}.{index_name} must use 64-bit pointer arithmetic"
 
 
-def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
+def test_kernel_forward_gates_host_scalar_reads_and_avoids_weight_dequantization():
     source = (ROOT / "vllm_musa/kernels/packed_fp8_moe.py").read_text()
     tree = ast.parse(source)
     names = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
-    assert "item" not in names
     assert "cpu" not in names
     assert "tolist" not in names
+    assert names.count("item") == 1
     scalar_casts = [
         node
         for node in ast.walk(tree)
@@ -801,9 +802,90 @@ def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
         and isinstance(node.args[0], ast.Subscript)
     ]
     assert not scalar_casts
+
+    init_kernel = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_initialize_ragged_indices"
+    )
+    total_rows_arg = next(
+        arg for arg in init_kernel.args.args if arg.arg == "total_rows"
+    )
+    assert total_rows_arg.annotation is None
     assert "ragged_moe_gemm_mixed_dtype" in names
     assert "masked_moe_gemm_mixed_dtype" in names
     assert "GemmMixedDType" in names
+
+
+def test_ep_ragged_moe_trims_eager_rows_and_skips_host_sync_under_capture(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    run, calls = stubbed_kernel_entrypoint
+    experts, tokens, topk, hidden, intermediate = 4, 257, 2, 256, 256
+    expert_map = torch.tensor([0, -1, 1, -1, 2, -1, 3, -1], dtype=torch.int32)
+    weights = (
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+    )
+    full_rows = (((tokens * topk + experts * 127) + 127) // 128) * 128
+
+    class FakeAssignKernel:
+        def __getitem__(self, grid):
+            def _launch(*args, **kwargs):
+                run.launches.append(("_assign_expert_rows", grid, args, kwargs))
+                counts_out = args[2]
+                counts_out.zero_()
+                counts_out[0] = 150
+
+            return _launch
+
+    monkeypatch.setitem(run.__globals__, "_assign_expert_rows", FakeAssignKernel())
+
+    calls.clear()
+    run.launches.clear()
+    monkeypatch.setitem(run.__globals__, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
+    run(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        *weights,
+        torch.full((tokens, topk), 0.5),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+        expert_map,
+    )
+    launch_order = [name for name, _, _, _ in run.launches]
+    assert launch_order.index("_quantize_tokens_per_row") < launch_order.index(
+        "_initialize_ragged_indices"
+    )
+    assert len(calls) == 2
+    for arguments, _ in calls:
+        assert arguments[0][0].shape[0] == 256
+        assert arguments[0][1].shape == (256, 1)
+        assert arguments[2].shape == (256,)
+        assert arguments[3].shape[0] == 256
+
+    for capturing, compiling in ((True, False), (False, True)):
+        calls.clear()
+        run.launches.clear()
+        monkeypatch.setitem(
+            run.__globals__, "is_current_stream_capturing", lambda c=capturing: c
+        )
+        monkeypatch.setattr(torch.compiler, "is_compiling", lambda c=compiling: c)
+        run(
+            torch.empty(tokens, hidden, dtype=torch.bfloat16),
+            *weights,
+            torch.full((tokens, topk), 0.5),
+            torch.zeros(tokens, topk, dtype=torch.int32),
+            expert_map,
+        )
+        assert len(calls) == 2
+        for arguments, _ in calls:
+            assert arguments[0][0].shape[0] == full_rows
+            assert arguments[0][1].shape == (full_rows, 1)
+            assert arguments[2].shape == (full_rows,)
+            assert arguments[3].shape[0] == full_rows
 
 
 def test_ragged_profile_reserves_masked_workspace_before_lock(

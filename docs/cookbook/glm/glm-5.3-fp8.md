@@ -46,6 +46,16 @@ FP8 KV and the other settings unchanged and add
 If a command already has `--attention-config`, merge the key into its existing
 JSON object. DeepSelect and prefill schedule reuse keep their own settings.
 
+To compare only ShardQ output layout, keep ShardQ enabled and pass
+`--attention-config '{"sparse_mla_head_major_output": false}'` on both stages.
+
+Eligible ShardQ prefills split the Q/KV A projection across TP ranks by
+default. To disable only this split, pass
+`--attention-config '{"sparse_mla_qkv_a_row_split": false}'` on both stages.
+With compilation mode `NONE`, only pure ShardQ prefill
+steps with 4096–16384 rows divisible by the TP size qualify. This includes
+target-model prefill with MTP and `FULL_DECODE_ONLY`.
+
 The tested layout is TP8 with FP8 KV. ShardQ requires TP greater than one,
 PCP1/DCP1, and the FP8 mixed-batch kernel (fewer than 32 query heads per TP
 rank). Full mixed-batch capture is excluded. Enabling DBO does not disable
@@ -53,7 +63,16 @@ ShardQ, but this combination has not been validated on MUSA. Speculative decodin
 does not disqualify the target model; MTP draft layers do not use ShardQ.
 HiSparse uses a separate prefill path that is not yet adapted.
 Steps below the minimum (1024 prefill rows by default) or without a context
-longer than `index_topk` keep the existing attention and indexer policies.
+longer than `index_topk` do not use ShardQ.
+
+Contiguous FP8 indexer scoring can run without ShardQ. Adaptive tiling
+requires a ShardQ plan and at least one eligible request on the local rank.
+Both default on for eligible GLM prefill steps.
+To compare against paged scoring, add
+`--attention-config '{"sparse_indexer_contiguous_prefill": false}'`.
+To disable only adaptive tiling, use
+`--attention-config '{"sparse_indexer_adaptive_prefill_tiling": false}'`.
+Keep the same top-k backend and MATE settings in both runs.
 
 ## Prerequisites
 
@@ -256,6 +275,12 @@ processes more than 512 input rows by default. To tune the cutoff, pass e.g.
 use the original path, 1025 use per-expert GEMM. Zero allows every nonempty
 eligible step. Draft layers and unsupported models keep the original path.
 To disable it regardless of row count, pass `--kernel-config '{"enable_moe_per_expert_gemm": false}'`.
+
+With EP enabled and expert load balancing disabled, eligible per-expert steps
+pack local routes by default. To compare just the permutation, keep the threshold
+unchanged and pass `--kernel-config '{"enable_moe_packed_routes": false}'`.
+If `--kernel-config` is already set, merge the key into the existing JSON
+object to preserve the tuned threshold.
 
 With expert parallelism the per-expert path quantizes through the last
 aligned expert row, including padding between experts.

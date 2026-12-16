@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -59,8 +60,29 @@ def _config(
     )
 
 
+@pytest.mark.parametrize(
+    "ep,tp,dp,eplb,expected",
+    [
+        (True, 8, 1, False, True),
+        (False, 8, 1, False, False),
+        (True, 4, 1, False, True),
+        (True, 8, 2, False, True),
+        (True, 8, 1, True, False),
+    ],
+)
+def test_packed_routes_require_ep_without_eplb(ep, tp, dp, eplb, expected):
+    config = _config()
+    config.parallel_config.enable_expert_parallel = ep
+    config.parallel_config.tensor_parallel_size = tp
+    config.parallel_config.data_parallel_size = dp
+    config.parallel_config.enable_eplb = eplb
+    contract = resolve_optimization_contract(config)
+    assert contract.prefers(OptimizationFeature.MOE_PACKED_ROUTES) is expected
+
+
 def test_glm_contract_prefers_expected_features() -> None:
     contract = resolve_optimization_contract(_config())
+    assert contract.prefers(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
     assert contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert contract.prefers(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
@@ -79,6 +101,8 @@ def test_glm_contract_prefers_expected_features() -> None:
 )
 def test_glm_mate_sparse_prefill_requires_full_signature(override) -> None:
     contract = resolve_optimization_contract(_config(**override))
+    assert not contract.prefers(OptimizationFeature.SPARSE_MLA_QKV_A_ROW_SPLIT)
+    assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
     assert contract.prefers(OptimizationFeature.GLM5_EAGER_MCCL_INIT)
     assert not contract.prefers(OptimizationFeature.GLM5_SPARSE_MLA_MATE_PREFILL)
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
@@ -150,6 +174,8 @@ def test_non_glm_contract_fails_closed(architecture, model_type) -> None:
     assert not contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
     assert not contract.prefers(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
     assert resolve_glm_contract(contract.model, contract.execution) is None
+    assert not contract.prefers(OptimizationFeature.SPARSE_MLA_QKV_A_ROW_SPLIT)
+    assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL)
     assert not contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
 
 
@@ -203,6 +229,25 @@ def test_per_expert_threshold_requires_eligible_layer(
     assert per_expert_fp8_gemm_token_threshold() == expected
 
 
+@pytest.mark.parametrize(
+    "enabled,threshold,expected",
+    [(False, 0, False), (True, None, False), (True, 512, True)],
+)
+def test_route_packing_switch(monkeypatch, enabled, threshold, expected):
+    from vllm_musa.optimization_contract.policy import use_packed_routes
+
+    config = _config()
+    config.parallel_config.enable_expert_parallel = True
+    config.kernel_config = SimpleNamespace(enable_moe_packed_routes=enabled)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.config",
+        SimpleNamespace(get_current_vllm_config=lambda: config),
+    )
+    layer = SimpleNamespace(per_expert_gemm_token_threshold=threshold)
+    assert use_packed_routes(layer) is expected
+
+
 @pytest.mark.parametrize("dcp", [1, 2])
 @pytest.mark.parametrize("pcp", [1, 2])
 @pytest.mark.parametrize("dbo", [False, True])
@@ -215,6 +260,32 @@ def test_shardq_requires_no_context_parallelism(dcp, pcp, dbo):
     assert contract.prefers(OptimizationFeature.SPARSE_MLA_SHARD_Q) == (
         dcp == 1 and pcp == 1
     )
+
+
+@pytest.mark.parametrize(
+    "override,expected",
+    [
+        ({}, True),
+        ({"tensor_parallel_size": 4}, True),
+        ({"batch_invariant_enabled": True}, True),
+        ({"cudagraph_mode": "full"}, True),
+        ({"compilation_mode": "vllm_compile"}, False),
+        ({"compilation_mode": None}, False),
+        ({"decode_context_parallel_size": 2}, False),
+        ({"prefill_context_parallel_size": 2}, False),
+        ({"enable_dbo": True}, False),
+    ],
+)
+def test_projection_contract_defers_runtime_eligibility_to_shardq(override, expected):
+    config = _config()
+    config.speculative_config = SimpleNamespace(method="mtp", num_speculative_tokens=5)
+    config.compilation_config = SimpleNamespace(
+        mode="NONE", cudagraph_mode="FULL_DECODE_ONLY"
+    )
+    contract = resolve_optimization_contract(config)
+    execution = replace(contract.execution, **override)
+    feature = OptimizationFeature.SPARSE_MLA_QKV_A_ROW_SPLIT
+    assert resolve_glm_contract(contract.model, execution).prefers(feature) is expected
 
 
 @pytest.mark.parametrize("cache_dtype", ["auto", "fp8", "fp8_ds_mla"])

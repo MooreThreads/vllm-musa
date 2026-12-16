@@ -191,6 +191,18 @@ def select_masked_fp8_quant(moe_config: Any, default: Callable) -> Callable:
     return default
 
 
+def use_packed_routes(moe_config: Any) -> bool:
+    if moe_config.per_expert_gemm_token_threshold is None:
+        return False
+
+    from vllm.config import get_current_vllm_config
+
+    config = get_current_vllm_config()
+    return config.kernel_config.enable_moe_packed_routes and prefers_feature(
+        config, OptimizationFeature.MOE_PACKED_ROUTES
+    )
+
+
 def per_expert_fp8_gemm_token_threshold() -> int | None:
     from vllm.compilation.backends import model_tag
     from vllm.config import get_current_vllm_config_or_none

@@ -206,6 +206,7 @@ def test_sharded_prefix_keeps_position_dependent_ends(
         cu_seqlen_ks=_FakeTensor((4,), values=(start,) * 4),
         cu_seqlen_ke=_FakeTensor((4,), values=ends),
         total_seq_lens=67584,
+        contiguous_tile_rows=0,
     )
     assert run(
         _FakeTensor((4, 64, 128), "fp8"),
@@ -239,6 +240,7 @@ def test_materialized_prefill_multi_request_boundary_rebases_to_next_request(
         cu_seqlen_ke=_FakeTensor((4,), values=(6, 7, 12, 13)),
         total_seq_lens=13,
         token_start=0,
+        contiguous_tile_rows=0,
         paged_mqa_schedules={},
     )
     ok = run(

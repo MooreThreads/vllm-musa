@@ -1283,6 +1283,8 @@ def test_musa_long_prefill_row_shard_engages_via_builder() -> None:
     builder = SimpleNamespace(
         compress_ratio=1,
         reuse_prefill_schedule=False,
+        contiguous_prefill=False,
+        adaptive_tiling=False,
         use_pcp=False,
         use_shardq=False,
         dcp_world_size=1,

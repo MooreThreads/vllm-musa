@@ -83,6 +83,7 @@ def test_provider_builds_metadata_but_always_scores(
         get_forward_context=lambda: context,
         CUDAGraphMode=SimpleNamespace(NONE=0),
         torch=SimpleNamespace(musa=musa),
+        tp_partition_rows=False,
         work_rows=rows,
         total_seq_lens=limit,
         _MUSA_INDEXER_LOGITS_DTYPE="bf16-sentinel",
@@ -137,6 +138,17 @@ def test_provider_builds_metadata_but_always_scores(
             assert namespace[node.name](provider)
             assert provider.fp8_paged_mqa_logits.call_args.args[5] is expected
         assert provider.get_paged_mqa_logits_metadata.call_count == builds + 2
+
+        # TP slicing changes the query rows even when the schedule key matches.
+        cached = chunk.paged_mqa_schedules.copy()
+        namespace["tp_partition_rows"] = True
+        fresh = [object(), object()]
+        provider.get_paged_mqa_logits_metadata.side_effect = fresh
+        for expected in fresh:
+            assert namespace[node.name](provider)
+            assert provider.fp8_paged_mqa_logits.call_args.args[5] is expected
+        assert provider.get_paged_mqa_logits_metadata.call_count == builds + 4
+        assert chunk.paged_mqa_schedules == cached
 
 
 def test_split_requests_share_parent_schedule_cache():

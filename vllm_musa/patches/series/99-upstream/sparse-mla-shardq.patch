@@ -287,10 +287,10 @@ index c21fc15a52..4a9269478d 100644
              num_batch_tokens, dtype=torch.int32, device=DEVICE_TYPE
          ),
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index d3c99c8dc2..96a1918825 100644
+index 13fb1bfea7..baff038489 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
-@@ -121,6 +121,21 @@ class AttentionConfig:
+@@ -133,6 +133,21 @@ class AttentionConfig:
      When False (default), pure prefill batches use forward_mha when implemented.
      Set to True to always use the MQA path."""
  
@@ -554,10 +554,10 @@ index 3788359342..bcb299dc08 100644
          if self.index_group is not None:
              self.index_group.set_logical_topk_ready(self.index_group_index)
 diff --git a/vllm/model_executor/layers/mla.py b/vllm/model_executor/layers/mla.py
-index 9dd5ad6773..14008bfae4 100644
+index e9a5bf79bf..65f4df10cc 100644
 --- a/vllm/model_executor/layers/mla.py
 +++ b/vllm/model_executor/layers/mla.py
-@@ -78,6 +78,7 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
+@@ -80,6 +80,7 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
          non_causal_multi_token_decode: bool = False,
          allow_short_prefill_indexer_scoring_skip: bool = False,
          fuse_qkv_rmsnorm: bool = False,
@@ -565,7 +565,7 @@ index 9dd5ad6773..14008bfae4 100644
      ) -> None:
          super().__init__()
          self.hidden_size = hidden_size
-@@ -137,6 +138,7 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
+@@ -139,6 +140,7 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
              topk_indices_buffer=mla_modules.topk_indices_buffer,
              index_group_builder=mla_modules.index_group_builder,
              non_causal_multi_token_decode=non_causal_multi_token_decode,
@@ -715,7 +715,7 @@ index 06d6331041..c2e9ae2c30 100644
          use_fp8_cache = self.kv_cache_dtype in QUANTIZED_DS_MLA_CACHE_FORMATS
  
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index aeea0d19ad..88772764c6 100644
+index 80c3d3ba4a..3071a69e47 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -42,6 +42,7 @@ from vllm.v1.attention.backends.utils import (
@@ -726,7 +726,7 @@ index aeea0d19ad..88772764c6 100644
  from vllm.v1.kv_cache_interface import (
      AttentionSpec,
      KVCacheLayout,
-@@ -502,6 +503,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -503,6 +504,7 @@ class BuildPrefillChunkMetadataKernel(
          dcp_interleave: int
          block_size: int
          compress_ratio: int
@@ -734,7 +734,7 @@ index aeea0d19ad..88772764c6 100644
          input_variant: TritonPointerInputVariant
  
      @staticmethod
-@@ -514,6 +516,9 @@ class BuildPrefillChunkMetadataKernel(
+@@ -515,6 +517,9 @@ class BuildPrefillChunkMetadataKernel(
          # Row-start base for cu_seq_len_ks/ke: local cumulative lens under DCP,
          # aliases cu_compressed_seq_lens_ptr otherwise.
          row_start_cu_compressed_seq_lens_ptr,
@@ -744,7 +744,7 @@ index aeea0d19ad..88772764c6 100644
          # Outputs
          token_to_seq_ptr,
          cu_compressed_seq_len_ks_ptr,
-@@ -558,7 +563,10 @@ class BuildPrefillChunkMetadataKernel(
+@@ -559,7 +564,10 @@ class BuildPrefillChunkMetadataKernel(
  
              # cu_seq_len_ke: row start + per-token context length. Under DCP the
              # global per-token length is sharded across ranks.
@@ -756,7 +756,7 @@ index aeea0d19ad..88772764c6 100644
              len_per_token = global_ctx // COMPRESS_RATIO
              if DCP_WORLD > 1:
                  # Per-rank local context length under interleave-aware DCP, matching
-@@ -591,6 +599,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -592,6 +600,7 @@ class BuildPrefillChunkMetadataKernel(
          DCP_INTERLEAVE: int,
          BLOCK_SIZE: int,
          COMPRESS_RATIO: int,
@@ -764,7 +764,7 @@ index aeea0d19ad..88772764c6 100644
          input_variant: TritonPointerInputVariant,
      ) -> CompileKey:
          return self.CompileKey(
-@@ -601,6 +610,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -602,6 +611,7 @@ class BuildPrefillChunkMetadataKernel(
              dcp_interleave=triton_scalar_specialization_rep(DCP_INTERLEAVE),
              block_size=BLOCK_SIZE,
              compress_ratio=COMPRESS_RATIO,
@@ -772,7 +772,7 @@ index aeea0d19ad..88772764c6 100644
              input_variant=input_variant,
          )
  
-@@ -647,6 +657,12 @@ class BuildPrefillChunkMetadataKernel(
+@@ -648,6 +658,12 @@ class BuildPrefillChunkMetadataKernel(
              or [dcp_interleave],
              BLOCK_SIZE=self.BLOCK_SIZE,
              COMPRESS_RATIO=list(compress_ratios),
@@ -785,7 +785,7 @@ index aeea0d19ad..88772764c6 100644
              # PCP's global cumulative lengths are the second row of one packed
              # allocation, so their pointer is not always 16-byte aligned.
              # Prefill chunking can independently unalign uncompressed lengths.
-@@ -691,6 +707,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -692,6 +708,7 @@ class BuildPrefillChunkMetadataKernel(
              DCP_INTERLEAVE=compile_key.dcp_interleave,
              num_reqs=1,
              COMPRESS_RATIO=compile_key.compress_ratio,
@@ -793,7 +793,7 @@ index aeea0d19ad..88772764c6 100644
          )
  
      @kernel_launcher
-@@ -711,6 +728,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -712,6 +729,7 @@ class BuildPrefillChunkMetadataKernel(
          *,
          num_reqs: int,
          COMPRESS_RATIO: int,
@@ -801,7 +801,7 @@ index aeea0d19ad..88772764c6 100644
      ) -> LaunchSpec:
          return (num_reqs,), dict(
              BLOCK_SIZE=self.BLOCK_SIZE,
-@@ -724,6 +742,10 @@ class DeepseekV32IndexerPrefillMetadata:
+@@ -725,6 +743,10 @@ class DeepseekV32IndexerPrefillMetadata:
      max_prefill_seq_len: int = -1
      # Per-TP-rank contiguous row counts, or None for the replicated path.
      row_shard_sizes: list[int] | None = None
@@ -812,7 +812,7 @@ index aeea0d19ad..88772764c6 100644
  
  
  @dataclass
-@@ -995,6 +1017,24 @@ def _use_flattening(vllm_config: VllmConfig) -> bool:
+@@ -996,6 +1018,24 @@ def _use_flattening(vllm_config: VllmConfig) -> bool:
      )
  
  
@@ -837,7 +837,7 @@ index aeea0d19ad..88772764c6 100644
  class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
      # The indexer opts out of the shared reorder-threshold vote (see __init__),
      # so this is None; its own split uses self.decode_threshold.
-@@ -1170,6 +1210,12 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1184,6 +1224,12 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
          # DCP not supported yet
          self.supports_draft_decode_metadata_update = self.dcp_world_size == 1
  
@@ -850,7 +850,7 @@ index aeea0d19ad..88772764c6 100644
      def _dcp_localize_decode_seq_lens(
          self,
          seq_lens: torch.Tensor,
-@@ -1528,6 +1574,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1542,6 +1588,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  if self.compress_ratio > 1
                  else seq_lens_cpu
              )
@@ -881,7 +881,7 @@ index aeea0d19ad..88772764c6 100644
              prefill_query_lens_cpu = torch.diff(
                  query_start_loc_cpu[num_decodes : num_decodes + num_prefills + 1]
              )
-@@ -1599,6 +1669,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1652,6 +1722,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                      dcp_world_size=self.dcp_world_size,
                      cp_kv_cache_interleave_size=self.compressed_cp_interleave_size,
                      pcp_plan=pcp_plan,
@@ -889,7 +889,7 @@ index aeea0d19ad..88772764c6 100644
                  )
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
-@@ -1626,6 +1697,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1686,6 +1757,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  chunks,
                  max_prefill_seq_len=max_prefill_seq_len,
                  row_shard_sizes=row_shard_sizes,
@@ -898,7 +898,7 @@ index aeea0d19ad..88772764c6 100644
              )
  
          decode_metadata = None
-@@ -1932,6 +2005,7 @@ def build_prefill_chunk_metadata(
+@@ -1992,6 +2065,7 @@ def build_prefill_chunk_metadata(
      dcp_world_size: int = 1,
      cp_kv_cache_interleave_size: int = 1,
      pcp_plan: PCPGlobalChunkPlan | None = None,
@@ -906,7 +906,7 @@ index aeea0d19ad..88772764c6 100644
  ) -> DeepseekV32IndexerPrefillChunkMetadata | None:
      if pcp_plan is not None:
          total_seq_lens = pcp_plan.total
-@@ -1978,6 +2052,8 @@ def build_prefill_chunk_metadata(
+@@ -2038,6 +2112,8 @@ def build_prefill_chunk_metadata(
      query_start_loc = (
          query_start_loc[start_idx : end_idx + 1] - query_start_loc[start_idx]
      )
@@ -915,7 +915,7 @@ index aeea0d19ad..88772764c6 100644
  
      total_query_len = int(
          (query_start_loc_cpu[end_idx] - query_start_loc_cpu[start_idx]).item()
-@@ -2020,6 +2096,7 @@ def build_prefill_chunk_metadata(
+@@ -2080,6 +2156,7 @@ def build_prefill_chunk_metadata(
          cp_kv_cache_interleave_size,
          num_reqs=num_reqs,
          COMPRESS_RATIO=compress_ratio,

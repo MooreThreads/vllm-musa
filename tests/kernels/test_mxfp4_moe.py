@@ -115,7 +115,7 @@ def test_routed_fp4(tokens, use_expert_map):
 
 
 @pytest.mark.parametrize("tokens", [137, 2048])
-def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_marks_inactive_tiles(
+def test_routed_fp4_all_remote_ep_rank_returns_zeros_in_eager_and_graph_capture(
     tokens, monkeypatch
 ):
     import mate.gemm
@@ -129,37 +129,91 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_and_marks_inactive_tiles(
         0.25
         * torch.randn(tokens, w2.shape[1], generator=torch.Generator().manual_seed(23))
     ).bfloat16()
+    x_gpu = x.musa()
+    w13_gpu, w2_gpu = w13.musa(), w2.musa()
+    s13_res, s13_epi = factor_fp4_scales(s13.musa())
+    s2_res, s2_epi = factor_fp4_scales(s2.musa())
     # Route every token to remote global expert 1 (mapped to -1 on this rank).
     ids = torch.ones((tokens, 2), dtype=torch.int32, device="musa")
     weights = torch.full((tokens, 2), 0.5, device="musa")
     expert_map = torch.tensor([0, -1, 1], dtype=torch.int32, device="musa")
 
-    recorded_tile_heads = []
+    recorded_shapes = []
+    recorded_eager_heads = []
     real_ragged = mate.gemm.ragged_moe_gemm_mixed_dtype
 
     def wrapped_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs):
-        recorded_tile_heads.append(ragged_tokens_info[::256].cpu().tolist())
+        recorded_shapes.append(int(input_a[0].shape[0]))
+        recorded_eager_heads.append(ragged_tokens_info[::256].cpu().tolist())
         return real_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs)
 
     monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", wrapped_ragged)
     actual = mxfp4_moe(
-        x.musa(),
-        w13.musa(),
-        w2.musa(),
-        *factor_fp4_scales(s13.musa()),
-        *factor_fp4_scales(s2.musa()),
+        x_gpu,
+        w13_gpu,
+        w2_gpu,
+        s13_res,
+        s13_epi,
+        s2_res,
+        s2_epi,
         weights,
         ids,
         expert_map,
         swiglu_limit=10.0,
     )
-    assert len(recorded_tile_heads) == 2
-    for heads in recorded_tile_heads:
-        # Only the single guard tile at row 0 carries expert 0; every tail M256
-        # tile head is marked -1 on device without any host synchronization.
+    assert recorded_shapes == [256, 256]
+    assert recorded_eager_heads == [[0], [0]]
+    assert torch.equal(actual.cpu(), torch.zeros_like(x))
+
+    full_rows = (((tokens * 2 + 2 * 255) + 255) // 256) * 256
+    captured_indices_views = []
+
+    def capture_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs):
+        captured_indices_views.append(ragged_tokens_info)
+        return real_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs)
+
+    monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", capture_ragged)
+    torch.musa.synchronize()
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        captured = mxfp4_moe(
+            x_gpu,
+            w13_gpu,
+            w2_gpu,
+            s13_res,
+            s13_epi,
+            s2_res,
+            s2_epi,
+            weights,
+            ids,
+            expert_map,
+            swiglu_limit=10.0,
+        )
+    monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", real_ragged)
+    assert [int(v.shape[0]) for v in captured_indices_views] == [full_rows, full_rows]
+    graph.replay()
+    for view in captured_indices_views:
+        heads = view[::256].cpu().tolist()
+        assert len(heads) == full_rows // 256
         assert heads[0] == 0
         assert all(h == -1 for h in heads[1:])
-    assert torch.equal(actual.cpu(), torch.zeros_like(x))
+    assert torch.equal(captured.cpu(), torch.zeros_like(x))
+    ids.zero_()
+    eager_local = mxfp4_moe(
+        x_gpu,
+        w13_gpu,
+        w2_gpu,
+        s13_res,
+        s13_epi,
+        s2_res,
+        s2_epi,
+        weights,
+        ids,
+        expert_map,
+        swiglu_limit=10.0,
+    )
+    graph.replay()
+    torch.testing.assert_close(captured.cpu(), eager_local.cpu(), rtol=0, atol=0)
 
 
 def test_lossless_row_scale_factoring():

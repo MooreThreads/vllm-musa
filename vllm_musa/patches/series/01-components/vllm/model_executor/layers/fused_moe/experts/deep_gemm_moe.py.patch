@@ -6,33 +6,77 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch
 ---
- .../layers/fused_moe/experts/deep_gemm_moe.py | 70 ++++++++++++++-----
- 1 file changed, 54 insertions(+), 16 deletions(-)
+ .../layers/fused_moe/experts/deep_gemm_moe.py | 113 +++++++++++++-----
+ 1 file changed, 84 insertions(+), 29 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-index 0eef7a8335..23dd3a1f64 100644
+index 0eef7a8335..2c193738c0 100644
 --- a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-@@ -371,6 +371,10 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+@@ -347,7 +347,7 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+ 
+         assert w2.size(1) == K
+ 
+-        M_sum, _ = compute_aligned_M_and_alignment(
++        M_sum, align_used = compute_aligned_M_and_alignment(
+             M=topk_ids.size(0),
+             num_topk=topk_ids.size(1),
+             local_num_experts=local_num_experts,
+@@ -371,19 +371,41 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
              )
              and activation in (MoEActivation.SILU, MoEActivation.SWIGLUOAI_UNINTERLEAVE)
          )
+-        a1q, a1q_scale, grouped_layout, inv_perm, align_used = deepgemm_moe_permute(
+-            aq=a1q,
+-            aq_scale=a1q_scale,
+-            topk_ids=topk_ids,
+-            local_num_experts=local_num_experts,
+-            expert_map=expert_map,
+-            expert_tokens_meta=expert_tokens_meta,
+-            aq_out=a1q_perm,
+-            # MXFP8 uses a 32-element activation-scale group (block_shape[1]);
+-            # FP8-block keeps the default (128) alignment.
+-            block_size=self.block_shape[1] if self.mxfp8 else None,
+-            use_psum_layout=use_psum_layout,
 +        threshold = self.moe_config.per_expert_gemm_token_threshold
 +        use_per_expert = (
 +            threshold is not None and not self.mxfp8 and topk_ids.size(0) > threshold
-+        )
-         a1q, a1q_scale, grouped_layout, inv_perm, align_used = deepgemm_moe_permute(
-             aq=a1q,
-             aq_scale=a1q_scale,
-@@ -383,6 +387,7 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
-             # FP8-block keeps the default (128) alignment.
-             block_size=self.block_shape[1] if self.mxfp8 else None,
-             use_psum_layout=use_psum_layout,
-+            use_expert_counts=use_per_expert,
          )
++        if (
++            use_per_expert
++            and self.moe_config.pack_routes
++            and expert_map is not None
++            and expert_tokens_meta is None
++        ):
++            from vllm_musa.kernels.packed_routes import pack_routes
++
++            a1q_scale, grouped_layout, inv_perm = pack_routes(
++                a1q,
++                a1q_scale,
++                topk_ids,
++                expert_map,
++                local_num_experts,
++                a1q_perm,
++                align_used,
++            )
++            a1q = a1q_perm
++        else:
++            a1q, a1q_scale, grouped_layout, inv_perm, align_used = deepgemm_moe_permute(
++                aq=a1q,
++                aq_scale=a1q_scale,
++                topk_ids=topk_ids,
++                local_num_experts=local_num_experts,
++                expert_map=expert_map,
++                expert_tokens_meta=expert_tokens_meta,
++                aq_out=a1q_perm,
++                block_size=self.block_shape[1] if self.mxfp8 else None,
++                use_psum_layout=use_psum_layout,
++                use_expert_counts=use_per_expert,
++            )
          assert a1q.size(0) == M_sum
  
-@@ -402,34 +407,67 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+         # MXFP8 (1x32) drives the fp8_fp4-aliased grouped GEMM with recipe
+@@ -402,34 +424,67 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
          # under cudagraph replay.
          with mk_alignment_scope(align_used):
              mm1_out = _resize_cache(workspace2, (M_sum, N))
