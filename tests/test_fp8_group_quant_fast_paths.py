@@ -44,7 +44,6 @@ def test_prefill_group_quant_source_contract() -> None:
 
     custom = _read("vllm_musa/patches/vllm___custom_ops.patch.py")
     assert "_make_musa_silu_and_mul_per_block_quant" in custom
-    assert "VLLM_MUSA_FP8_GROUP_QUANT_FAST" in custom
     assert "input.numel() < (1 << 20)" in custom
 
     fp8_patch = _read(
@@ -54,7 +53,6 @@ def test_prefill_group_quant_source_contract() -> None:
     assert "_musa_jit_quant" in fp8_patch
     assert "group_size in (32, 64)" in fp8_patch
     assert "x.numel() >= (1 << 20)" in fp8_patch
-    assert "VLLM_MUSA_FP8_GROUP_QUANT_FAST" in fp8_patch
 
     triton_patch = _read(
         "vllm_musa/patches/series/01-components/vllm/model_executor/"
@@ -133,7 +131,6 @@ def test_musa_silu_quant_wrapper_dispatch_and_fallback(
     monkeypatch.setattr(quant_mod, "per_token_group_quant_8bit", fake_quant)
     monkeypatch.setattr(quant_utils, "get_fp8_min_max", lambda: (-448.0, 448.0))
     wrapped = patch_mod._make_musa_silu_and_mul_per_block_quant(original)
-    monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1")
 
     x = torch.zeros((1024, 1024), dtype=torch.bfloat16)
     for group_size in (32, 64, 128):
@@ -151,12 +148,6 @@ def test_musa_silu_quant_wrapper_dispatch_and_fallback(
         assert calls[0]["min_8bit"] == -448.0
         assert calls[0]["max_8bit"] == 448.0
 
-    monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "0")
-    calls.clear()
-    assert wrapped(x, 64, torch.float8_e4m3fn) == ("fallback", 64)
-    assert calls == []
-
-    monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1")
     fallback_cases = [
         (x, 16, torch.float8_e4m3fn),
         (torch.zeros((64, 1024), dtype=torch.bfloat16), 64, torch.float8_e4m3fn),
@@ -196,9 +187,7 @@ def test_musa_silu_quant_wrapper_dispatch_and_fallback(
 
 
 @requires_musa
-def test_musa_group_quant_parity_and_nonfinite(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_musa_group_quant_parity_and_nonfinite() -> None:
     import torch
     import torch.nn.functional as F
 
@@ -207,7 +196,6 @@ def test_musa_group_quant_parity_and_nonfinite(
     from vllm_musa.jit_kernel.csrc.quant import per_token_group_quant_8bit
 
     torch.musa.set_device(0)
-    monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1")
     vllm_musa.register_out_of_tree()
 
     for group_size in (32, 64, 128):
@@ -363,7 +351,6 @@ def test_musa_fp8_utils_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     large = torch.randn((512, 2560), device="musa", dtype=torch.bfloat16)
     small = torch.randn((64, 2560), device="musa", dtype=torch.bfloat16)
 
-    monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1")
     for module, attr, getter in (
         (upstream_fp8_utils, "_MUSA_JIT_QUANT", "_musa_jit_quant"),
         (musa_fp8_utils, "_MUSA_JIT_GROUP_QUANT", "_musa_jit_group_quant"),
@@ -383,14 +370,10 @@ def test_musa_fp8_utils_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
         assert calls == [64, 32]
         module.per_token_group_quant_fp8(large, 128, use_ue8m0=False)
         assert calls == [64, 32]
-        monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "0")
-        module.per_token_group_quant_fp8(large, 64, use_ue8m0=False)
-        assert calls == [64, 32]
-        monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1")
 
 
 @requires_musa
-def test_musa_group_quant_graph_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_musa_group_quant_graph_capture() -> None:
     import torch
 
     vllm_musa = pytest.importorskip("vllm_musa")
@@ -400,7 +383,6 @@ def test_musa_group_quant_graph_capture(monkeypatch: pytest.MonkeyPatch) -> None
     )
 
     torch.musa.set_device(0)
-    monkeypatch.setenv("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1")
     vllm_musa.register_out_of_tree()
 
     x = torch.randn((1024, 1024), device="musa", dtype=torch.bfloat16)

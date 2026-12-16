@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/quantization/utils/fp8_u
 
 Musa-Series: 01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch
 ---
- .../layers/quantization/utils/fp8_utils.py         | 71 +++++++++++++++++++++-
- 1 file changed, 70 insertions(+), 1 deletion(-)
+ .../layers/quantization/utils/fp8_utils.py         | 69 +++++++++++++++++++++-
+ 1 file changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/quantization/utils/fp8_utils.py b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
-index 00f9e5b92eedb873244b0a77cc25ca67d889b827..1c44c4961d79ffe0c1e0a68a8416d7236ccbc5b2 100644
+index 00f9e5b92eedb873244b0a77cc25ca67d889b827..b0af5f6b5f4b5b9824f457cbc3aecca61454abb0 100644
 --- a/vllm/model_executor/layers/quantization/utils/fp8_utils.py
 +++ b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
 @@ -629,6 +629,32 @@ def _per_token_group_quant_fp8_colmajor(
@@ -45,7 +45,7 @@ index 00f9e5b92eedb873244b0a77cc25ca67d889b827..1c44c4961d79ffe0c1e0a68a8416d723
  def per_token_group_quant_fp8(
      x: torch.Tensor,
      group_size: int,
-@@ -702,8 +728,51 @@ def per_token_group_quant_fp8(
+@@ -702,8 +728,49 @@ def per_token_group_quant_fp8(
  
      # prefer CUDA/XPU kernel if available
      # TODO(bnell): this causes some fp8 moe test to fail.
@@ -82,8 +82,6 @@ index 00f9e5b92eedb873244b0a77cc25ca67d889b827..1c44c4961d79ffe0c1e0a68a8416d723
 +        and x.data_ptr() % 16 == 0
 +        and x_q.data_ptr() % 8 == 0
 +        and x.numel() >= (1 << 20)
-+        and os.environ.get("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1").lower()
-+        not in {"0", "false", "no", "off"}
 +    ):
 +        _musa_jit_quant()(
 +            x, x_q, x_s, group_size, eps, fp8_min, fp8_max, False, False

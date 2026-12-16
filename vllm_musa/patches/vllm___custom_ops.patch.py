@@ -268,15 +268,6 @@ def _make_musa_scaled_fp8_quant(
     return musa_scaled_fp8_quant
 
 
-def _musa_fast_group_quant_enabled() -> bool:
-    return os.environ.get("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1").lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
-
-
 def _make_musa_silu_and_mul_per_block_quant(
     original: Callable,
 ) -> Callable:
@@ -290,8 +281,7 @@ def _make_musa_silu_and_mul_per_block_quant(
         is_scale_transposed: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if (
-            not _musa_fast_group_quant_enabled()
-            or scale_ub is not None
+            scale_ub is not None
             or is_scale_transposed
             or input.ndim != 2
             or input.shape[-1] % 2 != 0

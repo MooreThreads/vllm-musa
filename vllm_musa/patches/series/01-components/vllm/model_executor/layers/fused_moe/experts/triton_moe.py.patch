@@ -5,23 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/experts/triton
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch
 ---
- .../layers/fused_moe/experts/triton_moe.py         | 23 ++++++++++++++++++----
- 1 file changed, 19 insertions(+), 4 deletions(-)
+ .../layers/fused_moe/experts/triton_moe.py              | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/experts/triton_moe.py b/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
-index ee3b9b3f4bb2e28cfc3160740204c3703dbccb74..a3874a4648ee558445f9e0f1e31379192f8e5a92 100644
+index ee3b9b3f4bb2e28cfc3160740204c3703dbccb74..382d6baef509d2554612cc08abf99ecdd9482a9a 100644
 --- a/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
-@@ -2,6 +2,8 @@
- # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
- """Triton-based MoE expert implementations."""
- 
-+import os
-+
- import torch
- 
- import vllm.model_executor.layers.fused_moe.modular_kernel as mk
-@@ -497,21 +499,34 @@ class TritonExperts(LoRAExpertsMixin, mk.FusedMoEExpertsModular):
+@@ -497,21 +497,30 @@ class TritonExperts(LoRAExpertsMixin, mk.FusedMoEExpertsModular):
          a2q_scale: torch.Tensor | None = None
  
          # Fuse SiLU+Mul + FP8 block quantize into a single kernel
@@ -44,10 +35,6 @@ index ee3b9b3f4bb2e28cfc3160740204c3703dbccb74..a3874a4648ee558445f9e0f1e3137919
 +                    current_platform.is_musa()
 +                    and intermediate_cache1.numel() >= (1 << 20)
 +                    and self.block_shape in ([32, 32], [64, 64])
-+                    and os.environ.get(
-+                        "VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1"
-+                    ).lower()
-+                    not in {"0", "false", "no", "off"}
 +                )
 +            )
              and lora_context is None
