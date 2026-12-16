@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch
  1 file changed, 40 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-index 9b28ed6dca..6aa1f0de7c 100644
+index 9b28ed6..dd7e050 100644
 --- a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 @@ -41,7 +41,9 @@ def _qsa_mqa_paged_uniform_kernel(
@@ -34,7 +34,51 @@ index 9b28ed6dca..6aa1f0de7c 100644
      request = tl.program_id(0)
      query_base = tl.load(query_start_loc_ptr)
      query_end = query_offset + num_rows
-@@ -483,6 +487,40 @@ def _topk(
+@@ -326,6 +330,18 @@ def warmup_qsa_mqa_paged_decode(
+         max_num_batched_tokens,
+         columns,
+     )
++    if current_platform.is_musa() and (
++        num_heads == 4
++        and head_dim == 128
++        and page_size in (4, 8, 16, 32, 64, 264, 320)
++        and page_table_width > 0
++    ):
++        from vllm_musa.jit_kernel.csrc.qsa_mqa_decode import (
++            qsa_mqa_decode_warmup,
++        )
++
++        qsa_mqa_decode_warmup()
++
+     if not profiles:
+         return ()
+ 
+@@ -401,6 +417,24 @@ def _prefill_logits(
+         num_queries, logits_width
+     )
+ 
++    if current_platform.is_musa():
++        from vllm_musa.jit_kernel.tilelang.qsa_mqa_prefill import (
++            qsa_mqa_prefill,
++        )
++
++        if qsa_mqa_prefill(
++            q,
++            k_cache,
++            page_table,
++            query_start_loc,
++            visible_blocks,
++            logits,
++            max_query_len,
++            query_offset,
++            num_queries,
++        ):
++            return logits
++
+     # tuned on GB300
+     if k_cache.dtype == torch.float8_e4m3fn:
+         TILE_R, STAGES, num_warps = 32, 2, 8
+@@ -483,6 +517,40 @@ def _topk(
  ) -> None:
      # similar dispatch logic as DeepSeek indexer
      block_topk = token_topk // compress_ratio
@@ -75,3 +119,36 @@ index 9b28ed6dca..6aa1f0de7c 100644
      use_cooperative_topk = (
          logits.shape[0] <= 64
          and logits.stride(0) % 4 == 0
+@@ -539,6 +607,32 @@ def qsa_select_paged_decode(
+ 
+     columns = page_table.shape[1] * k_cache.shape[1]
+     logits = torch.empty((q.shape[0], columns), dtype=torch.float32, device=q.device)
++
++    if current_platform.is_musa():
++        from vllm_musa.jit_kernel.csrc.qsa_mqa_decode import qsa_mqa_decode
++
++        if qsa_mqa_decode(
++            q,
++            k_cache,
++            page_table,
++            visible_blocks,
++            logits,
++            decode_query_len,
++        ):
++            _topk(
++                logits,
++                visible_blocks,
++                token_topk,
++                compress_ratio,
++                block_indices,
++                torch.empty(
++                    (_TOPK_WORKSPACE_BYTES,),
++                    dtype=torch.uint8,
++                    device=q.device,
++                ),
++            )
++            return
++
+     tiles_per_program = _decode_tiles_per_program(num_requests, columns)
+     grid = (
+         num_requests,
