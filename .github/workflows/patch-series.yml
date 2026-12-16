@@ -195,7 +195,8 @@ jobs:
             tests/test_sparse_indexer_prefill_chunk_split.py \
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
-            tests/test_deepseek_ocr_tokenizer_registry.py
+            tests/test_deepseek_ocr_tokenizer_registry.py \
+            tests/test_w4afp8_quantization.py
       - name: Test ShardQ mixed batches and Gloo exchange on CPU
         env:
           PYTHONPATH: third_party/vllm
