@@ -509,9 +509,26 @@ def test_csrc_topk_fuses_qwen_shared_gate(
     torch.manual_seed(790)
     device = torch.device("musa")
     rows = 7
-    combined_logits = torch.randn(
-        (rows, routed_experts + 1), device=device, dtype=dtype
+    # Give each routed expert a unique, widely separated top-k logit. A plain
+    # BF16 random tensor can contain ties in the selected experts; the exact
+    # ordering among equal logits is not a correctness property of this fusion.
+    routed_values = torch.linspace(
+        512.0,
+        64.0,
+        steps=routed_topk,
+        device=device,
+        dtype=torch.float32,
+    ).to(dtype)
+    combined_logits = torch.full(
+        (rows, routed_experts + 1),
+        -1.0,
+        device=device,
+        dtype=dtype,
     )
+    for row in range(rows):
+        selected = torch.randperm(routed_experts, device=device)[:routed_topk]
+        combined_logits[row, selected] = routed_values
+    combined_logits[:, routed_experts] = 32.0
 
     weights = torch.empty((rows, routed_topk + 1), device=device, dtype=torch.float32)
     ids = torch.empty((rows, routed_topk + 1), device=device, dtype=torch.int32)
