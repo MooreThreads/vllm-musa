@@ -187,6 +187,7 @@ def test_materialized_prefill_multi_request_boundary_rebases_to_next_request(
         cu_seqlen_ke=_FakeTensor((4,), values=(6, 7, 12, 13)),
         total_seq_lens=13,
         token_start=0,
+        contiguous_tile_rows=0,
         paged_mqa_schedules={},
     )
     ok = run(

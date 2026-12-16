@@ -261,6 +261,50 @@ def test_block128_prefill_fp8_mqa_topk_matches_torch(musa_torch):
     )
 
 
+def test_contiguous_prefill_keeps_causal_bounds_across_tiles(musa_torch, monkeypatch):
+    from vllm_musa.kernels import sparse_attn_indexer as indexer
+
+    monkeypatch.setattr(indexer, "get_tp_group", lambda: SimpleNamespace(world_size=1))
+    monkeypatch.setattr(
+        indexer, "get_forward_context", lambda: SimpleNamespace(attn_metadata={})
+    )
+    torch = musa_torch
+    rows, heads, width, topk = 513, 32, 128, 8
+    pages = torch.zeros(3, 64, width, dtype=torch.float32)
+    pages[:, :, 0] = 1
+    scales = (1 + torch.arange(192) * 67 % 192).float().reshape(3, 64)
+    keys = pages.to(torch.float8_e4m3fn).view(torch.uint8).reshape(3, -1)
+    cache = torch.cat((keys, scales.view(torch.uint8)), dim=1)
+    cache = cache.reshape(3, 64, width + 4).to("musa")
+    table = torch.tensor([[2, 0, 1]], dtype=torch.int32, device="musa")
+    ends = 32 + torch.arange(rows, dtype=torch.int32) % 140
+    chunk = SimpleNamespace(
+        num_reqs=1,
+        total_seq_lens=171,
+        block_table=table,
+        cu_seq_lens=table.new_tensor([0, 171]),
+        cu_seqlen_ks=table.new_zeros(rows),
+        cu_seqlen_ke=ends.to("musa"),
+        contiguous_tile_rows=512,
+    )
+    query = torch.ones(rows, heads, width).to(torch.float8_e4m3fn).to("musa")
+    weights = torch.full((rows, heads), 1 / heads, device="musa")
+    actual = table.new_full((rows, topk), -1)
+    assert indexer._musa_try_fill_prefill_topk_from_materialized_logits(
+        query,
+        cache,
+        weights,
+        chunk,
+        actual,
+        topk,
+        ExactIndexerMaterializationMode.STANDARD,
+    )
+    values = scales[[2, 0, 1]].flatten()[:171].expand(rows, -1)
+    masked = values.masked_fill(torch.arange(171) >= ends[:, None], -torch.inf)
+    expected = masked.topk(topk).indices
+    assert torch.equal(actual.cpu().sort().values, expected.sort().values)
+
+
 def test_decode_only_short_prefill_falls_back_to_native():
     import numpy as np
 
@@ -409,6 +453,7 @@ def test_glm_materialized_prefill_selector(
     chunk = SimpleNamespace(
         num_reqs=1,
         total_seq_lens=width,
+        contiguous_tile_rows=0,
         cu_seqlen_ks=starts,
         cu_seqlen_ke=ends,
         block_table=ends.new_zeros((1, (width + 63) // 64)),
