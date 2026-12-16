@@ -1398,6 +1398,17 @@ def _can_use_musa_native_fp8_moe_gemv(
 _FP8_BLOCK_MOE_GEMV_MAX_TOKENS = 5
 _FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS = {32: 32, 64: 12, 128: 16}
 _FP8_BLOCK_SCALED_MOE_GEMV_BLOCK_SIZES = (16, 32, 64, 128)
+# (hidden_size, intermediate_size_per_partition, scale block) for the Qwen4-Exp
+# decode shapes this path was measured on. Other FP8 block MoE shapes keep their
+# existing path so a small-M dispatch change cannot alter unrelated models.
+_FP8_BLOCK_MOE_GEMV_NATIVE_SHAPES = frozenset(
+    {
+        (2048, 512, 128),  # Qwen4-35B-A3B-FP8 TP1
+        (2560, 128, 128),  # Qwen3.8-Flash-Next-FP8 TP8
+        (2560, 160, 32),  # Qwen3.8-Flash-Next-FP8 TP4
+        (2560, 320, 64),  # Qwen3.8-Flash-Next-FP8 TP2
+    }
+)
 
 
 def _native_fp8_block_scaled_moe_gemv_supported(
@@ -1445,7 +1456,8 @@ def _native_fp8_block_scaled_moe_gemv_supported(
     num_tokens, hidden_size = hidden_states.shape
     num_experts, w1_out, w1_k = w1.shape
     if (
-        w1_out % 2 != 0
+        num_tokens <= 0
+        or w1_out % 2 != 0
         or w1_k != hidden_size
         or hidden_size % block != 0
         or topk_ids.dim() != 2
@@ -1455,6 +1467,8 @@ def _native_fp8_block_scaled_moe_gemv_supported(
     ):
         return False
     inter = w1_out // 2
+    if (hidden_size, inter, block) not in _FP8_BLOCK_MOE_GEMV_NATIVE_SHAPES:
+        return False
     if (
         inter % block != 0
         or w2.shape != (num_experts, hidden_size, inter)

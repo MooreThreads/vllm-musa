@@ -148,7 +148,8 @@ def supported(
     num_tokens, hidden_size = hidden_states.shape
     num_experts, w1_out, w1_k = w1.shape
     if (
-        w1_out % 2 != 0
+        num_tokens <= 0
+        or w1_out % 2 != 0
         or w1_k != hidden_size
         or hidden_size % block != 0
         or topk_ids.dim() != 2
