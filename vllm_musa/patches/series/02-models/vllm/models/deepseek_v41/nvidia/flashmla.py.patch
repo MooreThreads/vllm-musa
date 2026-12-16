@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/flashmla.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/flashmla.py.patch
 ---
- vllm/models/deepseek_v41/nvidia/flashmla.py | 151 ++++++++++++++++----
- 1 file changed, 123 insertions(+), 28 deletions(-)
+ vllm/models/deepseek_v41/nvidia/flashmla.py | 173 ++++++++++++++++----
+ 1 file changed, 145 insertions(+), 28 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/flashmla.py b/vllm/models/deepseek_v41/nvidia/flashmla.py
-index ce3047ceca..8d37afb544 100644
+index ce3047ceca..f754540e76 100644
 --- a/vllm/models/deepseek_v41/nvidia/flashmla.py
 +++ b/vllm/models/deepseek_v41/nvidia/flashmla.py
 @@ -4,7 +4,18 @@
@@ -224,7 +224,7 @@ index ce3047ceca..8d37afb544 100644
                  )
  
              # Gather SWA KV
-@@ -331,6 +403,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -331,6 +403,50 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
              query_end = (
                  query_start_loc_cpu[num_decodes + chunk_end] - prefill_token_base
              )
@@ -232,28 +232,50 @@ index ce3047ceca..8d37afb544 100644
 +            chunk_out = output[query_start:query_end]
 +            if (
 +                swa_only
-+                and chunk_size == 1
 +                and chunk_N == 0
 +                and swa_metadata.prefill_left_visible is None
++                and not self.swa_cache_layer.bounded_replay
 +                and swa_metadata.prefill_seq_lens_cpu is not None
-+                and int(swa_metadata.prefill_seq_lens_cpu[chunk_start])
-+                == chunk_q.shape[0]
-+                and maybe_flash_mla_swa_only_prefill_pack8(
++                and swa_metadata.prefill_query_lens_cpu is not None
++            ):
++                req_q_lens = [
++                    int(v)
++                    for v in swa_metadata.prefill_query_lens_cpu[
++                        chunk_start:chunk_end
++                    ].tolist()
++                ]
++                req_seq_lens = [
++                    int(v)
++                    for v in swa_metadata.prefill_seq_lens_cpu[
++                        chunk_start:chunk_end
++                    ].tolist()
++                ]
++                req_kv_lens = [
++                    q_l + min(max(s_l - q_l, 0), self.window_size - 1)
++                    for q_l, s_l in zip(req_q_lens, req_seq_lens)
++                ]
++                pack8_kv = (
++                    kv[0, : req_kv_lens[0]].unsqueeze(1)
++                    if chunk_size == 1
++                    else kv[:chunk_size]
++                )
++                if maybe_flash_mla_swa_only_prefill_pack8(
 +                    q=chunk_q,
-+                    kv=kv[0, : chunk_q.shape[0]].unsqueeze(1),
++                    kv=pack8_kv,
 +                    sm_scale=self.scale,
 +                    attn_sink=self.attn_sink,
 +                    out=chunk_out,
 +                    local_heads=self.n_local_heads,
 +                    causal_window=self.window_size,
-+                )
-+            ):
-+                continue
++                    query_lens=req_q_lens,
++                    kv_lens=req_kv_lens,
++                ):
++                    continue
 +
              combined_indices_out = combined_indices_out[: query_end - query_start]
              combined_lens_out = combined_lens_out[: query_end - query_start]
  
-@@ -356,4 +450,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -356,4 +472,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
                  attn_sink=self.attn_sink,
                  topk_length=combined_lens,
                  out=output[query_start:query_end],

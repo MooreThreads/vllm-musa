@@ -239,7 +239,7 @@ index c21fc15a52..4a9269478d 100644
              num_batch_tokens, dtype=torch.int32, device=DEVICE_TYPE
          ),
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index 26afbc68c5..ca7f968bd2 100644
+index d3c99c8dc2..96a1918825 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
 @@ -121,6 +121,21 @@ class AttentionConfig:
@@ -265,7 +265,7 @@ index 26afbc68c5..ca7f968bd2 100644
      """Sparse MLA prefill workspace size, in multiples of `max_model_len`.
      FlashMLA sparse gathers a prefill step's context KV into this workspace and
 diff --git a/vllm/model_executor/layers/attention/mla_attention.py b/vllm/model_executor/layers/attention/mla_attention.py
-index db9e8dbc88..a0b533b70c 100644
+index 8e830b97ab..7375d89588 100644
 --- a/vllm/model_executor/layers/attention/mla_attention.py
 +++ b/vllm/model_executor/layers/attention/mla_attention.py
 @@ -299,6 +299,7 @@ from vllm.v1.attention.ops.pcp import (

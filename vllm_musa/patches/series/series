@@ -85,6 +85,7 @@
 01-components/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py.patch
 01-components/vllm/model_executor/kernels/mhc/tilelang.py.patch
 01-components/vllm/model_executor/layers/attention/attention.py.patch
+01-components/vllm/model_executor/layers/attention/mla_attention.py.patch
 01-components/vllm/model_executor/layers/fused_moe/activation.py.patch
 01-components/vllm/model_executor/layers/fused_moe/config.py.patch
 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch

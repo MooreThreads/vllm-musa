@@ -18,12 +18,14 @@ import torch
 # those names in the core sparse module to the MUSA `flash_mla` equivalents so
 # the sparse metadata builder and impl execute on MUSA.
 import vllm.v1.attention.backends.mla.flashmla_sparse as _core_sparse
+from vllm.config import get_current_vllm_config
 from vllm.config.cache import CacheDType
 from vllm.logger import init_logger
 from vllm.platforms.interface import DeviceCapability
 from vllm.v1.attention.backends.mla.flashmla_sparse import FlashMLASparseBackend
 from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
 
+from vllm_musa.optimization_contract import OptimizationFeature
 from vllm_musa.v1.attention.ops.flashmla import FlashMLASchedMeta as _musa_sched_meta
 from vllm_musa.v1.attention.ops.flashmla import (
     flash_mla_sparse_fwd as _musa_flash_mla_sparse_fwd,
@@ -238,12 +240,47 @@ class MUSAFlashMLASparseImpl(_core_sparse.FlashMLASparseImpl):
         from vllm.distributed import get_tensor_model_parallel_world_size
 
         super().__init__(*args, **kwargs)
+        config = get_current_vllm_config().attention_config
+        contract = self._musa_optimization_contract
+        self.pack_mla_weights = config.sparse_mla_pack_weights and contract.prefers(
+            OptimizationFeature.SPARSE_MLA_PACK_WEIGHTS
+        )
+        self.direct_v_up = config.sparse_mla_direct_v_up and contract.prefers(
+            OptimizationFeature.SPARSE_MLA_DIRECT_V_UP
+        )
+        self.pack_decode_query = (
+            config.sparse_mla_pack_decode_query
+            and contract.prefers(OptimizationFeature.SPARSE_MLA_PACK_DECODE_QUERY)
+            and self.kv_cache_dtype == "fp8_ds_mla"
+            and self.qk_rope_head_dim > 0
+        )
         self.use_shardq = (
             self.use_shardq
             and self.kv_cache_dtype == "fp8_ds_mla"
             and self.num_heads * get_tensor_model_parallel_world_size() <= 128
             and self.q_head_size == 576
         )
+
+    def forward_mqa(self, q, kv_c_and_k_pe_cache, attn_metadata, layer):
+        if (
+            self.pack_decode_query
+            and isinstance(q, tuple)
+            and not attn_metadata.num_prefills
+        ):
+            from vllm_musa.v1.attention.ops.pack_sparse_query import pack_query
+
+            nope, rope = q
+            heads = nope.size(1)
+            # DCP needs LSE in the original head layout.
+            padded = (
+                heads
+                if self.need_to_return_lse_for_decode
+                else self.fp8_decode_padded_heads
+            )
+            q = pack_query(nope, rope, padded)
+            out, lse = super().forward_mqa(q, kv_c_and_k_pe_cache, attn_metadata, layer)
+            return out[:, :heads], lse
+        return super().forward_mqa(q, kv_c_and_k_pe_cache, attn_metadata, layer)
 
     def _forward_fp8_kv_mixed_batch(
         self, q, kv_c_and_k_pe_cache, topk_indices, attn_metadata, kernel_metadata=None

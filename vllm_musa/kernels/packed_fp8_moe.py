@@ -34,6 +34,7 @@ def _initialize_ragged_indices(
     ALIGNMENT: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
+    # Requires offsets[EXPERTS] to hold the finalized ragged row total.
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = rows < ROWS
     total_active = tl.load(offsets_ptr + EXPERTS)
@@ -557,7 +558,9 @@ def _scratch_specs(
         rows = experts * capacity
     else:
         if alignment is None:
-            alignment = _ragged_alignment(fp4=fp4)
+            alignment = _ragged_alignment(
+                tokens, experts, intermediate, hidden, topk, fp4=fp4
+            )
         upper = routes + min(experts, routes) * (alignment - 1)
         rows = triton.cdiv(upper, alignment) * alignment
     fp8 = torch.float8_e4m3fn
@@ -604,9 +607,9 @@ def _masked_workspace(
     manager, device, experts, topk, hidden, intermediate, *, fp4=False
 ):
     def allocate():
-        max_routes = _max_masked_routes(experts)
+        max_routes = _max_masked_routes(experts, fp4=fp4)
         max_tokens = triton.cdiv(max_routes, topk)
-        capacity = _masked_capacity(max_routes, experts)
+        capacity = _masked_capacity(max_routes, experts, fp4=fp4)
         specs = _scratch_specs(
             max_tokens,
             topk,
@@ -749,7 +752,8 @@ def packed_fp8_moe(
     device = hidden_states.device
     routes = tokens * topk
     expect_tokens = triton.cdiv(routes, experts)
-    masked_capacity = _masked_capacity(routes, experts)
+    total_experts = expert_map.numel() if expert_map is not None else None
+    masked_capacity = _masked_capacity(routes, experts, fp4=fp4)
     masked = masked_capacity != 0
     if masked:
         alignment = 128
@@ -762,7 +766,24 @@ def packed_fp8_moe(
             )
         alignment = ragged_alignment
     else:
-        alignment = _ragged_alignment(fp4=fp4)
+        alignment = _ragged_alignment(
+            tokens,
+            experts,
+            intermediate,
+            hidden,
+            topk,
+            total_experts,
+            fp4=fp4,
+        )
+    if not fp4 and not masked and alignment == 256:
+        logger.info_once(
+            "Using M256 ragged W4AFP8 MUBIN tiles for prefill "
+            "(local_experts=%d, intermediate=%d, hidden=%d, topk=%d).",
+            experts,
+            intermediate,
+            hidden,
+            topk,
+        )
     capacity = masked_capacity if masked else alignment
     hidden_k_blocks = hidden // 128
     intermediate_k_blocks = intermediate // 128
@@ -816,7 +837,7 @@ def packed_fp8_moe(
     down_group128 = intermediate_scales_storage.ndim == 3
     gateup_scale_k_blocks = hidden_k_blocks if gateup_group128 else 1
     down_scale_k_blocks = intermediate_k_blocks if down_group128 else 1
-    total_experts = expert_map.numel() if expert_map is not None else experts
+    routed_total_experts = experts if total_experts is None else total_experts
     use_atomic_free_routing = (
         not masked
         and routes >= _ATOMIC_FREE_ROUTE_THRESHOLD
@@ -837,7 +858,7 @@ def packed_fp8_moe(
             local_ranks,
             block_counts,
             routes,
-            total_experts,
+            routed_total_experts,
             experts,
             expert_map is not None,
             chunks,
@@ -879,7 +900,7 @@ def packed_fp8_moe(
             local_ids,
             slots,
             routes,
-            total_experts,
+            routed_total_experts,
             experts,
             expert_map is not None,
             256,

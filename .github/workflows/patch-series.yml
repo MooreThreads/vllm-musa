@@ -170,6 +170,7 @@ jobs:
       - name: Check applied-tree source, sparse-indexer, and mHC contracts
         run: |
           python -m pytest -q tests/test_*source.py \
+            tests/test_deepseek_v4_long_prefill_indexer_patch.py \
             tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
             tests/test_deep_select_musa.py tests/test_glm53_prefill_deepselect.py \
             tests/test_glm_optimization_contract.py tests/test_mhc_delayed_fusion.py \
@@ -189,6 +190,7 @@ jobs:
             pillow prometheus-client py-cpuinfo pybase64 requests \
             starlette uvloop xgrammar
           python -m pytest -q tests/test_dsv41_swa_optimizations.py \
+            tests/test_flashmla_sparse_direct_out.py \
             tests/test_paged_mqa_schedule.py \
             tests/test_sparse_indexer_prefill_chunk_split.py \
             tests/test_musa_mem_utils_accounting.py \

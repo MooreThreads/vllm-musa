@@ -854,6 +854,25 @@ def test_shardq_respects_attention_config(requested):
     assert impl.use_shardq is requested
 
 
+def _init_musa_sparse_impl(impl, tp_size, attention_config):
+    from vllm_musa.optimization_contract import OptimizationFeature
+
+    config = SimpleNamespace(attention_config=attention_config)
+    initialize = _applied_function(
+        "v1/attention/backends/mla/flashmla_sparse.py",
+        "__init__",
+        owner="MUSAFlashMLASparseImpl",
+        package="vllm_musa",
+        get_current_vllm_config=lambda: config,
+        OptimizationFeature=OptimizationFeature,
+        super=lambda: Mock(),
+    )
+    with patch(
+        "vllm.distributed.get_tensor_model_parallel_world_size", return_value=tp_size
+    ):
+        initialize(impl)
+
+
 @pytest.mark.parametrize(
     "upstream_enabled,kv_format,local_heads,tp_size,q_width,expected",
     [
@@ -870,23 +889,42 @@ def test_musa_shardq_backend_shape(
     upstream_enabled, kv_format, local_heads, tp_size, q_width, expected
 ):
     impl = SimpleNamespace(
+        _musa_optimization_contract=Mock(prefers=lambda _: False),
         use_shardq=upstream_enabled,
         kv_cache_dtype=kv_format,
         num_heads=local_heads,
         q_head_size=q_width,
     )
-    initialize = _applied_function(
-        "v1/attention/backends/mla/flashmla_sparse.py",
-        "__init__",
-        owner="MUSAFlashMLASparseImpl",
-        package="vllm_musa",
-        super=lambda: Mock(),
-    )
-    with patch(
-        "vllm.distributed.get_tensor_model_parallel_world_size", return_value=tp_size
-    ):
-        initialize(impl)
+    _init_musa_sparse_impl(impl, tp_size, Mock())
     assert impl.use_shardq is expected
+
+
+@pytest.mark.parametrize(
+    "supported,disabled,kv_format,rope_dim,expected",
+    [
+        (True, None, "fp8_ds_mla", 64, (True, True, True)),
+        (True, "pack_weights", "fp8_ds_mla", 64, (False, True, True)),
+        (True, "direct_v_up", "fp8_ds_mla", 64, (True, False, True)),
+        (True, "pack_decode_query", "fp8_ds_mla", 64, (True, True, False)),
+        (True, None, "nvfp4_ds_mla", 64, (True, True, False)),
+        (True, None, "fp8_ds_mla", 0, (True, True, False)),
+        (False, None, "fp8_ds_mla", 64, (False, False, False)),
+    ],
+)
+def test_musa_sparse_layout_options(supported, disabled, kv_format, rope_dim, expected):
+    impl = SimpleNamespace(
+        _musa_optimization_contract=SimpleNamespace(prefers=lambda _: supported),
+        use_shardq=False,
+        kv_cache_dtype=kv_format,
+        qk_rope_head_dim=rope_dim,
+    )
+    config = SimpleNamespace(
+        sparse_mla_pack_weights=disabled != "pack_weights",
+        sparse_mla_direct_v_up=disabled != "direct_v_up",
+        sparse_mla_pack_decode_query=disabled != "pack_decode_query",
+    )
+    _init_musa_sparse_impl(impl, 8, config)
+    assert (impl.pack_mla_weights, impl.direct_v_up, impl.pack_decode_query) == expected
 
 
 class _GlooTP:
