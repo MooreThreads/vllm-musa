@@ -65,6 +65,8 @@ _MOE_SHAPE_INVENTORY_RECORDS = 0
 _MOE_SHAPE_INVENTORY_WARNED = False
 _DEEPGEMM_PREFILL_ENV = "VLLM_MUSA_MOE_DEEPGEMM_PREFILL"
 _DEEPGEMM_PREFILL_MIN_TOKENS_ENV = "VLLM_MUSA_MOE_DEEPGEMM_PREFILL_MIN_TOKENS"
+_DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS = 2500
+_DEEPGEMM_QWEN38_PREFILL_MIN_TOKENS = 16384
 _DEEPGEMM_PREFILL_WARNED = False
 _DEEPGEMM_BF16_PREFILL_MIN_TOKENS = 1024
 _DEEPGEMM_BF16_PREFILL_WARNED = False
@@ -418,6 +420,39 @@ def _can_use_musa_fp8_moe_grouped_gemm(
     )
 
 
+def _moe_deepgemm_prefill_shape_supported(
+    *,
+    hidden_tokens: int,
+    local_experts: int,
+    w1_output_size: int,
+    hidden_size: int,
+    top_k: int,
+    block_shape: list[int] | None,
+) -> bool:
+    """Match calibrated shapes and enforce their token bucket."""
+
+    if local_experts in (256, 257):
+        default_min_tokens = _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
+    elif (
+        block_shape == [128, 128]
+        and w1_output_size == 256
+        and hidden_size == 2560
+        and (local_experts, top_k) in ((512, 10), (513, 11))
+    ):
+        # Qwen3.8 TP8 pads its 80-wide intermediate shard to 128. Its w1
+        # output width is therefore 256, followed by 128x128 FP8 block
+        # scales. Folding the shared expert adds one expert and one routing
+        # column without changing either GEMM dimension. Cold-cache A/B only
+        # selected this backend at the 16K bucket, so smaller prefills retain
+        # Triton instead of accepting a measured regression.
+        default_min_tokens = _DEEPGEMM_QWEN38_PREFILL_MIN_TOKENS
+    else:
+        return False
+
+    min_tokens = _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, default_min_tokens)
+    return hidden_tokens >= min_tokens
+
+
 def _can_use_moe_deepgemm_prefill(
     *,
     hidden_states: torch.Tensor,
@@ -446,7 +481,9 @@ def _can_use_moe_deepgemm_prefill(
     if _env_flag_disabled(_DEEPGEMM_PREFILL_ENV):
         return False
 
-    min_tokens = _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, 2500)
+    min_tokens = _env_int(
+        _DEEPGEMM_PREFILL_MIN_TOKENS_ENV, _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
+    )
     if hidden_states.size(0) < min_tokens:
         return False
 
@@ -486,7 +523,14 @@ def _can_use_moe_deepgemm_prefill(
 
     E, N, K = w1.shape
     return (
-        E in (256, 257)
+        _moe_deepgemm_prefill_shape_supported(
+            hidden_tokens=hidden_states.size(0),
+            local_experts=E,
+            w1_output_size=N,
+            hidden_size=K,
+            top_k=topk_ids.size(1),
+            block_shape=block_shape,
+        )
         and N % 256 == 0
         and K % 128 == 0
         and hidden_states.size(1) == K
@@ -2823,9 +2867,16 @@ def _musa_fused_experts_impl_dispatch(
     # silently fall through to Triton because dispatch now owns this wrapper.
     deepgemm_prefill_candidate = (
         not _env_flag_disabled(_DEEPGEMM_PREFILL_ENV)
-        and hidden_states.shape[0] >= _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, 2500)
         and w1.dim() == 3
-        and w1.shape[0] in (256, 257)
+        and topk_ids.dim() == 2
+        and _moe_deepgemm_prefill_shape_supported(
+            hidden_tokens=hidden_states.shape[0],
+            local_experts=w1.shape[0],
+            w1_output_size=w1.shape[1],
+            hidden_size=w1.shape[2],
+            top_k=topk_ids.size(1),
+            block_shape=block_shape,
+        )
     )
     if (
         _MUSA_FUSED_MOE_REQUESTED_BACKEND == MusaFusedMoeBackend.AUTO
