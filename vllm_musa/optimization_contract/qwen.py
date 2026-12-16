@@ -11,6 +11,31 @@ from .types import (
     OptimizationFeature,
 )
 
+_QWEN4_EXP_ARCHITECTURES = frozenset(
+    {
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4ExpForCausalLM",
+        "Qwen4MoeForConditionalGeneration",
+    }
+)
+_QWEN4_EXP_MODEL_TYPES = frozenset(
+    {
+        "qwen4_exp",
+        "qwen4_exp_text",
+        "qwen4_moe",
+        "qwen4_moe_text",
+    }
+)
+_QWEN_FA3_SAMPLING_ARCHITECTURES = frozenset(
+    {
+        "Qwen2ForCausalLM",
+        "Qwen2MoeForCausalLM",
+        "Qwen3ForCausalLM",
+        "Qwen3MoeForCausalLM",
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+    }
+)
 QWEN_V2_SAMPLING_ARCHITECTURES = frozenset(
     {
         "Qwen2ForCausalLM",
@@ -21,20 +46,20 @@ QWEN_V2_SAMPLING_ARCHITECTURES = frozenset(
         "Qwen3_5MoeForConditionalGeneration",
         "Qwen3_5ForCausalLM",
         "Qwen3_5MoeForCausalLM",
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4ExpForCausalLM",
+        "Qwen4MoeForConditionalGeneration",
     }
 )
 QWEN_LEGACY_SAMPLING_ARCHITECTURES = frozenset(
     {
-        "Qwen2ForCausalLM",
-        "Qwen2MoeForCausalLM",
-        "Qwen3ForCausalLM",
-        "Qwen3MoeForCausalLM",
-        "Qwen3_5ForConditionalGeneration",
-        "Qwen3_5MoeForConditionalGeneration",
+        *_QWEN_FA3_SAMPLING_ARCHITECTURES,
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4MoeForConditionalGeneration",
     }
 )
 QWEN_FA3_ARCHITECTURES = frozenset(
-    {*QWEN_LEGACY_SAMPLING_ARCHITECTURES, "CosyVoice3Model"}
+    {*_QWEN_FA3_SAMPLING_ARCHITECTURES, "CosyVoice3Model"}
 )
 _QWEN35_36_ARCHITECTURES = frozenset(
     {
@@ -295,6 +320,13 @@ def resolve_qwen_contract(
     if "CosyVoice3Model" in architectures or model.model_type == "cosyvoice3":
         family = ModelFamily.QWEN2
         role = ModelRole.COSYVOICE_TALKER
+    elif (
+        architectures & _QWEN4_EXP_ARCHITECTURES
+        or model.model_type in _QWEN4_EXP_MODEL_TYPES
+        or model.outer_model_type in _QWEN4_EXP_MODEL_TYPES
+    ):
+        family = ModelFamily.QWEN4_EXP
+        role = ModelRole.TEXT
     # Current Qwen3.6 checkpoints deliberately reuse the Qwen3.5 HF schema:
     # Qwen3_5[Moe]ForConditionalGeneration with qwen3_5[_moe][_text].
     # A future Qwen3.6 schema change fails closed until explicitly added.
@@ -380,9 +412,14 @@ def resolve_qwen_contract(
             preferred.update(
                 {
                     OptimizationFeature.QWEN_LEGACY_GUMBEL,
-                    OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER,
                 }
             )
+            if (
+                model.family is not ModelFamily.QWEN4_EXP
+                or execution.tensor_parallel_size > 1
+            ):
+                # Qwen4-Exp has no vocabulary shard to gather at TP1.
+                preferred.add(OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER)
         if (
             OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred
             and execution.tensor_parallel_size == 4
