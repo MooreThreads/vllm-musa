@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fold a DeepSeek-V4-family shared expert into the routed FP8 expert stack.
+"""Fold a model's shared expert into the routed expert stack.
 
-The shared MLP has the per-rank shape and FP8 block format of a routed expert, so
-after loading its projections are appended to the routed weights as one more
-expert (``quantization/fp8.py``) and the router gives every token one extra slot
-at weight 1.0 on that expert. The MoE then runs routed and shared work in one
-grouped kernel chain, without the shared expert's separate GEMMs, activation and
-output add. Only models whose optimization contract prefers the fold take it.
+The shared MLP is appended as one more expert and the router gives every token
+one extra slot for it, so routed and shared work run in one grouped kernel
+chain. DeepSeek uses an optimization-contract gate; Qwen validates the concrete
+projection format and, when needed, block-quantizes and pads an excluded shared
+MLP to the routed TP layout.
 """
 
 from __future__ import annotations
@@ -81,7 +80,7 @@ def qwen_shared_expert_foldable(
     )
     if all(is_unquantized(method) for method in methods):
         # The FP8 hook appends an online-quantized copy of the shared MLP.
-        return routed_fp8
+        return routed_fp8 and not getattr(quant_config, "is_scale_e8m0", False)
     if all(is_block_fp8(method) for method in methods):
         return routed_fp8
     return False
