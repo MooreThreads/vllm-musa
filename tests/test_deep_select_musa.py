@@ -64,14 +64,27 @@ def test_series_selects_materialized_decode_logits_with_the_backend() -> None:
     )
     oot_source = (ROOT / "vllm_musa/kernels/sparse_attn_indexer.py").read_text()
     text = "\n".join(added) + "\n" + oot_source
-    assert text.count("logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,") == 3
     assert "get_indexer_topk(topk_backend)(" in text
+    module = ast.parse(oot_source)
+    scorers = {"fp8_mqa_logits", "fp8_paged_mqa_logits"}
+    seen = set()
+    for call in ast.walk(module):
+        if not isinstance(call, ast.Call):
+            continue
+        name = ast.unparse(call.func).split(".")[-1]
+        if name not in scorers:
+            continue
+        seen.add(name)
+        assert any(
+            keyword.arg == "logits_dtype"
+            and ast.unparse(keyword.value) == "_MUSA_INDEXER_LOGITS_DTYPE"
+            for keyword in call.keywords
+        ), call.lineno
+    assert seen == scorers
     # Both the row-length selector and the decode route past the fused
     # score-and-select kernels are gated on the same predicate.
     functions = {
-        node.name: node
-        for node in ast.parse(oot_source).body
-        if isinstance(node, ast.FunctionDef)
+        node.name: node for node in module.body if isinstance(node, ast.FunctionDef)
     }
     for name in (
         "_musa_select_indexer_topk",

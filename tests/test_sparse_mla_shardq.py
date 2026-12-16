@@ -43,6 +43,9 @@ def _offline_shardq_imports():
                 ),
             },
         ),
+        patch(
+            "vllm.platforms.interface.Platform.is_musa", create=True, return_value=False
+        ),
         patch("vllm.utils.torch_utils.is_pin_memory_available", return_value=False),
     ):
         yield
@@ -168,6 +171,132 @@ def test_variable_owner_exchange_and_inverse(tmp_path):
         nprocs=2,
         start_method="spawn",
     )
+
+
+@pytest.mark.parametrize(
+    "owner,workspace",
+    [
+        (SimpleNamespace(), None),
+        (SimpleNamespace(head_major_output=False), None),
+        (SimpleNamespace(head_major_output=True), object()),
+    ],
+)
+def test_unshard_delegates_to_upstream(owner, workspace, monkeypatch):
+    from vllm.v1.attention.ops import shardq
+
+    from vllm_musa.v1.attention.ops.shardq import unshard_out
+
+    original = Mock()
+    monkeypatch.setattr(shardq, "_workspace", workspace)
+    monkeypatch.setattr(shardq, "unshard_out", original)
+    args = (object(), SimpleNamespace(attn_metadata=owner), object())
+    assert unshard_out(*args) is original.return_value
+    original.assert_called_once_with(*args)
+
+
+@pytest.mark.parametrize(
+    "enabled,shardq,lora,preferred,expected",
+    [
+        (None, True, None, True, True),
+        (True, True, None, True, True),
+        (False, True, None, True, False),
+        (True, False, None, True, False),
+        (True, True, object(), True, False),
+        (True, True, None, False, False),
+    ],
+)
+def test_projection_group_binding(
+    monkeypatch, enabled, shardq, lora, preferred, expected
+):
+    from vllm.config.attention import AttentionConfig
+
+    from vllm_musa import optimization_contract
+
+    monkeypatch.setattr(optimization_contract, "prefers_feature", lambda *_: preferred)
+    options = {} if enabled is None else {"sparse_mla_qkv_a_row_split": enabled}
+    config = SimpleNamespace(
+        attention_config=AttentionConfig(**options),
+        lora_config=lora,
+    )
+    get_group = Mock()
+    init = _applied_function(
+        "model_executor/layers/mla.py",
+        "__init__",
+        owner="MultiHeadLatentAttentionWrapper",
+        super=object,
+        MLAAttention=Mock(return_value=SimpleNamespace(use_shardq=shardq)),
+        current_platform=SimpleNamespace(device_type="musa"),
+        get_current_vllm_config=lambda: config,
+        get_tp_group=get_group,
+    )
+    layer = SimpleNamespace()
+    init(layer, 6144, 8, 1.0, 128, 64, 128, 2048, 512, Mock(indexer=None))
+    assert layer.projection_group is (get_group.return_value if expected else None)
+    assert get_group.call_count == int(expected)
+
+
+@pytest.fixture
+def projection_setup():
+    context = SimpleNamespace(attn_metadata={})
+    project = _applied_function(
+        "model_executor/layers/mla.py",
+        "_project_prefill_rows",
+        owner="MultiHeadLatentAttentionWrapper",
+        get_forward_context=lambda: context,
+    )
+    layer = SimpleNamespace(
+        mla_attn=SimpleNamespace(layer_name="layer"),
+        projection_group=SimpleNamespace(
+            world_size=8, rank_in_group=0, all_gather=Mock()
+        ),
+        fused_qkv_a_proj=lambda data: (data,),
+    )
+    return project, layer, context
+
+
+@pytest.mark.parametrize("rows", [4096, 8192, 13120, 16384])
+def test_prefill_projection_restores_rank_order(projection_setup, rows):
+    project, layer, context = projection_setup
+    group = layer.projection_group
+    layer.fused_qkv_a_proj = lambda data: (data + 1,)
+    hidden = torch.arange(rows).view(-1, 1)
+    plan = SimpleNamespace(num_decode_tokens=0, token_ids=torch.arange(rows).flip(0))
+    context.attn_metadata["layer"] = SimpleNamespace(shardq=plan)
+    expected = hidden + 1
+    group.all_gather.return_value = expected
+    for rank in range(group.world_size):
+        group.rank_in_group = rank
+        assert project(layer, hidden) is expected
+    parts = [call.args[0] for call in group.all_gather.call_args_list]
+    assert torch.equal(torch.cat(parts), expected)
+    assert all(part.size(0) == rows // group.world_size for part in parts)
+
+
+@pytest.mark.parametrize(
+    "rows,decodes,covered",
+    [
+        (4088, 0, 4088),
+        (4097, 0, 4097),
+        (16392, 0, 16392),
+        (4096, 6, 4090),
+        (4096, 4096, 0),
+        (8192, 1, 8192),
+        (8192, 0, 8191),
+        (8192, 0, None),
+    ],
+)
+def test_prefill_projection_falls_back_to_full_rows(
+    projection_setup, rows, decodes, covered
+):
+    project, layer, context = projection_setup
+    if covered is not None:
+        plan = SimpleNamespace(
+            num_decode_tokens=decodes, token_ids=torch.arange(covered)
+        )
+        context.attn_metadata["layer"] = SimpleNamespace(shardq=plan)
+    hidden = torch.arange(rows).view(-1, 1)
+    assert project(layer, hidden) is hidden
+    layer.projection_group.all_gather.assert_not_called()
 
 
 @pytest.mark.parametrize("decodes", range(9))
@@ -342,6 +471,8 @@ def test_indexer_build_passes_original_causal_positions(
         supports_varlen=False,
         use_shardq=enabled,
         reuse_prefill_schedule=reuse_schedule,
+        contiguous_prefill=False,
+        adaptive_tiling=False,
         device="cpu",
         dcp_rank=0,
         dcp_world_size=1,
@@ -375,6 +506,7 @@ def test_indexer_build_passes_original_causal_positions(
         _BUILD_PREFILL_CHUNK_METADATA_KERNEL=launch,
     )
     old_row_policy = Mock(return_value=None)
+    envs = SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1)
     build = _applied_function(
         file,
         "build",
@@ -393,7 +525,7 @@ def test_indexer_build_passes_original_causal_positions(
         MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK=256,
         MIN_TP_SHARD_ROWS_PER_RANK=16_384,
         balanced_prefill_row_shard=old_row_policy,
-        envs=SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1),
+        envs=envs,
     )
     prefill = build(builder, 0, common).prefill
     sharded = enabled and minimum <= sum(lengths)
@@ -427,6 +559,22 @@ def test_indexer_build_passes_original_causal_positions(
             )
         else:
             assert actual is None
+
+    if sharded:
+        builder.contiguous_prefill = builder.adaptive_tiling = True
+        builder.max_prefill_buffer_size = 65536
+        envs.VLLM_SPARSE_INDEXER_MAX_LOGITS_MB = 512
+        (grouped,) = build(builder, 0, common).prefill.chunks
+        assert grouped.num_reqs == 3
+        assert grouped.token_end == len(rows)
+
+        common.max_seq_len = 32768
+        seq_lens[-1] = common.max_seq_len
+        common.block_table_tensor = torch.arange(3 * 512).reshape(3, 512)
+        split = build(builder, 0, common).prefill.chunks
+        assert [chunk.num_reqs for chunk in split] == [2, 1]
+        assert split[0].token_end == split[1].token_start == int((requests < 2).sum())
+        assert split[-1].contiguous_tile_rows == int((requests == 2).sum())
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -702,8 +850,9 @@ def test_pp_shared_cut_roles(cut, readers, producer, enabled):
         (True, ["local", "incoming"], True),
     ],
 )
+@pytest.mark.parametrize("head_major", [True, False])
 def test_pp_topk_metadata_only_for_receiving_group(
-    enabled, layer_names, reads_full_topk
+    enabled, layer_names, reads_full_topk, head_major
 ):
     layers = {
         "local": SimpleNamespace(impl=SimpleNamespace()),
@@ -713,7 +862,8 @@ def test_pp_topk_metadata_only_for_receiving_group(
         use_shardq=enabled,
         layer_names=layer_names,
         vllm_config=SimpleNamespace(
-            compilation_config=SimpleNamespace(static_forward_context=layers)
+            compilation_config=SimpleNamespace(static_forward_context=layers),
+            attention_config=SimpleNamespace(sparse_mla_head_major_output=head_major),
         ),
     )
     backend = "v1/attention/backends/mla/flashmla_sparse.py"
@@ -734,6 +884,7 @@ def test_pp_topk_metadata_only_for_receiving_group(
         metadata = SimpleNamespace(shardq=step_plan)
         parent.build.return_value = metadata
         assert build(builder, 0, object()) is metadata
+    assert owner_metadata.head_major_output is (enabled and head_major)
     if reads_full_topk:
         assert owner_metadata.pp_topk_rows.tolist() == [5, 2]
     else:
@@ -1123,7 +1274,11 @@ def _pp_rank_transfer(rank, rendezvous, tp_size):
                         build=lambda *_: parent
                     ),
                 )
-                build(SimpleNamespace(reads_full_topk=True), 0, object())
+                build(
+                    SimpleNamespace(reads_full_topk=True, head_major_output=False),
+                    0,
+                    object(),
+                )
                 reader = _applied_function(
                     backend,
                     "_forward_fp8_kv_mixed_batch",

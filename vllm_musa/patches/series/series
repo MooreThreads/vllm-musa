@@ -104,6 +104,7 @@
 01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch
 01-components/vllm/model_executor/layers/mhc.py.patch
 01-components/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py.patch
+01-components/vllm/model_executor/layers/mla.py.patch
 01-components/vllm/model_executor/layers/quantization/__init__.py.patch
 01-components/vllm/model_executor/layers/quantization/auto_awq.py.patch
 01-components/vllm/model_executor/layers/quantization/auto_gptq.py.patch
