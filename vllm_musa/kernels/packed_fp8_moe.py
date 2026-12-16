@@ -16,11 +16,31 @@ from vllm_musa.kernels.packed_fp8_policy import (
     _ragged_alignment,
     _use_group128,
 )
+from vllm_musa.utils.graph import is_current_stream_capturing
 
 logger = init_logger(__name__)
 _ATOMIC_FREE_ROUTE_THRESHOLD = 4096
 _ROUTE_SCAN_MAX_EXPERTS = 64
 _ROUTE_SCAN_BLOCK = 256
+
+
+def _is_compiling() -> bool:
+    compiler = getattr(torch, "compiler", None)
+    is_compiling = getattr(compiler, "is_compiling", None)
+    if callable(is_compiling):
+        try:
+            if is_compiling():
+                return True
+        except Exception:
+            return True
+    dynamo = getattr(torch, "_dynamo", None)
+    dynamo_compiling = getattr(dynamo, "is_compiling", None)
+    if callable(dynamo_compiling):
+        try:
+            return bool(dynamo_compiling())
+        except Exception:
+            return True
+    return False
 
 
 @triton.jit
@@ -29,14 +49,14 @@ def _initialize_ragged_indices(
     act_scales_ptr,
     inter_scales_ptr,
     offsets_ptr,
+    total_rows,
     EXPERTS: tl.constexpr,
-    ROWS: tl.constexpr,
     ALIGNMENT: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     # Requires offsets[EXPERTS] to hold the finalized ragged row total.
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    mask = rows < ROWS
+    mask = rows < total_rows
     total_active = tl.load(offsets_ptr + EXPERTS)
     tile_head = (rows % ALIGNMENT) == 0
     is_guard = (total_active == 0) & (rows == 0)
@@ -908,6 +928,7 @@ def packed_fp8_moe(
     fused_small_scatter = (
         masked and not gateup_group128 and tokens <= 8 and hidden <= 8192
     )
+    ragged_rows = rows
     if masked:
         offsets = counts
         indices = counts
@@ -966,17 +987,6 @@ def packed_fp8_moe(
                 dtype=torch.int32,
                 out=offsets[1:],
             )
-        indices = allocated[10]
-        _initialize_ragged_indices[(triton.cdiv(rows, 256),)](
-            indices,
-            activation_scales_storage,
-            intermediate_scales_storage,
-            offsets,
-            experts,
-            rows,
-            alignment,
-            256,
-        )
         row_quant_block = min(8192, triton.next_power_of_2(hidden))
         _quantize_tokens_per_row[(tokens,)](
             hidden_states_contig,
@@ -986,8 +996,29 @@ def packed_fp8_moe(
             row_quant_block,
             num_warps=4 if row_quant_block <= 1024 else 8,
         )
-        activation_scales = activation_scales_storage.view(-1, 1)
-        intermediate_scales = intermediate_scales_storage.view(-1, 1)
+        if (
+            expert_map is not None
+            and not is_current_stream_capturing()
+            and not _is_compiling()
+        ):
+            # MATE persistent ragged MUBIN kernels poll and zero every tile up
+            # to input_a.shape[0]. Under EP, trim eager slices to active local
+            # rows after launching token quantization while keeping graph
+            # capture static via on-device -1 tail markers.
+            ragged_rows = min(rows, max(alignment, int(offsets[experts].item())))
+        indices = allocated[10]
+        _initialize_ragged_indices[(triton.cdiv(ragged_rows, 256),)](
+            indices,
+            activation_scales_storage,
+            intermediate_scales_storage,
+            offsets,
+            ragged_rows,
+            experts,
+            alignment,
+            256,
+        )
+        activation_scales = activation_scales_storage[:ragged_rows].view(-1, 1)
+        intermediate_scales = intermediate_scales_storage[:ragged_rows].view(-1, 1)
 
     if not fused_small_scatter:
         scatter_block_words = min(2048, triton.next_power_of_2(hidden_words))
@@ -1047,10 +1078,10 @@ def packed_fp8_moe(
             )
         else:
             mate.gemm.ragged_moe_gemm_mixed_dtype(
-                (activation, scales),
+                (activation[:ragged_rows], scales),
                 (weight, b_scales),
-                indices,
-                output,
+                indices[:ragged_rows],
+                output[:ragged_rows],
                 alignment_m=alignment,
                 mixed_dtype=mixed_dtype,
                 backend="mubin",
