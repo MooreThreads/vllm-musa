@@ -165,7 +165,6 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_in_eager_and_graph_capture(
     assert recorded_eager_heads == [[0], [0]]
     assert torch.equal(actual.cpu(), torch.zeros_like(x))
 
-    # Graph capture keeps static full_rows and marks tail M256 tile heads -1 on device.
     full_rows = (((tokens * 2 + 2 * 255) + 255) // 256) * 256
     captured_indices_views = []
 
