@@ -138,8 +138,6 @@ def per_token_group_quant_fp8(
             and x_kernel.data_ptr() % 16 == 0
             and x_q.data_ptr() % 8 == 0
             and x_kernel.numel() >= (1 << 20)
-            and os.environ.get("VLLM_MUSA_FP8_GROUP_QUANT_FAST", "1").lower()
-            not in {"0", "false", "no", "off"}
         )
         if fast_jit_group:
             _musa_jit_group_quant()(
