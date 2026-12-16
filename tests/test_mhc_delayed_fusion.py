@@ -95,6 +95,7 @@ def test_prefill_matches_decomposed_delayed_seam(
         completed_modes.append(options.get("mixes_only", False))
         return result
 
+    monkeypatch.setenv("VLLM_MUSA_USE_MEGA_MHC", "0")
     monkeypatch.setattr(mhc, "_mhc_pre_deepgemm_big_fuse_run", record_kernel)
     actual = mhc.mhc_fused_post_pre_delayed_musa(
         *args, **kwargs, capture_aux=capture_aux
@@ -114,6 +115,7 @@ def test_256_tokens_keep_decode_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
     import vllm_musa.deepseek_v4_mhc as mhc
 
+    monkeypatch.setenv("VLLM_MUSA_USE_MEGA_MHC", "0")
     residual = mhc.mhc_post_musa(*args[:4])
     expected = mhc._mhc_pre_delayed_decode_norm_fuse(residual, *args[4:], **kwargs)
     monkeypatch.setattr(mhc, "_mhc_pre_delayed_big_fuse", _no_fallback)

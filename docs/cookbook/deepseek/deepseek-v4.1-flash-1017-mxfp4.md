@@ -76,6 +76,35 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"greedy","enable_adaptive_verification":true}'
 ```
 
+### Optional MATE MegaMoE and MegaGate with Adaptive-5
+
+On S5000, MATE MegaMoE uses FP8 × FP8. It loads the same MXFP4 checkpoint
+but expands routed experts to E4M3 with FP32 block scales in memory. Loading
+fails if the weights cannot be represented exactly. This path uses more GPU
+memory than the default packed FP4 path. Shared experts run separately.
+
+Use a MATE build providing `mega_mhc`, `mega_moe` and `mega_gate` (tested
+with `0.2.8.post2` and `0.2.9`). For a single 512K-token prompt plus 1K output tokens on
+eight 80 GiB S5000s, set `PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True`
+and add or replace these options in **DSpark Adaptive-5**:
+
+```bash
+  --kernel-config '{"moe_backend":"deep_gemm_mega_moe"}' \
+  --max-model-len 528384 \
+  --max-num-seqs 1 \
+  --max-num-batched-tokens 3072 \
+  --gpu-memory-utilization 0.942 \
+  --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":6,"cudagraph_capture_sizes":[4,6],"cudagraph_copy_inputs":false}'
+```
+
+Look for `MATE MegaMoE executed`, `MATE MegaGate executed` and
+`MATE MegaMHC executed` in the worker logs. MegaMHC is selected independently
+for eligible delayed post/pre operations with at least 257 local tokens by
+default (384 per rank for a full 3,072-token TP8 chunk). Smaller batches use
+the existing mHC path. Set `VLLM_MUSA_USE_MEGA_MHC=0` to disable MegaMHC or
+`VLLM_MUSA_USE_MEGA_GATE=0` (`VLLM_MUSA_MEGA_GATE_MIN_TOKENS=<N>`) to disable
+or raise the token threshold for MegaGate.
+
 ### DSpark Fixed-4
 
 ```bash

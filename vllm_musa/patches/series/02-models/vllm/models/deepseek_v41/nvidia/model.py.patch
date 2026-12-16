@@ -1,18 +1,29 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Fri, 11 Dec 2026 11:33:29 +0800
+Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
 ---
- vllm/models/deepseek_v41/nvidia/model.py | 20 ++++++++++++++++++--
- 1 file changed, 18 insertions(+), 2 deletions(-)
+ vllm/models/deepseek_v41/nvidia/model.py | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
-index 8ec0155f73..fbbf25f4f4 100644
+index 8ec0155f73..1645919148 100644
 --- a/vllm/models/deepseek_v41/nvidia/model.py
 +++ b/vllm/models/deepseek_v41/nvidia/model.py
-@@ -1426,6 +1426,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+@@ -150,6 +150,10 @@ class DeepseekV4MoE(DeepseekV4MoEBase):
+             reduce_results=reduce_results,
+             image_sentinel_lo=IMAGE_SENTINEL_BASE_ID,
+         )
++        if current_platform.is_musa() and self.use_native_mega_moe:
++            if _resolve_expert_dtype(config, vllm_config.quant_config) != "fp4":
++                raise ValueError("MATE MegaMoE requires native MXFP4 experts")
++            self.experts._ensure_backend()
+ 
+     def defer_finalize(self) -> None:
+         """Leave the routed top-k reduction to the next fused all-reduce + mHC.
+@@ -1426,6 +1430,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                  layer.hc_attn_fn_broadcast.copy_(broadcast)
  
  
@@ -34,7 +45,7 @@ index 8ec0155f73..fbbf25f4f4 100644
  def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
      """Parameter name the linear quant method registers for weight scales.
  
-@@ -1434,7 +1449,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
+@@ -1434,7 +1453,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
      block-FP8 linear layers register ``weight_scale_inv``.
      """
      use_mxfp8 = (
@@ -44,7 +55,7 @@ index 8ec0155f73..fbbf25f4f4 100644
          and expert_dtype == "fp4"
      )
      return "weight_scale" if use_mxfp8 else "weight_scale_inv"
-@@ -1561,7 +1577,7 @@ class DeepseekV41LLMForCausalLM(
+@@ -1561,7 +1581,7 @@ class DeepseekV41LLMForCausalLM(
  
          config = vllm_config.model_config.hf_config
          self.config = config

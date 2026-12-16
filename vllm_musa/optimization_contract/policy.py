@@ -604,13 +604,23 @@ def run_musa_pre_input_prep_warmup(
     import sys
 
     kw = sys.modules.get("vllm.model_executor.warmup.kernel_warmup")
+    model = worker.get_model()
+    max_tokens = worker.scheduler_config.max_num_batched_tokens
     mhc_warmup = getattr(kw, "deepseek_v4_mhc_warmup", None)
     if mhc_warmup is not None:
         mhc_warmup(
-            worker.get_model(),
-            max_tokens=worker.scheduler_config.max_num_batched_tokens,
+            model,
+            max_tokens=max_tokens,
             cudagraph_capture_sizes=cudagraph_capture_sizes,
         )
+
+    from vllm_musa.deepseek_v4_mhc import warmup_mate_mega_mhc_for_model
+
+    warmup_mate_mega_mhc_for_model(
+        model,
+        max_tokens=max_tokens,
+        cudagraph_capture_sizes=cudagraph_capture_sizes,
+    )
 
 
 def run_musa_jit_kernel_warmup(worker: Any) -> None:
