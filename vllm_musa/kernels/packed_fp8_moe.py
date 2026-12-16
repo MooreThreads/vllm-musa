@@ -24,25 +24,6 @@ _ROUTE_SCAN_MAX_EXPERTS = 64
 _ROUTE_SCAN_BLOCK = 256
 
 
-def _is_compiling() -> bool:
-    compiler = getattr(torch, "compiler", None)
-    is_compiling = getattr(compiler, "is_compiling", None)
-    if callable(is_compiling):
-        try:
-            if is_compiling():
-                return True
-        except Exception:
-            return True
-    dynamo = getattr(torch, "_dynamo", None)
-    dynamo_compiling = getattr(dynamo, "is_compiling", None)
-    if callable(dynamo_compiling):
-        try:
-            return bool(dynamo_compiling())
-        except Exception:
-            return True
-    return False
-
-
 @triton.jit
 def _initialize_ragged_indices(
     indices_ptr,
@@ -999,7 +980,7 @@ def packed_fp8_moe(
         if (
             expert_map is not None
             and not is_current_stream_capturing()
-            and not _is_compiling()
+            and not torch.compiler.is_compiling()
         ):
             # MATE persistent ragged MUBIN kernels poll and zero every tile up
             # to input_a.shape[0]. Under EP, trim eager slices to active local

@@ -139,10 +139,12 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_in_eager_and_graph_capture(
     expert_map = torch.tensor([0, -1, 1], dtype=torch.int32, device="musa")
 
     recorded_shapes = []
+    recorded_eager_heads = []
     real_ragged = mate.gemm.ragged_moe_gemm_mixed_dtype
 
     def wrapped_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs):
         recorded_shapes.append(int(input_a[0].shape[0]))
+        recorded_eager_heads.append(ragged_tokens_info[::256].cpu().tolist())
         return real_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs)
 
     monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", wrapped_ragged)
@@ -160,10 +162,18 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_in_eager_and_graph_capture(
         swiglu_limit=10.0,
     )
     assert recorded_shapes == [256, 256]
+    assert recorded_eager_heads == [[0], [0]]
     assert torch.equal(actual.cpu(), torch.zeros_like(x))
 
-    # Graph capture must avoid host scalar reads and replay changing routes.
-    monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", real_ragged)
+    # Graph capture keeps static full_rows and marks tail M256 tile heads -1 on device.
+    full_rows = (((tokens * 2 + 2 * 255) + 255) // 256) * 256
+    captured_indices_views = []
+
+    def capture_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs):
+        captured_indices_views.append(ragged_tokens_info)
+        return real_ragged(input_a, input_b, ragged_tokens_info, *args, **kwargs)
+
+    monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", capture_ragged)
     torch.musa.synchronize()
     graph = torch.musa.MUSAGraph()
     with torch.musa.graph(graph):
@@ -180,7 +190,14 @@ def test_routed_fp4_all_remote_ep_rank_returns_zeros_in_eager_and_graph_capture(
             expert_map,
             swiglu_limit=10.0,
         )
+    monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_mixed_dtype", real_ragged)
+    assert [int(v.shape[0]) for v in captured_indices_views] == [full_rows, full_rows]
     graph.replay()
+    for view in captured_indices_views:
+        heads = view[::256].cpu().tolist()
+        assert len(heads) == full_rows // 256
+        assert heads[0] == 0
+        assert all(h == -1 for h in heads[1:])
     assert torch.equal(captured.cpu(), torch.zeros_like(x))
     ids.zero_()
     eager_local = mxfp4_moe(

@@ -339,7 +339,6 @@ def kernel_entrypoint():
         "_masked_workspace",
         "_scratch_views",
         "_workspace_manager",
-        "_is_compiling",
     }
     constants = {
         "_ATOMIC_FREE_ROUTE_THRESHOLD",
@@ -804,8 +803,6 @@ def test_kernel_forward_gates_host_scalar_reads_and_avoids_weight_dequantization
     ]
     assert not scalar_casts
 
-    # Verify _initialize_ragged_indices takes total_rows dynamically (not constexpr)
-    # so varying EP active-row counts do not trigger Triton recompilation.
     init_kernel = next(
         node
         for node in tree.body
@@ -847,11 +844,10 @@ def test_ep_ragged_moe_trims_eager_rows_and_skips_host_sync_under_capture(
 
     monkeypatch.setitem(run.__globals__, "_assign_expert_rows", FakeAssignKernel())
 
-    # 1. Eager EP forward trims active rows after launching _quantize_tokens_per_row.
     calls.clear()
     run.launches.clear()
     monkeypatch.setitem(run.__globals__, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setitem(run.__globals__, "_is_compiling", lambda: False)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
     run(
         torch.empty(tokens, hidden, dtype=torch.bfloat16),
         *weights,
@@ -870,15 +866,13 @@ def test_ep_ragged_moe_trims_eager_rows_and_skips_host_sync_under_capture(
         assert arguments[2].shape == (256,)
         assert arguments[3].shape[0] == 256
 
-    # 2. Stream capture and torch.compile keep the static full_rows bound with
-    # zero host synchronization (even if all routes map to remote experts).
     for capturing, compiling in ((True, False), (False, True)):
         calls.clear()
         run.launches.clear()
         monkeypatch.setitem(
             run.__globals__, "is_current_stream_capturing", lambda c=capturing: c
         )
-        monkeypatch.setitem(run.__globals__, "_is_compiling", lambda c=compiling: c)
+        monkeypatch.setattr(torch.compiler, "is_compiling", lambda c=compiling: c)
         run(
             torch.empty(tokens, hidden, dtype=torch.bfloat16),
             *weights,
