@@ -70,10 +70,9 @@ def _prefill_inputs():
     return q, k_cache, page_table, query_start_loc, visible, logits
 
 
-def test_decode_guard_accepts_only_the_native_contract(monkeypatch):
+def test_decode_guard_accepts_only_the_native_contract():
     from vllm_musa.jit_kernel.csrc import qsa_mqa_decode
 
-    monkeypatch.setattr(qsa_mqa_decode, "_NATIVE_ENABLED", True)
     q, k_cache, page_table, visible, logits = _decode_inputs()
     check = qsa_mqa_decode.qsa_mqa_decode_supported
 
@@ -93,14 +92,10 @@ def test_decode_guard_accepts_only_the_native_contract(monkeypatch):
     noncontiguous = _FakeTensor((8, 512), torch.float32, contiguous=False)
     assert not check(q, k_cache, page_table, visible, noncontiguous, 2)
 
-    monkeypatch.setattr(qsa_mqa_decode, "_NATIVE_ENABLED", False)
-    assert not check(q, k_cache, page_table, visible, logits, 2)
-
 
 def test_decode_guard_checks_fp8_mp31(monkeypatch):
     from vllm_musa.jit_kernel.csrc import qsa_mqa_decode
 
-    monkeypatch.setattr(qsa_mqa_decode, "_NATIVE_ENABLED", True)
     q, k_cache, page_table, visible, logits = _decode_inputs()
     q.dtype = k_cache.dtype = torch.float8_e4m3fn
     check = qsa_mqa_decode.qsa_mqa_decode_supported
@@ -121,7 +116,6 @@ def test_decode_guard_checks_fp8_mp31(monkeypatch):
 def test_prefill_guard_checks_shape_layout_and_fp8_capability(monkeypatch):
     from vllm_musa.jit_kernel.tilelang import qsa_mqa_prefill
 
-    monkeypatch.setattr(qsa_mqa_prefill, "_NATIVE_ENABLED", True)
     q, k_cache, table, starts, visible, logits = _prefill_inputs()
     check = qsa_mqa_prefill.qsa_mqa_prefill_supported
 
@@ -147,14 +141,10 @@ def test_prefill_guard_checks_shape_layout_and_fp8_capability(monkeypatch):
     monkeypatch.setattr(torch.musa, "get_device_capability", lambda _: (2, 8))
     assert not check(q, k_cache, table, starts, visible, logits, 128, 0, 256)
 
-    monkeypatch.setattr(qsa_mqa_prefill, "_NATIVE_ENABLED", False)
-    assert not check(q, k_cache, table, starts, visible, logits, 128, 0, 256)
-
 
 def test_prefill_wrapper_passes_3d_cache_view_after_guard(monkeypatch):
     from vllm_musa.jit_kernel.tilelang import qsa_mqa_prefill
 
-    monkeypatch.setattr(qsa_mqa_prefill, "_NATIVE_ENABLED", True)
     q, k_cache, table, starts, visible, logits = _prefill_inputs()
     seen = {}
 
@@ -175,10 +165,9 @@ def test_prefill_wrapper_passes_3d_cache_view_after_guard(monkeypatch):
 
 
 @pytest.mark.parametrize("page_size", [4, 8, 16, 32, 64, 264, 320])
-def test_decode_supported_page_sizes(page_size: int, monkeypatch):
+def test_decode_supported_page_sizes(page_size: int):
     from vllm_musa.jit_kernel.csrc import qsa_mqa_decode
 
-    monkeypatch.setattr(qsa_mqa_decode, "_NATIVE_ENABLED", True)
     q, _, page_table, visible, logits = _decode_inputs()
     k_cache = _FakeTensor(
         (32, page_size, 1, 128),
