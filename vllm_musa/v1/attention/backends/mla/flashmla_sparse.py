@@ -165,11 +165,15 @@ _HOOKS_INSTALLED = False
 
 
 def install_hooks() -> None:
-    """Rebind core sparse FlashMLA ops to MUSA ``flash_mla`` equivalents
-    (idempotent)."""
+    """Install the MUSA sparse FlashMLA and ShardQ output operations."""
     global _HOOKS_INSTALLED
     if _HOOKS_INSTALLED:
         return
+    from vllm.model_executor.layers.attention import mla_attention
+
+    from vllm_musa.v1.attention.ops.shardq import unshard_out
+
+    mla_attention.unshard_out = unshard_out
     _core_sparse.get_mla_metadata = _musa_get_mla_metadata
     _core_sparse.flash_mla_sparse_fwd = _musa_backend_sparse_fwd
     _core_sparse.flash_mla_with_kvcache = _musa_mla_kvcache
@@ -210,6 +214,7 @@ class MUSAFlashMLASparseBackend(FlashMLASparseBackend):
 @dataclass(kw_only=True)
 class MUSAFlashMLASparseMetadata(_core_sparse.FlashMLASparseMetadata):
     pp_topk_rows: torch.Tensor | None = None
+    head_major_output: bool = False
 
 
 class MUSAFlashMLASparseMetadataBuilder(_core_sparse.FlashMLASparseMetadataBuilder):
@@ -218,6 +223,10 @@ class MUSAFlashMLASparseMetadataBuilder(_core_sparse.FlashMLASparseMetadataBuild
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         layers = self.vllm_config.compilation_config.static_forward_context
+        self.head_major_output = (
+            self.use_shardq
+            and self.vllm_config.attention_config.sparse_mla_head_major_output
+        )
         self.reads_full_topk = self.use_shardq and any(
             getattr(layers[name].impl, "reads_full_topk", False)
             for name in self.layer_names
@@ -226,10 +235,12 @@ class MUSAFlashMLASparseMetadataBuilder(_core_sparse.FlashMLASparseMetadataBuild
     def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
         metadata = super().build(common_prefix_len, common_attn_metadata, fast_build)
         plan = metadata.shardq
-        if self.reads_full_topk and plan is not None:
-            plan.attn_metadata.pp_topk_rows = (
-                plan.local_token_ids + plan.num_decode_tokens
-            )
+        if plan is not None:
+            plan.attn_metadata.head_major_output = self.head_major_output
+            if self.reads_full_topk:
+                plan.attn_metadata.pp_topk_rows = (
+                    plan.local_token_ids + plan.num_decode_tokens
+                )
         return metadata
 
 
