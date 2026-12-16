@@ -13,6 +13,9 @@ Idempotency:
   repository HEAD, exact patch digest, and resulting working-tree digest so
   repeated builds skip cleanly in O(1) even when later patches touch lines
   introduced by earlier patches.
+- Check overlapping edits as one stream when the stamp is absent or stale.
+  A dry run also checks pending edits together so a later patch can depend
+  on an earlier one without writing to the checkout.
 - Individual patches that already ``git apply --reverse --check`` are skipped;
   otherwise they apply forward, failing loudly on conflict.
 
@@ -231,6 +234,41 @@ def series_files(series_dir: Path) -> list[Path]:
     return sorted(series_dir.glob("*.patch")) + upstream
 
 
+def _series_applies(repo: Path, patches: list[Path], *, reverse: bool) -> bool:
+    """Check dependent patches together without writing the index or worktree."""
+    diffs = []
+    for patch in patches:
+        try:
+            # Include a diff at byte zero as well as one after a mail header.
+            message = b"\n" + patch.read_bytes()
+            diff = message[message.index(b"\ndiff --git ") + 1 :]
+        except (OSError, ValueError):
+            return False  # Let apply_patch diagnose missing or unrecognized inputs.
+        if not diff.endswith(b"\n"):
+            return False
+        diffs.append(diff)
+    # One input lets -R undo later edits before checking earlier context.
+    # An extra blank separator would count as a context line under --recount.
+    stream = b"".join(diffs)
+    args = [
+        "git",
+        "-C",
+        str(repo),
+        "apply",
+        "--check",
+        "--recount",
+        "--numstat",
+        "-z",
+        "-p1",
+    ]
+    if reverse:
+        args.append("-R")
+    result = subprocess.run(args, input=stream, capture_output=True)
+    # Git may skip unrecognized input, so account for every file diff.
+    expected = 1 + stream.count(b"\ndiff --git ")
+    return result.returncode == 0 and result.stdout.count(b"\0") == expected
+
+
 def apply_patch_series(
     repo: Path,
     series_dir: Path | None = None,
@@ -257,12 +295,22 @@ def apply_patch_series(
     if not patches:
         return results
 
-    if order is None and _stamp_matches(repo, patches, sdir):
+    if (order is None and _stamp_matches(repo, patches, sdir)) or (
+        len(patches) > 1 and _series_applies(repo, patches, reverse=True)
+    ):
         return [(entry_name(p, sdir), "already-applied") for p in patches]
 
     has_conflict = False
-    for patch in patches:
+    checked_suffix = False
+    for i, patch in enumerate(patches):
         status = apply_patch(repo, patch, check_only=check_only)
+        # In a dry run a later patch may need an earlier would-apply edit.
+        # Check the pending suffix once, after skipping any applied prefix.
+        if status == "would-apply" and not checked_suffix and i + 1 < len(patches):
+            checked_suffix = True
+            if _series_applies(repo, patches[i:], reverse=False):
+                results.extend((entry_name(p, sdir), status) for p in patches[i:])
+                return results
         name = entry_name(patch, sdir)
         results.append((name, status))
         if status == "conflict":

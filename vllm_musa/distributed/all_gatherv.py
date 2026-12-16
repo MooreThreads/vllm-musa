@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """MUSA fallback for ``GroupCoordinator.all_gatherv``.
 
-Upstream routes variable-length all-gather through the CUDA communicator, whose
-implementation requires pynccl (or the ROCm AITER path). MUSA has neither, so
-the ShardQ paths -- the DeepSeek-V4 indexer top-k gather-back and the prefill
-row-shard exchange -- need a ``torch.distributed`` implementation with the same
-contract: pad to the largest per-rank size, gather, then slice each rank back to
-its own size.
+On MUSA the DeepSeek-V4 indexer uses the TP device process group directly.
+Pad to a common row count for ``torch.distributed.all_gather``, then discard
+padding so each rank contributes exactly its ShardQ rows in rank order.
 """
 
 from __future__ import annotations
@@ -15,12 +12,9 @@ import torch
 
 
 def _fallback_enabled() -> bool:
-    try:
-        from vllm.platforms import current_platform
+    from vllm.platforms import current_platform
 
-        return bool(current_platform.is_out_of_tree() and current_platform.is_musa())
-    except Exception:
-        return False
+    return current_platform.is_out_of_tree() and current_platform.is_musa()
 
 
 def _all_gatherv(
@@ -28,7 +22,7 @@ def _all_gatherv(
     world_size: int,
     input_: torch.Tensor,
     dim: int,
-    sizes: list[int],
+    sizes: list[int] | None,
 ) -> torch.Tensor:
     if sizes is None:
         sizes = [input_.shape[0]] * world_size
@@ -60,7 +54,7 @@ def musa_all_gatherv(
     dim: int = 0,
     sizes: list[int] | None = None,
 ) -> torch.Tensor | list[torch.Tensor] | None:
-    """Return ``None`` when the upstream communicator can serve the call."""
+    """Gather rows on MUSA, or return ``None`` on other platforms."""
     if not _fallback_enabled():
         return None
     if world_size == 1:

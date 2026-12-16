@@ -68,22 +68,19 @@ def _musa_decode_seq_len_fits_native_contract(
     kv_cache: torch.Tensor,
     limit: int,
 ) -> bool:
-    """Eager uses request length. Capture never host-syncs.
-
-    The native kernel clamps to its compile-time max, so capture always
-    selects it once the dtype and shape gates have passed.
-    """
+    """The native launch checks page capacity even for short live requests."""
+    capacity = int(decode_metadata.block_table.shape[1]) * int(kv_cache.shape[1])
+    if capacity > limit:
+        return False
     if _musa_sparse_indexer_is_current_stream_capturing():
         return True
     seq_lens = getattr(decode_metadata, "seq_lens", None)
     if seq_lens is None:
-        capacity = int(decode_metadata.block_table.shape[1]) * int(kv_cache.shape[1])
-        return capacity <= limit
+        return True
     try:
         return int(seq_lens.reshape(-1).max().item()) <= limit
     except (RuntimeError, ValueError, TypeError):
-        capacity = int(decode_metadata.block_table.shape[1]) * int(kv_cache.shape[1])
-        return capacity <= limit
+        return True
 
 
 def _musa_sparse_indexer_native_decode_enabled() -> bool:
@@ -775,12 +772,13 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     work_rows = rows
     tp_group = get_tp_group()
     tp_world_size = int(tp_group.world_size)
-    # MUSA: Gloo D2H+CPU gather is an eager fallback past ~64k compressed keys
-    # only when upstream PrefillRowShard has not already narrowed chunk rows.
+    # The long-context Gloo fallback must not partition rank-local rows again.
     attn_metadata = getattr(get_forward_context(), "attn_metadata", None)
     row_sharded = isinstance(attn_metadata, dict) and any(
-        getattr(getattr(meta, "prefill", None), "row_shard_sizes", None) is not None
+        getattr(prefill, "row_shard_sizes", None) is not None
+        or getattr(prefill, "shardq_split", None) is not None
         for meta in attn_metadata.values()
+        if (prefill := getattr(meta, "prefill", None)) is not None
     )
     tp_partition_rows = (
         is_deepseek_v4_mode
@@ -1694,7 +1692,9 @@ def _musa_fill_exact_sparse_indexer_indices(
         row_shard = PrefillRowShard.from_metadata(
             metadata.prefill, metadata.num_decode_tokens
         )
-        if (indices := metadata.prefill.shardq_gather_indices) is not None:
+        indices = metadata.prefill.shardq_gather_indices
+        # DeepSeek-V4 may already project just these rows, including the decode prefix.
+        if indices is not None and q_quant.shape[0] != indices.shape[0]:
             q_quant = (
                 q_quant.view(torch.uint8).index_select(0, indices).view(q_quant.dtype)
             )

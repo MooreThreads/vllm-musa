@@ -46,8 +46,6 @@ def test_prefill_and_mixed_forward_backend_to_correct_rows(decode_rows):
         ExactIndexerMaterializationMode=ExactIndexerMaterializationMode,
         DeepseekV32IndexerMetadata=SimpleNamespace,
         PrefillRowShard=SimpleNamespace(from_metadata=lambda *_: None),
-        exchange_shardq_topk=lambda *_: None,
-        reserve_shardq_exchange=lambda *_: None,
         get_forward_context=lambda: SimpleNamespace(attn_metadata={"layer": metadata}),
         _resolve_layer_name=str,
         _musa_try_fill_all_sparse_indexer_indices=lambda *_: False,

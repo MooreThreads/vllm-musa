@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Thu, 5 Nov 2026 17:42:32 +0800
+Date: Wed, 16 Dec 2026 09:23:26 +0800
 Subject: [PATCH] [Perf][DSA] Token-sharded sparse-MLA prefill under TP; remove
  indexer row sharding (#63956)
 
@@ -8,12 +8,35 @@ Backport to v0.32 of https://github.com/vllm-project/vllm/pull/63956.
 Upstream author: Jiangyun Zhu <riverclouds.zhu@qq.com>
 
 Carry the shared MLA exchange, consumer metadata and positions-aware
-indexer producer, including upstream's original reusable staging buffers.
-Keep the v0.32 TP row policy for steps without a ShardQ plan; select the prefill
-layout once per builder before allocating the ShardQ buffers.
-Omit ROCm, FlashInfer and model entry points absent from this port.
-The following authorship and sign-offs are from the original commit:
+indexer producer. Also include the per-step ShardQ index uploads and the
+DeepSeek-V4 rank-local indexer query selection adapted from the upstream
+changes below, plus the MUSA native FP8 indexer hooks that restore
+prefill top-k rows before attention and preserve the decode prefix. Keep
+the compressor on all tokens. Omit ROCm, FlashInfer, AMD activation/ops,
+MXFP4 planner and CI.
 
+Adapted for v0.32 from the following upstream changes:
+
+Per-step uploads, split metadata and regression test:
+https://github.com/vllm-project/vllm/pull/65555
+Upstream author: AMD-yanfeiwang <yanfei.wang@amd.com>
+  4a1c8a826fb4e7be2348f821de8d23d384ffb2f0
+  e9972e5c607afe746a6c981bd1bb395217169b99
+  931ed048ea3eb191fb87643dceaac3c5ba7088f4
+Original credits:
+  Signed-off-by: AMD-yanfeiwang <yanfei.wang@amd.com>
+  Signed-off-by: Yanfei Wang <yanfei.wang@amd.com>
+
+DeepSeek-V4 indexer query selection:
+https://github.com/vllm-project/vllm/pull/70007
+Upstream author: "pei.zhang" <pei.zhang@amd.com>
+  786449a0d4209d1c8593a17763462a241c33cd3c
+Original credits:
+  Signed-off-by: pei.zhang <pei.zhang@amd.com>
+  Co-authored-by: Cursor <cursoragent@cursor.com>
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
+The following authorship and sign-offs are from the original #63956 commit:
 Signed-off-by: zjy0516 <riverclouds.zhu@qq.com>
 Signed-off-by: Lucas Wilkinson <lwilkinson@neuralmagic.com>
 Co-authored-by: Summer Yang <girasoleyang@gmail.com>
@@ -22,19 +45,23 @@ Co-authored-by: Lucas Wilkinson <lwilkinson@neuralmagic.com>
 
 (cherry picked from commit 1efcaa98ff11c4957990862593294752a5be9260)
 
+This combined ShardQ patch is a MUSA adaptation of these upstream
+changes, not a verbatim upstream cherry-pick.
+
 Musa-Series: 99-upstream/sparse-mla-shardq.patch
 ---
  .../test_indexer_deepseek_v4_slot_mapping.py  |   2 +
- tests/v1/attention/test_shardq.py             | 162 ++++++++
+ tests/v1/attention/test_shardq.py             | 183 +++++++++
  .../v1/attention/test_sparse_mla_backends.py  |   1 +
  vllm/config/attention.py                      |  15 +
  .../layers/attention/mla_attention.py         |  41 +-
  .../layers/attention/sparse_mla_attention.py  |  71 +++-
  vllm/model_executor/layers/mla.py             |   2 +
+ vllm/models/deepseek_v4/attention.py          |  46 ++-
  .../attention/backends/mla/flashmla_sparse.py |  22 +-
- vllm/v1/attention/backends/mla/indexer.py     |  85 +++-
+ vllm/v1/attention/backends/mla/indexer.py     |  79 +++-
  vllm/v1/attention/ops/shardq.py               | 363 ++++++++++++++++++
- 10 files changed, 757 insertions(+), 7 deletions(-)
+ 11 files changed, 815 insertions(+), 10 deletions(-)
  create mode 100644 tests/v1/attention/test_shardq.py
  create mode 100644 vllm/v1/attention/ops/shardq.py
 
@@ -60,10 +87,10 @@ index 464fce66f2..99e77a3156 100644
              hf_text_config=SimpleNamespace(compress_ratios=[32], index_kpool=32)
 diff --git a/tests/v1/attention/test_shardq.py b/tests/v1/attention/test_shardq.py
 new file mode 100644
-index 0000000000..150a401bf9
+index 0000000000..b6c21a6859
 --- /dev/null
 +++ b/tests/v1/attention/test_shardq.py
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,183 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +"""ShardQ token split and exchanges (vllm/v1/attention/ops/shardq.py)."""
@@ -226,6 +253,27 @@ index 0000000000..150a401bf9
 +        args=(world, get_open_port(), use_sm, q_dtype, num_decode_tokens),
 +        nprocs=world,
 +    )
++
++
++@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
++def test_indexer_upload_survives_next_build(monkeypatch):
++    """Building the next step must not change a still-queued upload."""
++    from vllm.v1.attention.backends.mla.indexer import upload_shardq_indices
++
++    monkeypatch.setattr(
++        shardq, "get_tp_group", lambda: SimpleNamespace(world_size=2, rank_in_group=0)
++    )
++
++    def upload(lens):
++        split = shardq.ShardQSplit(0, *zigzag_split(np.array(lens), 2))
++        qsl = torch.tensor(np.r_[0, np.cumsum(lens)], dtype=torch.int32)
++        return upload_shardq_indices(split, qsl, torch.device("cuda"))[0], split
++
++    torch.cuda._sleep(1 << 30)  # keep both copies queued
++    first, split = upload([3000, 1200])
++    upload([700])
++    torch.accelerator.synchronize()
++    np.testing.assert_array_equal(first.cpu().numpy(), split.local_token_ids)
 diff --git a/tests/v1/attention/test_sparse_mla_backends.py b/tests/v1/attention/test_sparse_mla_backends.py
 index c21fc15a52..4a9269478d 100644
 --- a/tests/v1/attention/test_sparse_mla_backends.py
@@ -525,6 +573,89 @@ index 9dd5ad6773..14008bfae4 100644
          )
          indexer_op = getattr(self.indexer, "indexer_op", None)
          if indexer_op is not None and hasattr(
+diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
+index 26ce564c72..b167ceee04 100644
+--- a/vllm/models/deepseek_v4/attention.py
++++ b/vllm/models/deepseek_v4/attention.py
+@@ -872,6 +872,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+                 None,
+                 index_weights,
+             )
++            if current_platform.is_musa():
++                from vllm_musa.kernels.deepseek_v4_shardq import exchange_shardq_topk
++
++                exchange_shardq_topk(self.indexer)
+ 
+         # MLA attention writes into the pre-allocated `out` buffer
+         # (see _alloc_attn_out).
+@@ -1199,6 +1203,11 @@ class DeepseekV4Indexer(nn.Module):
+             materialized_mode=materialized_mode,
+         )
+ 
++        self.shardq_compact_query = False
++        if use_musa_native_indexer and not self.use_fp4_kv:
++            from vllm_musa.kernels.deepseek_v4_shardq import configure_shardq
++
++            configure_shardq(self)
+         # None on ROCm — maybe_execute_in_parallel falls back to sequential.
+         self.aux_stream = aux_stream
+         self.ln_events: list[torch.cuda.Event] = [
+@@ -1261,14 +1270,24 @@ class DeepseekV4Indexer(nn.Module):
+                     )
+                 return None, None, None
+ 
++        # The compressor still sees every row.
++        rows = self._shardq_query_rows()
++        if rows is None:
++            q_qr, q_qr_scale = qr, qr_scale
++            q_positions, q_weights = positions, indexer_weights
++        else:
++            q_qr = qr[rows]
++            q_qr_scale = None if qr_scale is None else qr_scale[rows]
++            q_positions, q_weights = positions[rows], indexer_weights[rows]
++
+         def wq_b_and_q_quant():
+-            q = self._wq_b_proj(qr, qr_scale)
++            q = self._wq_b_proj(q_qr, q_qr_scale)
+             q = q.view(-1, self.n_head, self.head_dim)
+             return fused_indexer_q_rope_quant(
+-                positions,
++                q_positions,
+                 q,
+                 rotary_emb.cos_sin_cache,
+-                indexer_weights,
++                q_weights,
+                 self.softmax_scale,
+                 self.n_head**-0.5,
+                 use_fp4=self.use_fp4_kv,
+@@ -1294,6 +1313,27 @@ class DeepseekV4Indexer(nn.Module):
+             q, q_scale = q_quant, None
+         return q, q_scale, weights
+ 
++    def _shardq_query_rows(self) -> torch.Tensor | None:
++        """The rows this rank scores in a ShardQ step (`shardq_gather_indices`),
++        or None: outside ShardQ steps, under cudagraphs (which would bake in
++        the rows), and with padded decode rows (the op reads past them)."""
++        if not self.shardq_compact_query:
++            return None
++        forward_context = get_forward_context()
++        attn_metadata = forward_context.attn_metadata
++        if (
++            not isinstance(attn_metadata, dict)
++            or forward_context.cudagraph_runtime_mode != CUDAGraphMode.NONE
++            or torch.cuda.is_current_stream_capturing()
++        ):
++            return None
++        metadata = cast(Any, attn_metadata[self.k_cache.prefix])
++        if metadata.prefill is None or (
++            metadata.decode is not None and metadata.decode.requires_padding
++        ):
++            return None
++        return metadata.prefill.shardq_gather_indices
++
+     def _wq_b_proj(
+         self, qr: torch.Tensor, qr_scale: torch.Tensor | None = None
+     ) -> torch.Tensor:
 diff --git a/vllm/v1/attention/backends/mla/flashmla_sparse.py b/vllm/v1/attention/backends/mla/flashmla_sparse.py
 index 06d6331041..c2e9ae2c30 100644
 --- a/vllm/v1/attention/backends/mla/flashmla_sparse.py
@@ -584,27 +715,18 @@ index 06d6331041..c2e9ae2c30 100644
          use_fp8_cache = self.kv_cache_dtype in QUANTIZED_DS_MLA_CACHE_FORMATS
  
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index aeea0d19ad..d0b86a8db0 100644
+index aeea0d19ad..88772764c6 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
-@@ -38,6 +38,7 @@ from vllm.v1.attention.backend import (
- )
- from vllm.v1.attention.backends.mla.compressor_utils import get_compressed_slot_mapping
- from vllm.v1.attention.backends.mla.sparse_utils import request_row_bounds
-+from vllm.v1.attention.ops.shardq import build_shardq_split
- from vllm.v1.attention.backends.utils import (
+@@ -42,6 +42,7 @@ from vllm.v1.attention.backends.utils import (
      get_dcp_local_seq_lens,
      split_decodes_and_prefills,
-@@ -48,6 +49,8 @@ from vllm.v1.kv_cache_interface import (
-     KVCacheSpec,
-     MLAAttentionSpec,
  )
-+from vllm.v1.utils import CpuGpuBuffer
-+
- 
- logger = init_logger(__name__)
- 
-@@ -502,6 +505,7 @@ class BuildPrefillChunkMetadataKernel(
++from vllm.v1.attention.ops.shardq import ShardQSplit, build_shardq_split
+ from vllm.v1.kv_cache_interface import (
+     AttentionSpec,
+     KVCacheLayout,
+@@ -502,6 +503,7 @@ class BuildPrefillChunkMetadataKernel(
          dcp_interleave: int
          block_size: int
          compress_ratio: int
@@ -612,7 +734,7 @@ index aeea0d19ad..d0b86a8db0 100644
          input_variant: TritonPointerInputVariant
  
      @staticmethod
-@@ -514,6 +518,9 @@ class BuildPrefillChunkMetadataKernel(
+@@ -514,6 +516,9 @@ class BuildPrefillChunkMetadataKernel(
          # Row-start base for cu_seq_len_ks/ke: local cumulative lens under DCP,
          # aliases cu_compressed_seq_lens_ptr otherwise.
          row_start_cu_compressed_seq_lens_ptr,
@@ -622,7 +744,7 @@ index aeea0d19ad..d0b86a8db0 100644
          # Outputs
          token_to_seq_ptr,
          cu_compressed_seq_len_ks_ptr,
-@@ -558,7 +565,10 @@ class BuildPrefillChunkMetadataKernel(
+@@ -558,7 +563,10 @@ class BuildPrefillChunkMetadataKernel(
  
              # cu_seq_len_ke: row start + per-token context length. Under DCP the
              # global per-token length is sharded across ranks.
@@ -634,7 +756,7 @@ index aeea0d19ad..d0b86a8db0 100644
              len_per_token = global_ctx // COMPRESS_RATIO
              if DCP_WORLD > 1:
                  # Per-rank local context length under interleave-aware DCP, matching
-@@ -591,6 +601,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -591,6 +599,7 @@ class BuildPrefillChunkMetadataKernel(
          DCP_INTERLEAVE: int,
          BLOCK_SIZE: int,
          COMPRESS_RATIO: int,
@@ -642,7 +764,7 @@ index aeea0d19ad..d0b86a8db0 100644
          input_variant: TritonPointerInputVariant,
      ) -> CompileKey:
          return self.CompileKey(
-@@ -601,6 +612,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -601,6 +610,7 @@ class BuildPrefillChunkMetadataKernel(
              dcp_interleave=triton_scalar_specialization_rep(DCP_INTERLEAVE),
              block_size=BLOCK_SIZE,
              compress_ratio=COMPRESS_RATIO,
@@ -650,7 +772,7 @@ index aeea0d19ad..d0b86a8db0 100644
              input_variant=input_variant,
          )
  
-@@ -647,6 +659,12 @@ class BuildPrefillChunkMetadataKernel(
+@@ -647,6 +657,12 @@ class BuildPrefillChunkMetadataKernel(
              or [dcp_interleave],
              BLOCK_SIZE=self.BLOCK_SIZE,
              COMPRESS_RATIO=list(compress_ratios),
@@ -663,7 +785,7 @@ index aeea0d19ad..d0b86a8db0 100644
              # PCP's global cumulative lengths are the second row of one packed
              # allocation, so their pointer is not always 16-byte aligned.
              # Prefill chunking can independently unalign uncompressed lengths.
-@@ -691,6 +709,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -691,6 +707,7 @@ class BuildPrefillChunkMetadataKernel(
              DCP_INTERLEAVE=compile_key.dcp_interleave,
              num_reqs=1,
              COMPRESS_RATIO=compile_key.compress_ratio,
@@ -671,7 +793,7 @@ index aeea0d19ad..d0b86a8db0 100644
          )
  
      @kernel_launcher
-@@ -711,6 +730,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -711,6 +728,7 @@ class BuildPrefillChunkMetadataKernel(
          *,
          num_reqs: int,
          COMPRESS_RATIO: int,
@@ -679,15 +801,43 @@ index aeea0d19ad..d0b86a8db0 100644
      ) -> LaunchSpec:
          return (num_reqs,), dict(
              BLOCK_SIZE=self.BLOCK_SIZE,
-@@ -724,6 +744,7 @@ class DeepseekV32IndexerPrefillMetadata:
+@@ -724,6 +742,10 @@ class DeepseekV32IndexerPrefillMetadata:
      max_prefill_seq_len: int = -1
      # Per-TP-rank contiguous row counts, or None for the replicated path.
      row_shard_sizes: list[int] | None = None
 +    shardq_gather_indices: torch.Tensor | None = None
++    shardq_split: ShardQSplit | None = None
++    # The tokens' rows on the device, uploaded by the first layer to exchange.
++    shardq_rows: torch.Tensor | None = None
  
  
  @dataclass
-@@ -1170,6 +1191,21 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -995,6 +1017,24 @@ def _use_flattening(vllm_config: VllmConfig) -> bool:
+     )
+ 
+ 
++def upload_shardq_indices(
++    split: ShardQSplit, query_start_loc_cpu: torch.Tensor, device: torch.device
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Gather indices on the device and query ranges renumbered over them.
++
++    Fresh host memory each step: async scheduling builds the next step before
++    this step's copy runs, which a reused pinned buffer would race with.
++    """
++    num_decode_tokens = split.num_decode_tokens
++    indices = np.concatenate(
++        (np.arange(num_decode_tokens), split.local_token_ids + num_decode_tokens)
++    ).astype(np.int32)
++    renumbered = torch.searchsorted(
++        torch.from_numpy(indices), query_start_loc_cpu, out_int32=True
++    )
++    return async_tensor_h2d(indices, device), renumbered
++
++
+ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+     # The indexer opts out of the shared reorder-threshold vote (see __init__),
+     # so this is None; its own split uses self.decode_threshold.
+@@ -1170,6 +1210,12 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
          # DCP not supported yet
          self.supports_draft_decode_metadata_update = self.dcp_world_size == 1
  
@@ -696,24 +846,15 @@ index aeea0d19ad..d0b86a8db0 100644
 +        self.use_shardq = any(
 +            getattr(layers.get(name), "use_shardq", False) for name in self.layer_names
 +        )
-+        if self.use_shardq:
-+            self.shardq_gather_indices = CpuGpuBuffer(
-+                scheduler_config.max_num_batched_tokens,
-+                dtype=torch.int32,
-+                device=self.device,
-+            )
-+            self.shardq_query_start_loc = CpuGpuBuffer(
-+                scheduler_config.max_num_seqs + 1, dtype=torch.int32, device=self.device
-+            )
 +
      def _dcp_localize_decode_seq_lens(
          self,
          seq_lens: torch.Tensor,
-@@ -1528,6 +1564,46 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1528,6 +1574,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  if self.compress_ratio > 1
                  else seq_lens_cpu
              )
-+            positions = shardq_gather_indices = None
++            positions = shardq_gather_indices = split = None
 +            if self.use_shardq and (
 +                split := build_shardq_split(common_attn_metadata, self.vllm_config)
 +            ):
@@ -723,18 +864,8 @@ index aeea0d19ad..d0b86a8db0 100644
 +                # Every rank scores every decode token in place, then its own
 +                # tokens compactly, in the order the token-sharded attention
 +                # reads them.
-+                shardq_decode_tokens = split.num_decode_tokens
-+                num_indices = shardq_decode_tokens + len(split.local_token_ids)
-+                indices_cpu = self.shardq_gather_indices.cpu[:num_indices]
-+                np.concatenate(
-+                    (
-+                        np.arange(shardq_decode_tokens),
-+                        split.local_token_ids + shardq_decode_tokens,
-+                    ),
-+                    out=indices_cpu.numpy(),
-+                )
-+                shardq_gather_indices = self.shardq_gather_indices.copy_to_gpu(
-+                    num_indices
++                shardq_gather_indices, query_start_loc_cpu = upload_shardq_indices(
++                    split, query_start_loc_cpu[: num_reqs + 1], self.device
 +                )
 +                # Chunk only these tokens, each at its position, and renumber
 +                # the requests' query ranges (the decodes' stay put).
@@ -746,17 +877,11 @@ index aeea0d19ad..d0b86a8db0 100644
 +                    + seq_lens[token_to_req]
 +                    - query_start_loc[token_to_req + 1]
 +                )
-+                query_start_loc_cpu = torch.searchsorted(
-+                    indices_cpu,
-+                    query_start_loc_cpu[: num_reqs + 1],
-+                    out_int32=True,
-+                    out=self.shardq_query_start_loc.cpu[: num_reqs + 1],
-+                )
-+                query_start_loc = self.shardq_query_start_loc.copy_to_gpu(num_reqs + 1)
++                query_start_loc = async_tensor_h2d(query_start_loc_cpu, self.device)
              prefill_query_lens_cpu = torch.diff(
                  query_start_loc_cpu[num_decodes : num_decodes + num_prefills + 1]
              )
-@@ -1599,6 +1675,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1599,6 +1669,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                      dcp_world_size=self.dcp_world_size,
                      cp_kv_cache_interleave_size=self.compressed_cp_interleave_size,
                      pcp_plan=pcp_plan,
@@ -764,16 +889,16 @@ index aeea0d19ad..d0b86a8db0 100644
                  )
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
-@@ -1628,6 +1705,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1626,6 +1697,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                 chunks,
+                 max_prefill_seq_len=max_prefill_seq_len,
                  row_shard_sizes=row_shard_sizes,
++                shardq_gather_indices=shardq_gather_indices,
++                shardq_split=split,
              )
  
-+            prefill_metadata.shardq_gather_indices = shardq_gather_indices
-+
          decode_metadata = None
-         if num_decodes > 0:
-             if not self.supports_varlen:
-@@ -1932,6 +2011,7 @@ def build_prefill_chunk_metadata(
+@@ -1932,6 +2005,7 @@ def build_prefill_chunk_metadata(
      dcp_world_size: int = 1,
      cp_kv_cache_interleave_size: int = 1,
      pcp_plan: PCPGlobalChunkPlan | None = None,
@@ -781,7 +906,7 @@ index aeea0d19ad..d0b86a8db0 100644
  ) -> DeepseekV32IndexerPrefillChunkMetadata | None:
      if pcp_plan is not None:
          total_seq_lens = pcp_plan.total
-@@ -1978,6 +2058,8 @@ def build_prefill_chunk_metadata(
+@@ -1978,6 +2052,8 @@ def build_prefill_chunk_metadata(
      query_start_loc = (
          query_start_loc[start_idx : end_idx + 1] - query_start_loc[start_idx]
      )
@@ -790,7 +915,7 @@ index aeea0d19ad..d0b86a8db0 100644
  
      total_query_len = int(
          (query_start_loc_cpu[end_idx] - query_start_loc_cpu[start_idx]).item()
-@@ -2020,6 +2102,7 @@ def build_prefill_chunk_metadata(
+@@ -2020,6 +2096,7 @@ def build_prefill_chunk_metadata(
          cp_kv_cache_interleave_size,
          num_reqs=num_reqs,
          COMPRESS_RATIO=compress_ratio,

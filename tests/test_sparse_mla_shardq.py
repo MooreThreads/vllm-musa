@@ -1,6 +1,5 @@
 import ast
 import os
-import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,31 +17,12 @@ def _offline_shardq_imports():
     if not os.environ.get("SHARDQ_OFFLINE_CPU"):
         yield
         return
-    import vllm
+    from vllm.platforms.interface import Platform
 
-    path = Path(vllm.__file__).parent / "v1/attention/backends/utils.py"
-    split = next(
-        node
-        for node in ast.parse(path.read_text()).body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "split_decodes_and_prefills"
-    )
-    scope = {"torch": torch, "CommonAttentionMetadata": object}
-    exec(compile(ast.Module([split], type_ignores=[]), str(path), "exec"), scope)
+    # Restoring all of sys.modules after importing vLLM would register its
+    # torch.library operators twice when the next test imports them again.
     with (
-        patch.dict(
-            sys.modules,
-            {
-                "vllm.v1.attention.backends.utils": SimpleNamespace(
-                    split_decodes_and_prefills=scope[split.name]
-                ),
-                "vllm.v1.worker.ubatching": SimpleNamespace(
-                    dbo_current_ubatch_id=Mock(
-                        side_effect=AssertionError("unexpected DBO call")
-                    )
-                ),
-            },
-        ),
+        patch.object(Platform, "is_musa", lambda self: False, create=True),
         patch("vllm.utils.torch_utils.is_pin_memory_available", return_value=False),
     ):
         yield
@@ -300,6 +280,7 @@ def test_indexer_build_passes_original_causal_positions(
     enabled, minimum, rank, reuse_schedule, monkeypatch
 ):
     import numpy as np
+    from vllm.utils.torch_utils import async_tensor_h2d
     from vllm.v1.attention.backends.utils import split_decodes_and_prefills
     from vllm.v1.attention.ops import shardq
 
@@ -354,19 +335,13 @@ def test_indexer_build_passes_original_causal_positions(
         ),
     )
     launch = Mock()
-    if enabled:
-        copy_to_gpu = _applied_function(
-            "v1/utils.py", "copy_to_gpu", owner="CpuGpuBuffer", PIN_MEMORY=False
-        )
-
-        def cpu_buffer(size):
-            host = torch.empty(size, dtype=torch.int32)
-            buffer = SimpleNamespace(cpu=host, gpu=torch.empty_like(host))
-            buffer.copy_to_gpu = copy_to_gpu.__get__(buffer)
-            return buffer
-
-        builder.shardq_gather_indices = cpu_buffer(common.num_actual_tokens)
-        builder.shardq_query_start_loc = cpu_buffer(common.num_reqs + 1)
+    upload = _applied_function(
+        file,
+        "upload_shardq_indices",
+        np=np,
+        torch=torch,
+        async_tensor_h2d=async_tensor_h2d,
+    )
     chunk = _applied_function(
         file,
         "build_prefill_chunk_metadata",
@@ -383,6 +358,8 @@ def test_indexer_build_passes_original_causal_positions(
         torch=torch,
         split_decodes_and_prefills=split_decodes_and_prefills,
         build_shardq_split=shardq.build_shardq_split,
+        upload_shardq_indices=upload,
+        async_tensor_h2d=async_tensor_h2d,
         build_prefill_chunk_metadata=chunk,
         DeepseekV32IndexerPrefillMetadata=lambda chunks, **kw: SimpleNamespace(
             chunks=chunks, **kw
@@ -402,8 +379,13 @@ def test_indexer_build_passes_original_causal_positions(
     if sharded:
         rows = torch.tensor(shardq.build_shardq_split(common, config).local_token_ids)
         assert torch.equal(prefill.shardq_gather_indices, rows)
+        assert torch.equal(torch.as_tensor(prefill.shardq_split.local_token_ids), rows)
+        next_indices, offsets = upload(prefill.shardq_split, starts, "cpu")
+        assert next_indices.data_ptr() != prefill.shardq_gather_indices.data_ptr()
+        assert torch.equal(offsets, torch.searchsorted(rows, starts))
     else:
         assert prefill.shardq_gather_indices is None
+        assert prefill.shardq_split is None
     requests = torch.searchsorted(starts[1:], rows, right=True)
     positions = rows + seq_lens[requests] - starts[requests + 1]
     chunks = prefill.chunks
@@ -570,8 +552,6 @@ def test_scorer_consumes_builder_indices(backend, decodes):
         torch=torch,
         DeepseekV32IndexerMetadata=SimpleNamespace,
         PrefillRowShard=SimpleNamespace(from_metadata=lambda *_: None),
-        exchange_shardq_topk=lambda *_: None,
-        reserve_shardq_exchange=lambda *_: None,
         get_forward_context=lambda: ctx,
         _resolve_layer_name=str,
         _musa_try_fill_all_sparse_indexer_indices=lambda *_: False,
@@ -579,18 +559,20 @@ def test_scorer_consumes_builder_indices(backend, decodes):
         _musa_try_fill_prefill_topk_from_indexer_cache_native=score,
         _musa_try_fill_decode_topk_from_indexer_cache_native=score,
     )
-    for enabled, expected in ((False, tokens), (True, local), (False, tokens)):
+    for layout in ("replicated", "full", "compact", "replicated"):
+        expected = tokens if layout == "replicated" else local
         metadata.prefill = (
             owner
-            if enabled
+            if layout != "replicated"
             else SimpleNamespace(chunks=[chunk(total)], shardq_gather_indices=None)
         )
+        compact = layout == "compact"
         func(
             query,
             writer,
             pages,
-            query,
-            weights,
+            query.view(torch.uint8)[local].view(query.dtype) if compact else query,
+            weights[local] if compact else weights,
             width,
             128,
             8192,
