@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import math
-import os
 
 import torch
 
@@ -14,7 +13,6 @@ from vllm_musa.jit_kernel.utils import cache_once
 _SUPPORTED_BF16_PAGE_SIZES = (4, 8, 16, 32, 64, 264, 320)
 _SUPPORTED_FP8_PAGE_SIZES = (8, 16, 32, 64, 264, 320)
 _SUPPORTED_DTYPES = (torch.bfloat16, torch.float8_e4m3fn)
-_NATIVE_ENABLED = os.getenv("VLLM_MUSA_DISABLE_QSA_MQA_NATIVE", "0") == "0"
 
 
 @cache_once
@@ -48,8 +46,6 @@ def qsa_mqa_decode_supported(
     decode_query_len: int,
 ) -> bool:
     """Return whether the native decode kernel owns these tensor contracts."""
-    if not _NATIVE_ENABLED:
-        return False
     if q.ndim != 3 or k_cache.ndim != 4 or page_table.ndim != 2:
         return False
     if visible_blocks.ndim != 1 or logits.ndim != 2:

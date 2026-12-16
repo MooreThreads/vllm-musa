@@ -15,7 +15,6 @@ outside its measured shape/layout contract keeps the existing Triton kernel.
 
 import functools
 import math
-import os
 
 import tilelang
 from tilelang import language as T
@@ -29,7 +28,6 @@ from vllm_musa.jit_kernel.tilelang.utils import (
 _SUPPORTED_BF16_PAGE_SIZES = (4, 8, 16, 32, 64, 264, 320)
 _SUPPORTED_FP8_PAGE_SIZES = (8, 16, 32, 64, 264, 320)
 _SUPPORTED_DTYPES = (torch.bfloat16, torch.float8_e4m3fn)
-_NATIVE_ENABLED = os.getenv("VLLM_MUSA_DISABLE_QSA_MQA_NATIVE", "0") == "0"
 
 _PASS_CONFIGS = dict(MUSA_COMMON_PASS_CONFIGS)
 if hasattr(tilelang.PassConfigKey, "TL_DISABLE_THREAD_STORAGE_SYNC"):
@@ -293,8 +291,6 @@ def qsa_mqa_prefill_supported(
     num_queries: int,
 ) -> bool:
     """Return whether every shape, dtype and layout guard holds."""
-    if not _NATIVE_ENABLED:
-        return False
     if (
         q.ndim != 3
         or k_cache.ndim != 4
