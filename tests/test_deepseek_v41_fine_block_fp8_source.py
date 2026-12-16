@@ -140,18 +140,23 @@ def test_moe_block_gemv_gate_is_checked_before_backend_selection() -> None:
         "backend = MusaFusedMoeBackend.UPSTREAM"
     )
     gate = _function(FUSED_MOE, "_can_use_musa_fp8_block_moe_gemv")
-    assert "block_shape[1] not in (16, 32, 64)" in gate
+    assert "block_shape[1] not in (16, 32, 64, 128)" in gate
+    assert "fp8_block_moe_gemv_measured(w1, w2)" in gate
     assert "apply_router_weight_on_input" in gate
     assert "expert_map is not None" in gate
     impl = _function(FUSED_MOE, "_musa_fp8_block_moe_gemv")
+    assert "fp8_block_moe_gemv_fuse_swiglu(" in impl
     assert "apply_moe_activation(MoEActivation.SILU, down_input, cache1)" in impl
+    assert "fuse_swiglu=fuse_swiglu" in impl
     assert "swiglu_limit=gemm1_clamp_limit" in impl
     assert "sum_topk=top_k" in impl
 
 
 def test_down_gemvs_apply_the_clamped_swiglu_in_kernel() -> None:
     dot = _function(GEMV, "_fp8_block_gemv_scaled_activation")
+    assert "SWIGLU_CLAMP: tl.constexpr" in dot
     assert dot.index("if SWIGLU:") < dot.index("if QUANT_A:")
+    assert "if SWIGLU_CLAMP:" in dot
     for kernel in ("_fp8_block_gemv_dot", "_fp8_block_gemv_rows_kernel"):
         assert "_fp8_block_gemv_scaled_activation(" in _function(GEMV, kernel)
     assert "tl.minimum(a, SWIGLU_LIMIT)" in dot
@@ -232,9 +237,8 @@ def test_block32_moe_policy_is_triton_only_and_leaves_other_shapes() -> None:
     assert "for shape in _DSV41_TP8_BLOCK32_SHAPES" in policy
     dispatch = _function(FUSED_MOE, "_musa_fused_experts_impl_dispatch")
     assert "or has_triton_only_calibration(" in dispatch
-    assert (
-        '_env_int("VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 5)'
-        in FUSED_MOE.read_text(encoding="utf-8")
+    assert "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS = 5" in FUSED_MOE.read_text(
+        encoding="utf-8"
     )
 
 
