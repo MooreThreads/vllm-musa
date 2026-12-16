@@ -44,6 +44,7 @@ def _rms_norm_gated_kernel(
     hidden_size: int,
     rows_per_block: int,
     lanes_per_row: int,
+    use_sigmoid: bool = False,
 ):
     m = T.dynamic("m")
     x_stride_row = T.dynamic("x_stride_row")
@@ -92,14 +93,23 @@ def _rms_norm_gated_kernel(
                     offset = lane * vec_size + i
                     if offset < hidden_size:
                         z_local[i] = T.cast(z[row, offset], "float32")
-                        y[row, offset] = T.cast(
-                            x_local[i]
-                            * inv_rms[0]
-                            * T.cast(w[offset], "float32")
-                            * z_local[i]
-                            / (1.0 + T.exp2(-z_local[i] * _LOG2E)),
-                            dtype,
-                        )
+                        if use_sigmoid:
+                            y[row, offset] = T.cast(
+                                x_local[i]
+                                * inv_rms[0]
+                                * T.cast(w[offset], "float32")
+                                / (1.0 + T.exp2(-z_local[i] * _LOG2E)),
+                                dtype,
+                            )
+                        else:
+                            y[row, offset] = T.cast(
+                                x_local[i]
+                                * inv_rms[0]
+                                * T.cast(w[offset], "float32")
+                                * z_local[i]
+                                / (1.0 + T.exp2(-z_local[i] * _LOG2E)),
+                                dtype,
+                            )
 
     return musa_rms_norm_gated
 
@@ -117,6 +127,7 @@ def _rms_norm_gated_kernel_cta(
     dtype: str,
     hidden_size: int,
     threads: int,
+    use_sigmoid: bool = False,
 ):
     m = T.dynamic("m")
     x_stride_row = T.dynamic("x_stride_row")
@@ -168,14 +179,23 @@ def _rms_norm_gated_kernel_cta(
                 if offset < hidden_size:
                     x_val = T.cast(x[row, offset], "float32")
                     z_val = T.cast(z[row, offset], "float32")
-                    y[row, offset] = T.cast(
-                        x_val
-                        * inv_rms_shared[0]
-                        * T.cast(w[offset], "float32")
-                        * z_val
-                        / (1.0 + T.exp2(-z_val * _LOG2E)),
-                        dtype,
-                    )
+                    if use_sigmoid:
+                        y[row, offset] = T.cast(
+                            x_val
+                            * inv_rms_shared[0]
+                            * T.cast(w[offset], "float32")
+                            / (1.0 + T.exp2(-z_val * _LOG2E)),
+                            dtype,
+                        )
+                    else:
+                        y[row, offset] = T.cast(
+                            x_val
+                            * inv_rms_shared[0]
+                            * T.cast(w[offset], "float32")
+                            * z_val
+                            / (1.0 + T.exp2(-z_val * _LOG2E)),
+                            dtype,
+                        )
 
     return musa_rms_norm_gated_cta
 
@@ -193,12 +213,14 @@ def _launch_rms_norm_gated(
     rows_per_block: int = 8,
     lanes_per_row: int = 16,
     cta_threads: int | None = None,
+    use_sigmoid: bool = False,
 ) -> None:
     if cta_threads is not None:
         kernel = _rms_norm_gated_kernel_cta(
             tilelang_dtype(x.dtype),
             x.shape[-1],
             cta_threads,
+            use_sigmoid,
         )
         kernel(x, out, weight, z, rstd, float(eps))
         return
@@ -208,6 +230,7 @@ def _launch_rms_norm_gated(
         x.shape[-1],
         rows_per_block,
         lanes_per_row,
+        use_sigmoid,
     )
     kernel(x, out, weight, z, rstd, float(eps))
 
@@ -222,6 +245,7 @@ def _rms_norm_gated_custom(
     rows_per_block: int,
     lanes_per_row: int,
     cta_threads: int | None,
+    use_sigmoid: bool,
 ) -> None:
     # Keep the TileLang executable launch opaque to Dynamo.
     _launch_rms_norm_gated(
@@ -234,6 +258,7 @@ def _rms_norm_gated_custom(
         rows_per_block,
         lanes_per_row,
         cta_threads,
+        use_sigmoid,
     )
 
 
@@ -247,6 +272,7 @@ def _rms_norm_gated_custom_fake(
     rows_per_block: int,
     lanes_per_row: int,
     cta_threads: int | None,
+    use_sigmoid: bool,
 ) -> None:
     return
 
@@ -268,6 +294,7 @@ def _rms_norm_gated_impl(
     rows_per_block: int | None = None,
     lanes_per_row: int | None = None,
     cta_threads: int | None = None,
+    activation: str = "silu",
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if x.dim() != 2 or z.dim() != 2:
         raise RuntimeError("rms_norm_gated expects x/z with shape [M, N].")
@@ -279,6 +306,8 @@ def _rms_norm_gated_impl(
         raise RuntimeError("rms_norm_gated expects fp16 or bf16 input.")
     if z.dtype != x.dtype or weight.dtype != x.dtype:
         raise RuntimeError("rms_norm_gated expects x/z/weight to have the same dtype.")
+    if activation not in ("swish", "silu", "sigmoid"):
+        raise RuntimeError(f"rms_norm_gated unsupported activation: {activation}")
     if x.stride(-1) != 1 or z.stride(-1) != 1:
         raise RuntimeError("rms_norm_gated requires x/z contiguous in the last dim.")
     if out is None:
@@ -324,6 +353,7 @@ def _rms_norm_gated_impl(
         rows_per_block,
         lanes_per_row,
         cta_threads,
+        activation == "sigmoid",
     )
     return out, rstd
 
@@ -394,7 +424,7 @@ def _layer_norm_fwd(
         and group_size in (None, x.shape[-1])
         and norm_before_gate
         and is_rms_norm
-        and activation in ("swish", "silu")
+        and activation in ("swish", "silu", "sigmoid")
         and x.dtype in (torch.float16, torch.bfloat16)
         and x.dim() == 2
         and z.dim() == 2
@@ -402,7 +432,9 @@ def _layer_norm_fwd(
         and z.stride(-1) == 1
         and weight.stride(-1) == 1
     ):
-        out, rstd = _rms_norm_gated_impl(x, weight, z, eps, out=out)
+        out, rstd = _rms_norm_gated_impl(
+            x, weight, z, eps, out=out, activation=activation
+        )
         return out, None, rstd
 
     y = _pytorch_gated_norm(
@@ -455,7 +487,7 @@ def layernorm_fn(
         and group_size in (None, x_2d.shape[-1])
         and norm_before_gate
         and is_rms_norm
-        and activation in ("swish", "silu")
+        and activation in ("swish", "silu", "sigmoid")
         and x_2d.dtype in (torch.float16, torch.bfloat16)
         and x_2d.stride(-1) == 1
         and z_2d.stride(-1) == 1
@@ -556,7 +588,7 @@ class RMSNorm(torch.nn.Module):
             and self.bias is None
             and self.group_size in (None, x.shape[-1])
             and self.norm_before_gate
-            and self.activation in ("swish", "silu")
+            and self.activation in ("swish", "silu", "sigmoid")
             and x.dtype in (torch.float16, torch.bfloat16)
         ):
             x_shape_og = x.shape
@@ -568,6 +600,7 @@ class RMSNorm(torch.nn.Module):
                     self.weight,
                     z_2d,
                     self.eps,
+                    activation=self.activation,
                 )
                 return y.reshape(x_shape_og)
         return layernorm_fn(
