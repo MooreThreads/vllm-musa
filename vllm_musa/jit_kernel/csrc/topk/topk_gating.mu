@@ -1092,11 +1092,25 @@ void launch_topk(ffi::TensorView topk_weights, ffi::TensorView topk_ids,
           << musaGetErrorString(err);
       return;
     }
+    if (num_fused_shared_experts == 1 && num_experts == 513 && topk == 11 &&
+        renormalize && !has_correction_bias && moe_softcapping <= 0.0f) {
+      constexpr int values_per_thread = 16;
+      const int blocks = (num_tokens + kWarpsPerCta - 1) / kWarpsPerCta;
+      topk_softmax_no_bias_renorm_warp_combined_shared1_kernel_fixed_k<
+          T, 512, values_per_thread, 10>
+          <<<blocks, kWarpsPerCta * kWarpSize, 0, stream>>>(
+              input_ptr, weights_ptr, ids_ptr, num_tokens);
+      const musaError_t err = musaGetLastError();
+      TVM_FFI_ICHECK_EQ(err, musaSuccess)
+          << "MUSA fused-shared topk kernel failed: "
+          << musaGetErrorString(err);
+      return;
+    }
   }
 
   TVM_FFI_ICHECK_EQ(num_fused_shared_experts, 0)
-      << "Fused shared top-k currently supports only softmax-renorm "
-         "E=256, topk=8, shared=1.";
+      << "Fused shared top-k currently supports softmax-renorm "
+         "(E=256, topk=8) and (E=512, topk=10) with one shared expert.";
 
   if (num_experts == 128) {
     constexpr int values_per_thread = 4;
@@ -1309,9 +1323,11 @@ void check_topk_inputs(ffi::TensorView topk_weights, ffi::TensorView topk_ids,
   }
   if (!has_shared_experts && num_fused_shared_experts > 0) {
     TVM_FFI_ICHECK_EQ(num_fused_shared_experts, 1);
-    TVM_FFI_ICHECK_EQ(gating_output.size(1), 257);
-    TVM_FFI_ICHECK_EQ(routed_topk, 8);
-    TVM_FFI_ICHECK_EQ(topk_weights.size(1), 9);
+    const int combined_experts = static_cast<int>(gating_output.size(1));
+    TVM_FFI_ICHECK(
+        (combined_experts == 257 && routed_topk == 8) ||
+        (combined_experts == 513 && routed_topk == 10));
+    TVM_FFI_ICHECK_EQ(topk_weights.size(1), routed_topk + 1);
   }
 }
 
