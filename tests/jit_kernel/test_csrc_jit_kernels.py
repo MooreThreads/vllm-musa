@@ -494,15 +494,21 @@ def test_csrc_topk_kernels_match_reference(
     _assert_close(weights, ref_weights, atol=3e-3, rtol=3e-3)
 
 
+@pytest.mark.parametrize(
+    ("routed_experts", "routed_topk"),
+    [(256, 8), (512, 10)],
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_csrc_topk_fuses_qwen_shared_gate(dtype: torch.dtype) -> None:
+def test_csrc_topk_fuses_qwen_shared_gate(
+    dtype: torch.dtype,
+    routed_experts: int,
+    routed_topk: int,
+) -> None:
     from vllm_musa.jit_kernel.csrc.topk import topk_softmax
 
     torch.manual_seed(790)
     device = torch.device("musa")
     rows = 7
-    routed_experts = 256
-    routed_topk = 8
     combined_logits = torch.randn(
         (rows, routed_experts + 1), device=device, dtype=dtype
     )
