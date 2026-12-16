@@ -979,6 +979,331 @@ def _causal_conv1d_prefill_width4_body_kernel(
 _causal_conv1d_prefill_width4_body_kernel.mode = "lazy"
 
 
+
+
+@functools.lru_cache(maxsize=64)
+@tilelang.jit(
+    out_idx=[],
+    target="musa",
+    pass_configs=_CAUSAL_CONV1D_PASS_CONFIGS,
+    compile_flags=MUSA_COMPILE_FLAGS,
+)
+def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
+    dtype: str,
+    cache_indices_dtype: str,
+    x_stride_token: int,
+    w_stride_dim: int,
+    o_stride_token: int,
+    cache_stride: int,
+    state_stride_seq: int,
+    state_stride_dim: int,
+    state_stride_token: int,
+    has_bias: bool,
+    has_initial_states: bool,
+    silu_activation: bool,
+    block_t: int,
+    block_channels: int,
+    threads: int,
+):
+    """Conv1d + SiLU + optional Q/K L2Norm in one launch.
+
+    Each 16-lane subwarp owns one 128-channel head and eight channels per
+    lane.  The same lanes already hold every value needed for the in-place
+    normalization, so the reduction needs only four XOR shuffles and no
+    materialized intermediate tensor.  The BF16 round after conv/SiLU is
+    intentional: it matches the old conv-out -> separate L2Norm boundary.
+    """
+    x_numel = T.dynamic("x_numel")
+    w_numel = T.dynamic("w_numel")
+    bias_numel = T.dynamic("bias_numel")
+    cache_numel = T.dynamic("cache_numel")
+    init_numel = T.dynamic("init_numel")
+    query_numel = T.dynamic("query_numel")
+    out_numel = T.dynamic("out_numel")
+    state_numel = T.dynamic("state_numel")
+
+    @T.prim_func
+    def musa_causal_conv1d_prefill_width4_qk_l2norm(
+        x: T.Tensor((x_numel,), dtype),
+        weight: T.Tensor((w_numel,), dtype),
+        bias: T.Tensor((bias_numel,), dtype),
+        conv_states: T.Tensor((state_numel,), dtype),
+        cache_indices: T.Tensor((cache_numel,), cache_indices_dtype),
+        has_initial_state: T.Tensor((init_numel,), "bool"),
+        query_start_loc: T.Tensor((query_numel,), "int32"),
+        out: T.Tensor((out_numel,), dtype),
+        max_seq_len: T.int32,
+        dim: T.int32,
+        qk_dim: T.int32,
+        num_cache_lines: T.int32,
+    ):
+        with T.Kernel(
+            query_numel - 1,
+            T.ceildiv(max_seq_len, block_t),
+            T.ceildiv(dim, block_channels),
+            threads=threads,
+        ) as (seq_idx, token_block, dim_block):
+            tid = T.get_thread_binding()
+            lane16 = tid % 16
+            subwarp = tid // 16
+            col = (
+                (dim_block * (threads // 16) + subwarp) * 128
+                + lane16 * 8
+            )
+
+            seq_start = T.alloc_var("int32")
+            seq_end = T.alloc_var("int32")
+            seq_len = T.alloc_var("int32")
+            token_offset = T.alloc_var("int32")
+            segment_len = T.alloc_var("int32")
+            cache_idx = T.alloc_var("int32")
+            state_base = T.alloc_var("int64")
+            x_cur = T.alloc_var("float32")
+            acc = T.alloc_var("float32")
+            norm2 = T.alloc_var("float32")
+            inv_norm = T.alloc_var("float32")
+            valid_seq = T.alloc_var("bool")
+            valid_state = T.alloc_var("bool")
+            load_init = T.alloc_var("bool")
+
+            w0 = T.alloc_local((8,), "float32")
+            w1 = T.alloc_local((8,), "float32")
+            w2 = T.alloc_local((8,), "float32")
+            w3 = T.alloc_local((8,), "float32")
+            bv = T.alloc_local((8,), "float32")
+            h0 = T.alloc_local((8,), "float32")
+            h1 = T.alloc_local((8,), "float32")
+            h2 = T.alloc_local((8,), "float32")
+            vals = T.alloc_local((8,), "float32")
+
+            seq_start = query_start_loc[seq_idx]
+            seq_end = query_start_loc[seq_idx + 1]
+            seq_len = seq_end - seq_start
+            token_offset = token_block * block_t
+            segment_len = seq_len - token_offset
+            if segment_len > block_t:
+                segment_len = block_t
+
+            cache_idx = cache_indices[seq_idx * cache_stride]
+            valid_seq = segment_len > 0 and col < dim
+            valid_state = cache_idx >= 0 and cache_idx < num_cache_lines
+            load_init = False
+            if has_initial_states and valid_seq and valid_state:
+                load_init = has_initial_state[seq_idx]
+
+            if valid_seq:
+                for i in T.unroll(8):
+                    h0[i] = 0.0
+                    h1[i] = 0.0
+                    h2[i] = 0.0
+                    bv[i] = 0.0
+
+                if token_block == 0:
+                    if load_init:
+                        for i in T.unroll(8):
+                            state_base = (
+                                T.Cast("int64", cache_idx) * state_stride_seq
+                                + T.Cast("int64", col + i) * state_stride_dim
+                            )
+                            h0[i] = T.Cast("float32", conv_states[state_base])
+                            h1[i] = T.Cast(
+                                "float32",
+                                conv_states[state_base + state_stride_token],
+                            )
+                            h2[i] = T.Cast(
+                                "float32",
+                                conv_states[
+                                    state_base + 2 * state_stride_token
+                                ],
+                            )
+
+                    # The state update is independent of the fused output and
+                    # happens exactly once, from the first token block.
+                    if valid_state:
+                        for i in T.unroll(8):
+                            state_base = (
+                                T.Cast("int64", cache_idx) * state_stride_seq
+                                + T.Cast("int64", col + i) * state_stride_dim
+                            )
+                            if seq_len >= 3:
+                                conv_states[state_base] = x[
+                                    (seq_start + seq_len - 3) * x_stride_token
+                                    + col
+                                    + i
+                                ]
+                                conv_states[
+                                    state_base + state_stride_token
+                                ] = x[
+                                    (seq_start + seq_len - 2) * x_stride_token
+                                    + col
+                                    + i
+                                ]
+                                conv_states[
+                                    state_base + 2 * state_stride_token
+                                ] = x[
+                                    (seq_start + seq_len - 1) * x_stride_token
+                                    + col
+                                    + i
+                                ]
+                            elif seq_len == 2:
+                                if load_init:
+                                    conv_states[state_base] = conv_states[
+                                        state_base + 2 * state_stride_token
+                                    ]
+                                else:
+                                    conv_states[state_base] = T.Cast(dtype, 0.0)
+                                conv_states[
+                                    state_base + state_stride_token
+                                ] = x[
+                                    seq_start * x_stride_token + col + i
+                                ]
+                                conv_states[
+                                    state_base + 2 * state_stride_token
+                                ] = x[
+                                    (seq_start + 1) * x_stride_token + col + i
+                                ]
+                            else:
+                                if seq_len == 1:
+                                    if load_init:
+                                        conv_states[state_base] = conv_states[
+                                            state_base + state_stride_token
+                                        ]
+                                        conv_states[
+                                            state_base + state_stride_token
+                                        ] = conv_states[
+                                            state_base
+                                            + 2 * state_stride_token
+                                        ]
+                                    else:
+                                        conv_states[state_base] = T.Cast(
+                                            dtype, 0.0
+                                        )
+                                        conv_states[
+                                            state_base + state_stride_token
+                                        ] = T.Cast(dtype, 0.0)
+                                    conv_states[
+                                        state_base + 2 * state_stride_token
+                                    ] = x[
+                                        seq_start * x_stride_token + col + i
+                                    ]
+                else:
+                    # Every non-first block starts at a 16-token boundary, so
+                    # the previous three input tokens always exist inside this
+                    # sequence and fully determine the conv window.
+                    for i in T.unroll(8):
+                        h0[i] = T.Cast(
+                            "float32",
+                            x[
+                                (seq_start + token_offset - 3)
+                                * x_stride_token
+                                + col
+                                + i
+                            ],
+                        )
+                        h1[i] = T.Cast(
+                            "float32",
+                            x[
+                                (seq_start + token_offset - 2)
+                                * x_stride_token
+                                + col
+                                + i
+                            ],
+                        )
+                        h2[i] = T.Cast(
+                            "float32",
+                            x[
+                                (seq_start + token_offset - 1)
+                                * x_stride_token
+                                + col
+                                + i
+                            ],
+                        )
+
+                for i in T.unroll(8):
+                    w0[i] = T.Cast(
+                        "float32", weight[(col + i) * w_stride_dim]
+                    )
+                    w1[i] = T.Cast(
+                        "float32", weight[(col + i) * w_stride_dim + 1]
+                    )
+                    w2[i] = T.Cast(
+                        "float32", weight[(col + i) * w_stride_dim + 2]
+                    )
+                    w3[i] = T.Cast(
+                        "float32", weight[(col + i) * w_stride_dim + 3]
+                    )
+                    if has_bias:
+                        bv[i] = T.Cast("float32", bias[col + i])
+
+                for token_i in T.serial(block_t):
+                    if token_i < segment_len:
+                        x_cur = T.Cast(
+                            "float32",
+                            x[
+                                (seq_start + token_offset + token_i)
+                                * x_stride_token
+                                + col
+                            ],
+                        )
+                        norm2 = 0.0
+                        for i in T.unroll(8):
+                            xf = T.Cast(
+                                "float32",
+                                x[
+                                    (seq_start + token_offset + token_i)
+                                    * x_stride_token
+                                    + col
+                                    + i
+                                ],
+                            )
+                            acc = (
+                                bv[i]
+                                + h0[i] * w0[i]
+                                + h1[i] * w1[i]
+                                + h2[i] * w2[i]
+                                + xf * w3[i]
+                            )
+                            if silu_activation:
+                                acc = acc / (1.0 + T.exp2(-acc * _LOG2E))
+                            # Match the existing conv output dtype boundary
+                            # before the separate L2Norm kernel would read it.
+                            vals[i] = T.Cast(
+                                "float32", T.Cast(dtype, acc)
+                            )
+                            if col < qk_dim:
+                                norm2 += vals[i] * vals[i]
+                            h0[i] = h1[i]
+                            h1[i] = h2[i]
+                            h2[i] = xf
+
+                        # Every 16-lane subwarp is exactly one 128-channel head.
+                        # qk_dim is constrained to 256-channel boundaries in
+                        # the host guard, so a warp never straddles Q/K and V.
+                        if col < qk_dim:
+                            norm2 = norm2 + T.shfl_xor(norm2, 8)
+                            norm2 = norm2 + T.shfl_xor(norm2, 4)
+                            norm2 = norm2 + T.shfl_xor(norm2, 2)
+                            norm2 = norm2 + T.shfl_xor(norm2, 1)
+                            inv_norm = T.rsqrt(norm2 + 1e-6)
+                            for i in T.unroll(8):
+                                out[
+                                    (seq_start + token_offset + token_i)
+                                    * o_stride_token
+                                    + col
+                                    + i
+                                ] = T.Cast(dtype, vals[i] * inv_norm)
+                        else:
+                            for i in T.unroll(8):
+                                out[
+                                    (seq_start + token_offset + token_i)
+                                    * o_stride_token
+                                    + col
+                                    + i
+                                ] = T.Cast(dtype, vals[i])
+
+    return musa_causal_conv1d_prefill_width4_qk_l2norm
+
+
 @functools.lru_cache(maxsize=64)
 @tilelang.jit(
     out_idx=[],
@@ -1654,6 +1979,155 @@ def musa_tilelang_causal_conv1d_fn(
         allow_width4_prefill_split=allow_width4_prefill_split,
     )
     return out.to(orig_dtype)
+
+
+def musa_tilelang_causal_conv1d_fn_l2norm(
+    x,
+    weight,
+    bias,
+    conv_states,
+    query_start_loc,
+    cache_indices,
+    has_initial_state=None,
+    activation="silu",
+    qk_l2norm_dim=None,
+    metadata=None,
+):
+    """Try Conv1d+SiLU+Q/K L2Norm; return None for every unsupported case.
+
+    The caller only skips MATE's independent normalization after this function
+    returns a tensor.  This fail-closed contract is the key correctness guard.
+    """
+    if isinstance(activation, bool):
+        activation = "silu" if activation else None
+    if (
+        activation not in ("silu", "swish")
+        or qk_l2norm_dim is None
+        or conv_states is None
+        or cache_indices is None
+        or query_start_loc is None
+        or x.dim() != 2
+        or weight.dim() != 2
+        or weight.shape[1] != 4
+        or x.dtype is not torch.bfloat16
+        or weight.dtype is not torch.bfloat16
+        or conv_states.dtype is not torch.bfloat16
+        or (bias is not None and bias.dtype is not torch.bfloat16)
+    ):
+        return None
+
+    dim = int(x.shape[0])
+    qk_dim = int(qk_l2norm_dim)
+    if (
+        dim % 128 != 0
+        or qk_dim % 256 != 0
+        or qk_dim <= 0
+        or qk_dim > dim
+        or x.stride(0) != 1
+        or weight.stride(1) != 1
+        or query_start_loc.dim() != 1
+        or query_start_loc.dtype is not torch.int32
+        or not query_start_loc.is_contiguous()
+        or query_start_loc.device != x.device
+        or cache_indices.dim() != 1
+        or cache_indices.dtype not in (torch.int32, torch.int64)
+        or conv_states.dim() != 3
+        or conv_states.shape[1] != dim
+        or conv_states.shape[2] < 3
+        or conv_states.device != x.device
+        or weight.device != x.device
+        or cache_indices.device != x.device
+        or query_start_loc.device != x.device
+        or (bias is not None and (bias.dim() != 1 or bias.device != x.device))
+        or (
+            has_initial_state is not None
+            and (
+                has_initial_state.dim() != 1
+                or has_initial_state.device != x.device
+                or has_initial_state.stride(0) != 1
+            )
+        )
+    ):
+        return None
+
+    qsl_cpu = getattr(metadata, "non_spec_query_start_loc_cpu", None)
+    if qsl_cpu is not None:
+        seq_lens_cpu = qsl_cpu.diff().tolist()
+    else:
+        seq_lens_cpu = query_start_loc.diff().cpu().tolist()
+    try:
+        checked = _check_inputs(
+            x,
+            weight,
+            bias,
+            conv_states,
+            query_start_loc,
+            cache_indices,
+            has_initial_state,
+            None,
+            activation,
+            seq_lens_cpu,
+        )
+    except (NotImplementedError, TypeError, ValueError):
+        return None
+    checked_dim, total_tokens, width, max_seq_len, _ = checked
+    if (
+        checked_dim != dim
+        or width != 4
+        or total_tokens == 0
+        or query_start_loc.numel() < 2
+    ):
+        return None
+
+    out = torch.empty_like(x)
+    x_arg = storage_window(x)
+    weight_arg = storage_window(weight)
+    out_arg = storage_window(out)
+    bias_arg = storage_window(bias) if bias is not None else x_arg
+    conv_states_arg = storage_window(conv_states)
+    cache_indices_arg = storage_window(cache_indices)
+    init_arg = (
+        has_initial_state
+        if has_initial_state is not None
+        else torch.empty((1,), dtype=torch.bool, device=x.device)
+    )
+    query_arg = storage_window(query_start_loc)
+    cache_dtype = _tilelang_index_dtype(cache_indices.dtype)
+
+    block_t = 16
+    block_channels = 2048
+    threads = 256
+    _causal_conv1d_prefill_width4_qk_l2norm_kernel(
+        tilelang_dtype(x.dtype),
+        cache_dtype,
+        int(x.stride(1)),
+        int(weight.stride(0)),
+        int(out.stride(1)),
+        int(cache_indices.stride(0)),
+        int(conv_states.stride(0)),
+        int(conv_states.stride(1)),
+        int(conv_states.stride(2)),
+        bias is not None,
+        has_initial_state is not None,
+        activation in ("silu", "swish"),
+        block_t,
+        block_channels,
+        threads,
+    )(
+        x_arg,
+        weight_arg,
+        bias_arg,
+        conv_states_arg,
+        cache_indices_arg,
+        init_arg,
+        query_arg,
+        out_arg,
+        int(max_seq_len),
+        int(dim),
+        int(qk_dim),
+        int(conv_states.shape[0]),
+    )
+    return out
 
 
 # --- MUSA: single-token decode causal_conv1d (width-4) via the batched TileLang
