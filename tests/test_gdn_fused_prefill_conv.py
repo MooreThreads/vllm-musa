@@ -147,7 +147,17 @@ def test_fused_conv_fail_closed_guards() -> None:
     cache = torch.zeros((1,), dtype=torch.int32, device=device)
 
     assert (
-        fused_conv(x, weight, None, state, qsl, cache, qk_l2norm_dim=1024) is not None
+        fused_conv(
+            x,
+            weight,
+            None,
+            state,
+            qsl,
+            cache,
+            qk_l2norm_dim=1024,
+            qk_l2norm_head_dim=128,
+        )
+        is not None
     )
     assert (
         fused_conv(
@@ -162,7 +172,19 @@ def test_fused_conv_fail_closed_guards() -> None:
         )
         is None
     )
-    assert fused_conv(x, weight, None, state, qsl, cache, qk_l2norm_dim=128) is None
+    assert (
+        fused_conv(
+            x,
+            weight,
+            None,
+            state,
+            qsl,
+            cache,
+            qk_l2norm_dim=128,
+            qk_l2norm_head_dim=128,
+        )
+        is None
+    )
     assert (
         fused_conv(
             x,
