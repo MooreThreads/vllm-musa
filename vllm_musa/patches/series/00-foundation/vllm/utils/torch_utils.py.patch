@@ -6,9 +6,10 @@ Subject: [PATCH] MUSA: adapt vllm/utils/torch_utils.py
 Musa-Series: 00-foundation/vllm/utils/torch_utils.py.patch
 ---
  vllm/utils/torch_utils.py | 12 +++++++++++-
- 1 file changed, 11 insertions(+), 1 deletions(-)
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
 diff --git a/vllm/utils/torch_utils.py b/vllm/utils/torch_utils.py
-index 4bf2e33..830944e 100644
+index 4bf2e3397c..830944ec86 100644
 --- a/vllm/utils/torch_utils.py
 +++ b/vllm/utils/torch_utils.py
 @@ -837,12 +837,16 @@ def current_stream() -> torch.cuda.Stream:

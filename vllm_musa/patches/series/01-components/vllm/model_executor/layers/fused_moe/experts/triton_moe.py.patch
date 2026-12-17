@@ -1,15 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Tue, 15 Dec 2026 00:00:00 +0000
-Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/experts/triton_moe.py
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/fused_moe/experts/triton_moe.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch
 ---
- .../layers/fused_moe/experts/triton_moe.py              | 17 +++++++++++++----
+ .../layers/fused_moe/experts/triton_moe.py      | 17 +++++++++++++----
  1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/experts/triton_moe.py b/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
-index ee3b9b3f4bb2e28cfc3160740204c3703dbccb74..382d6baef509d2554612cc08abf99ecdd9482a9a 100644
+index ee3b9b3f4b..382d6baef5 100644
 --- a/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/experts/triton_moe.py
 @@ -497,21 +497,30 @@ class TritonExperts(LoRAExpertsMixin, mk.FusedMoEExpertsModular):
