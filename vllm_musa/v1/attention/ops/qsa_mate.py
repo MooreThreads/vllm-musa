@@ -12,8 +12,8 @@ Three layout facts drive this module:
   so ``gate=None`` is passed and the caller applies the output gate afterwards.
 * vLLM keeps QSA K and V interleaved per page, so
   ``kv_cache.transpose(1, 2).split(head_size, -1)`` hands MATE strided 4-D views
-  ``(pages, page_size, Hkv, head_size)``. MATE's paged core reads them in place
-  (MUSA-100057): no gather, no dense buffer, ``page_size`` comes off the key.
+  ``(pages, page_size, Hkv, head_size)``. MATE's paged core reads them in
+  place: no gather, no dense buffer, and ``page_size`` comes off the key.
 """
 
 from __future__ import annotations

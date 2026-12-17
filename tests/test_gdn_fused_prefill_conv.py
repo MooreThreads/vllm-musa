@@ -86,6 +86,7 @@ def _check_case(
         has_initial_state=has_initial,
         activation="silu",
         qk_l2norm_dim=2 * q_dim,
+        qk_l2norm_head_dim=128,
         metadata=metadata,
     )
     assert fused is not None
@@ -157,6 +158,7 @@ def test_fused_conv_fail_closed_guards() -> None:
             qsl,
             cache,
             qk_l2norm_dim=1024,
+            qk_l2norm_head_dim=128,
         )
         is None
     )
@@ -171,6 +173,31 @@ def test_fused_conv_fail_closed_guards() -> None:
             cache,
             activation="relu",
             qk_l2norm_dim=1024,
+            qk_l2norm_head_dim=128,
+        )
+        is None
+    )
+
+
+def test_fused_conv_rejects_non_128_wide_qk_heads() -> None:
+    _, fused_conv, _ = _api()
+    device = torch.device("musa")
+    x = torch.zeros((1, 2048), dtype=torch.bfloat16, device=device).transpose(0, 1)
+    weight = torch.zeros((2048, 4), dtype=torch.bfloat16, device=device)
+    state = torch.zeros((1, 2048, 3), dtype=torch.bfloat16, device=device)
+    qsl = torch.tensor([0, 1], dtype=torch.int32, device=device)
+    cache = torch.zeros((1,), dtype=torch.int32, device=device)
+
+    assert (
+        fused_conv(
+            x,
+            weight,
+            None,
+            state,
+            qsl,
+            cache,
+            qk_l2norm_dim=1024,
+            qk_l2norm_head_dim=64,
         )
         is None
     )
@@ -202,6 +229,7 @@ def test_fused_conv_graph_capture_replay() -> None:
         has_initial_state=has_initial,
         activation="silu",
         qk_l2norm_dim=2 * q_dim,
+        qk_l2norm_head_dim=128,
         metadata=metadata,
     )
     torch.musa.synchronize()
@@ -220,6 +248,7 @@ def test_fused_conv_graph_capture_replay() -> None:
             has_initial_state=has_initial,
             activation="silu",
             qk_l2norm_dim=2 * q_dim,
+            qk_l2norm_head_dim=128,
             metadata=metadata,
         )
     assert captured is not None
@@ -242,6 +271,7 @@ def test_fused_conv_graph_capture_replay() -> None:
         has_initial_state=has_initial,
         activation="silu",
         qk_l2norm_dim=2 * q_dim,
+        qk_l2norm_head_dim=128,
         metadata=metadata,
     )
     assert eager is not None

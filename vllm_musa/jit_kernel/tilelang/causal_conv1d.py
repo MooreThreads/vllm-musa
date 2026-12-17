@@ -1943,6 +1943,7 @@ def musa_tilelang_causal_conv1d_fn_l2norm(
     has_initial_state=None,
     activation="silu",
     qk_l2norm_dim=None,
+    qk_l2norm_head_dim=None,
     metadata=None,
 ):
     """Try Conv1d+SiLU+Q/K L2Norm; return None for every unsupported case.
@@ -1955,6 +1956,7 @@ def musa_tilelang_causal_conv1d_fn_l2norm(
     if (
         activation not in ("silu", "swish")
         or qk_l2norm_dim is None
+        or qk_l2norm_head_dim != 128
         or conv_states is None
         or cache_indices is None
         or query_start_loc is None

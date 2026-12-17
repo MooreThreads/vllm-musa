@@ -475,6 +475,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         except Exception:
             return
 
+        if self.head_k_dim != 128:
+            return
+
         weight = self.conv1d.weight.view(
             self.conv1d.weight.size(0),
             self.conv1d.weight.size(2),
@@ -506,6 +509,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                     has_initial_state=init,
                     activation=self.activation,
                     qk_l2norm_dim=qk_dim,
+                    qk_l2norm_head_dim=self.head_k_dim,
                 )
                 if result is None:
                     return
@@ -893,7 +897,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
 
         assert mixed_qkv_non_spec is not None
         qk_already_l2normed = False
-        if causal_conv1d_fn_l2norm is not None:
+        if causal_conv1d_fn_l2norm is not None and self.head_k_dim == 128:
             qk_dim_per_rank = self.key_dim // self.tp_size
             try:
                 fused_non_spec = causal_conv1d_fn_l2norm(
@@ -906,6 +910,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                     has_initial_state=has_initial_state,
                     activation=self.activation,
                     qk_l2norm_dim=2 * qk_dim_per_rank,
+                    qk_l2norm_head_dim=self.head_k_dim,
                     metadata=attn_metadata,
                 )
             except Exception as exc:
