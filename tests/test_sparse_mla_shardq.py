@@ -508,8 +508,10 @@ def test_indexer_build_passes_original_causal_positions(
     if sharded:
         rows = torch.tensor(shardq.build_shardq_split(common, config).local_token_ids)
         assert torch.equal(prefill.shardq_gather_indices, rows)
-        next_indices, _ = upload(prefill.shardq_split, starts, "cpu")
+        assert torch.equal(torch.as_tensor(prefill.shardq_split.local_token_ids), rows)
+        next_indices, offsets = upload(prefill.shardq_split, starts, "cpu")
         assert next_indices.data_ptr() != prefill.shardq_gather_indices.data_ptr()
+        assert torch.equal(offsets, torch.searchsorted(rows, starts))
     else:
         assert prefill.shardq_gather_indices is None
         assert prefill.shardq_split is None
@@ -1328,8 +1330,9 @@ def test_dsv4_indexer_admission(dsv4, monkeypatch):
     monkeypatch.setattr(indexer, "_is_musa_platform", lambda: True)
     dsv4.model_config.hf_text_config = SimpleNamespace(model_type="deepseek_v4")
     allowed = indexer.tp_prefill_row_sharding_supported
-    assert allowed(dsv4, 1, False, 8)
-    dsv4.attention_config.deepseek_v4_prefill_row_shard = False
+    dsv4.attention_config.sparse_mla_shard_q = False
+    assert not allowed(dsv4, 1, False, 8)
+    dsv4.attention_config.sparse_mla_shard_q = True
     assert not allowed(dsv4, 1, False, 8)
     idx = SimpleNamespace(vllm_config=dsv4, k_cache=SimpleNamespace())
     configure_shardq(idx)
@@ -1340,7 +1343,11 @@ def test_dsv4_indexer_admission(dsv4, monkeypatch):
     )
     configure_shardq(disabled)
     assert not disabled.shardq_compact_query
-    dsv4.model_config.hf_text_config.model_type = "glm_moe_dsa"
+    dsv4.model_config.hf_text_config = SimpleNamespace(
+        model_type="deepseek_mtp", architectures=["DeepSeekV4MTPModel"]
+    )
+    assert not allowed(dsv4, 1, False, 8)
+    dsv4.model_config.hf_text_config = SimpleNamespace(model_type="glm_moe_dsa")
     assert allowed(dsv4, 1, False, 8)
 
 

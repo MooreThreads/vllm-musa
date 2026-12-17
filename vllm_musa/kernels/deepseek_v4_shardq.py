@@ -57,7 +57,6 @@ def exchange_shardq_topk(indexer: DeepseekV4Indexer) -> None:
     prefill = metadata[indexer.k_cache.prefix].prefill
     if prefill is None or (split := prefill.shardq_split) is None:
         return
-    # Even ranks without scoring chunks contribute their initialized -1 rows.
     start = split.num_decode_tokens
     sizes = split.num_tokens_per_rank.tolist()
     group = get_tp_group()

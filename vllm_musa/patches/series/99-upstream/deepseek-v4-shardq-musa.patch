@@ -6,8 +6,8 @@ Subject: [PATCH] MUSA: apply ShardQ to the DeepSeek-V4 FP8 indexer
 Build on the existing sparse MLA backport without changing its patch.
 Upload row indices per step, project only rank-local indexer queries,
 and restore prefill top-k rows before attention. Preserve the decode
-prefix and keep the compressor on all input rows. Allow disabling
-legacy balanced row sharding independently of ShardQ on DeepSeek-V4.
+prefix and keep the compressor on all input rows. Exclude DeepSeek-V4
+from balanced prefill row sharding on MUSA.
 
 Adapted for v0.32 from the following upstream changes:
 
@@ -32,26 +32,10 @@ Original credits:
 
 Musa-Series: 99-upstream/deepseek-v4-shardq-musa.patch
 ---
- vllm/config/attention.py                  |  4 ++
  vllm/models/deepseek_v4/attention.py      | 46 +++++++++++++++-
  vllm/v1/attention/backends/mla/indexer.py | 67 +++++++++++------------
- 3 files changed, 80 insertions(+), 37 deletions(-)
+ 2 files changed, 76 insertions(+), 37 deletions(-)
 
-diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index baff038489..2b23f53555 100644
---- a/vllm/config/attention.py
-+++ b/vllm/config/attention.py
-@@ -122,6 +122,10 @@ class AttentionConfig:
-     """On supported MUSA FP8 indexers, reuse the MATE paged scoring schedule
-     across layers of the same prefill forward pass."""
- 
-+    deepseek_v4_prefill_row_shard: bool = True
-+    """Allow balanced TP row sharding of the MUSA DeepSeek-V4 prefill indexer.
-+    Does not control ShardQ or the long-context logits kernel's TP partition."""
-+
-     sparse_mla_head_major_output: bool = True
-     """Restore ShardQ prefill rows in V projection order on MUSA."""
- 
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
 index 60d1169e1c..8651e2e9a9 100644
 --- a/vllm/models/deepseek_v4/attention.py
