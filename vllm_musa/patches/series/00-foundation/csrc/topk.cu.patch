@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/topk.cu
+
+Musa-Series: 00-foundation/csrc/topk.cu.patch
+---
+ csrc/topk.cu | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/csrc/topk.cu b/csrc/topk.cu
+index fb3d946b96..857223f7e6 100644
+--- a/csrc/topk.cu
++++ b/csrc/topk.cu
+@@ -7,14 +7,14 @@
+ #include "ops.h"
+ #include "torch_utils.h"
+ 
+-#ifndef USE_ROCM
++#if !defined(USE_ROCM) && !defined(USE_MUSA)
+   #include "persistent_topk.cuh"
+   #include "sampled_topk.cuh"
+ #endif
+ 
+ namespace {
+ 
+-#ifndef USE_ROCM
++#if !defined(USE_ROCM) && !defined(USE_MUSA)
+ template <int TopK>
+ void launch_persistent_topk(const torch::stable::Tensor& logits,
+                             const torch::stable::Tensor& lengths,
+@@ -252,7 +252,7 @@ void persistent_topk(const torch::stable::Tensor& logits,
+                      torch::stable::Tensor& output,
+                      torch::stable::Tensor& workspace, int64_t k,
+                      int64_t max_seq_len) {
+-#ifndef USE_ROCM
++#if !defined(USE_ROCM) && !defined(USE_MUSA)
+   STD_TORCH_CHECK(logits.is_cuda(), "logits must be CUDA tensor");
+   STD_TORCH_CHECK(lengths.is_cuda(), "lengths must be CUDA tensor");
+   STD_TORCH_CHECK(output.is_cuda(), "output must be CUDA tensor");

@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/pp_utils.py
+
+Musa-Series: 00-foundation/vllm/v1/worker/gpu/pp_utils.py.patch
+---
+ vllm/v1/worker/gpu/pp_utils.py | 72 ++++++++++++++++++++++++++++------
+ 1 file changed, 59 insertions(+), 13 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/pp_utils.py b/vllm/v1/worker/gpu/pp_utils.py
+index 818d80759a..ce7ede0549 100644
+--- a/vllm/v1/worker/gpu/pp_utils.py
++++ b/vllm/v1/worker/gpu/pp_utils.py
+@@ -14,13 +14,18 @@ from vllm.platforms import current_platform
+ from vllm.sequence import IntermediateTensors
+ from vllm.utils.torch_utils import async_tensor_h2d
+ from vllm.v1.worker.gpu.input_batch import InputBatch
++from vllm.v1.worker.gpu.pp_cpu_broadcast import (
++    PendingCPURecv,
++    PPCPUBroadcastRelay,
++    maybe_create_pp_cpu_relay,
++)
+ 
+ 
+ @dataclass
+ class PendingRecv:
+     """Per-step slot data for a deferred postprocess on the main stream."""
+ 
+-    event: torch.cuda.Event
++    event: torch.cuda.Event | None
+ 
+     sampled_tokens: torch.Tensor  # [num_reqs, max_sample_len]
+     num_sampled: torch.Tensor  # [num_reqs]
+@@ -33,6 +38,7 @@ class PendingRecv:
+     # detect requests aborted since then.
+     gen_at_receive_np: np.ndarray  # [num_reqs]
+     draft_tokens: torch.Tensor | None = None  # [num_reqs, num_speculative_steps]
++    cpu_recv: PendingCPURecv | None = None
+ 
+ 
+ def compute_need_sampled_mask(input_batch: InputBatch) -> np.ndarray | None:
+@@ -91,11 +97,29 @@ class PPHandler:
+         self.req_idx_gen_np = np.zeros(max_num_reqs, dtype=np.int32)
+ 
+         # Dedicated subgroup for the sampled-token broadcast.
+-        self.broadcast_group = get_pp_group().make_sibling_device_group(
+-            group_desc="pp_broadcast"
++        self._cpu_relay: PPCPUBroadcastRelay | None = maybe_create_pp_cpu_relay(
++            max_num_reqs=max_num_reqs,
++            max_sample_len=self.max_sample_len,
++            num_speculative_steps=num_speculative_steps,
++            ring_depth=ring_depth,
++            device=device,
++        )
++        self.broadcast_group = (
++            self._cpu_relay.broadcast_group
++            if self._cpu_relay is not None
++            else get_pp_group().make_sibling_device_group(group_desc="pp_broadcast")
+         )
+         self.aux_hidden_state_relay_keys: tuple[str, ...] = ()
+ 
++    def shutdown(self) -> None:
++        if self._cpu_relay is not None:
++            self._cpu_relay.shutdown(
++                s.cpu_recv
++                for s in self.queue
++                if s is not None and s.cpu_recv is not None
++            )
++            self.queue.clear()
++
+     def on_req_idx_freed(self, req_idx: int) -> None:
+         self.req_idx_gen_np[req_idx] += 1
+ 
+@@ -136,6 +160,9 @@ class PPHandler:
+         if slot is None:
+             return None
+ 
++        if slot.cpu_recv is not None:
++            slot.cpu_recv.wait()
++
+         # Skip requests which did not need sampled output and/or those already
+         # finished. The post_update kernel skips the -1 entries.
+         freed = self.req_idx_gen_np[slot.idx_mapping_np] != slot.gen_at_receive_np
+@@ -149,7 +176,12 @@ class PPHandler:
+             idx_mapping_np = np.where(exclude_mask, -1, slot.idx_mapping_np)
+             idx_mapping = async_tensor_h2d(idx_mapping_np, device=self.device)
+ 
+-        self.main_stream.wait_event(slot.event)
++        if slot.cpu_recv is not None:
++            assert self._cpu_relay is not None
++            self._cpu_relay.unpack_into(slot)
++        else:
++            assert slot.event is not None
++            self.main_stream.wait_event(slot.event)
+         if slot.draft_tokens is not None and draft_tokens_to_update is not None:
+             draft_tokens = slot.draft_tokens
+             draft_idx_mapping = slot.idx_mapping
+@@ -182,6 +214,10 @@ class PPHandler:
+             # Must record the idx_mapping tensor since it was allocated
+             # on the main stream.
+             input_batch.idx_mapping.record_stream(self.broadcast_stream)
++            if self._cpu_relay is not None:
++                draft_tokens.record_stream(self.broadcast_stream)
++                self._cpu_relay.broadcast_drafts(send, self.broadcast_stream)
++                return
+             torch.distributed.broadcast(
+                 send, src=self.last_rank, group=self.broadcast_group
+             )
+@@ -198,6 +234,11 @@ class PPHandler:
+         # Snapshot the per-slot generation counter so a later free of any of
+         # these RequestStates request indices is detectable at consume time.
+         gen_at_receive_np = self.req_idx_gen_np[input_batch.idx_mapping_np]
++        if self._cpu_relay is not None:
++            self.queue[-1] = self._cpu_relay.receive(
++                PendingRecv, input_batch, need_sampled_mask, gen_at_receive_np
++            )
++            return bool(need_sampled_mask.all())
+ 
+         num_reqs = input_batch.num_reqs
+         with torch.cuda.stream(self.broadcast_stream):
+@@ -267,14 +308,19 @@ class PPHandler:
+                 sampled_token_ids,
+                 (0, self.max_sample_len - sampled_token_ids.shape[-1]),
+             )
+-            torch.distributed.broadcast(
+-                send_tokens.contiguous(),
+-                src=self.last_rank,
+-                group=self.broadcast_group,
+-            )
+-            combined = torch.stack((num_sampled, num_rejected), dim=0)
+-            torch.distributed.broadcast(
+-                combined, src=self.last_rank, group=self.broadcast_group
+-            )
++            if self._cpu_relay is not None:
++                self._cpu_relay.broadcast(
++                    send_tokens, num_sampled, num_rejected, self.broadcast_stream
++                )
++            else:
++                torch.distributed.broadcast(
++                    send_tokens.contiguous(),
++                    src=self.last_rank,
++                    group=self.broadcast_group,
++                )
++                combined = torch.stack((num_sampled, num_rejected), dim=0)
++                torch.distributed.broadcast(
++                    combined, src=self.last_rank, group=self.broadcast_group
++                )
+             for tensor in (sampled_token_ids, num_sampled, num_rejected):
+                 tensor.record_stream(self.broadcast_stream)

@@ -11,15 +11,39 @@ all-reduced tensor for the residual path.
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
+import vllm.ir.ops
+from vllm.logger import init_logger
 from vllm.utils.torch_utils import direct_register_custom_op
 
-from vllm.logger import init_logger
 from vllm_musa.distributed.device_communicators.musa_jit_custom_all_reduce import (
     get_musa_jit_custom_allreduce_comm,
 )
 
 logger = init_logger(__name__)
+
+
+def _collective_all_reduce_fallback(
+    comm: Any, input: torch.Tensor
+) -> torch.Tensor | None:
+    if getattr(comm, "_IS_CAPTURING", False):
+        return None
+    contig = input.contiguous().clone()
+    custom_ar = getattr(comm, "custom_all_reduce", None)
+    if callable(custom_ar):
+        reduced = custom_ar(contig)
+        if reduced is not None:
+            return reduced
+    try:
+        from vllm.distributed.communication_op import tensor_model_parallel_all_reduce
+        from vllm.distributed.parallel_state import model_parallel_is_initialized
+    except ImportError:
+        return None
+    if model_parallel_is_initialized():
+        return tensor_model_parallel_all_reduce(contig)
+    return None
 
 
 def _musa_fused_allreduce_rms_norm_impl(
@@ -31,12 +55,16 @@ def _musa_fused_allreduce_rms_norm_impl(
     """Runtime implementation: use the registered MUSA JIT fused kernel."""
     comm = get_musa_jit_custom_allreduce_comm(comm_id)
     result = comm.fused_allreduce_rmsnorm(input, weight, float(eps))
-    if result is None:
-        raise RuntimeError(
-            "MUSA fused allreduce-rmsnorm requires the registered communicator "
-            "to accept this tensor for fused custom all-reduce + RMSNorm"
-        )
-    return result
+    if result is not None:
+        return result
+    reduced = _collective_all_reduce_fallback(comm, input)
+    if reduced is not None:
+        rms = vllm.ir.ops.rms_norm(reduced, weight, float(eps))
+        return rms, reduced
+    raise RuntimeError(
+        "MUSA fused allreduce-rmsnorm requires the registered communicator "
+        "to accept this tensor for fused custom all-reduce + RMSNorm"
+    )
 
 
 def _musa_fused_allreduce_rms_norm_fake(
@@ -58,22 +86,26 @@ def _musa_fused_allreduce_residual_rms_norm_impl(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Runtime implementation: use the registered MUSA JIT residual fused kernel."""
     comm = get_musa_jit_custom_allreduce_comm(comm_id)
-    result = comm.fused_allreduce_residual_rmsnorm(
-        input, residual, weight, float(eps)
+    result = comm.fused_allreduce_residual_rmsnorm(input, residual, weight, float(eps))
+    if result is not None:
+        return result
+    reduced = _collective_all_reduce_fallback(comm, input)
+    if reduced is not None:
+        rms, residual_out = vllm.ir.ops.fused_add_rms_norm(
+            reduced.clone(), residual.clone(), weight, float(eps)
+        )
+        return rms, residual_out, reduced
+    reason_fn = getattr(comm, "reject_fused_allreduce_residual_rmsnorm_reason", None)
+    reason = (
+        reason_fn(input, residual, weight)
+        if callable(reason_fn)
+        else "registered communicator did not provide a rejection reason"
     )
-    if result is None:
-        reason_fn = getattr(comm, "reject_fused_allreduce_residual_rmsnorm_reason", None)
-        reason = (
-            reason_fn(input, residual, weight)
-            if callable(reason_fn)
-            else "registered communicator did not provide a rejection reason"
-        )
-        raise RuntimeError(
-            "MUSA fused allreduce-residual-rmsnorm requires the registered "
-            "communicator to accept these tensors for fused custom all-reduce + "
-            f"residual + RMSNorm; rejection reason: {reason}"
-        )
-    return result
+    raise RuntimeError(
+        "MUSA fused allreduce-residual-rmsnorm requires the registered "
+        "communicator to accept these tensors for fused custom all-reduce + "
+        f"residual + RMSNorm; rejection reason: {reason}"
+    )
 
 
 def _musa_fused_allreduce_residual_rms_norm_no_raw_impl(
@@ -88,19 +120,25 @@ def _musa_fused_allreduce_residual_rms_norm_no_raw_impl(
     result = comm.fused_allreduce_residual_rmsnorm_no_raw(
         input, residual, weight, float(eps)
     )
-    if result is None:
-        reason_fn = getattr(comm, "reject_fused_allreduce_residual_rmsnorm_reason", None)
-        reason = (
-            reason_fn(input, residual, weight)
-            if callable(reason_fn)
-            else "registered communicator did not provide a rejection reason"
+    if result is not None:
+        return result
+    reduced = _collective_all_reduce_fallback(comm, input)
+    if reduced is not None:
+        rms, residual_out = vllm.ir.ops.fused_add_rms_norm(
+            reduced, residual.clone(), weight, float(eps)
         )
-        raise RuntimeError(
-            "MUSA fused allreduce-residual-rmsnorm no-raw requires the registered "
-            "communicator to accept these tensors for fused custom all-reduce + "
-            f"residual + RMSNorm; rejection reason: {reason}"
-        )
-    return result
+        return rms, residual_out
+    reason_fn = getattr(comm, "reject_fused_allreduce_residual_rmsnorm_reason", None)
+    reason = (
+        reason_fn(input, residual, weight)
+        if callable(reason_fn)
+        else "registered communicator did not provide a rejection reason"
+    )
+    raise RuntimeError(
+        "MUSA fused allreduce-residual-rmsnorm no-raw requires the registered "
+        "communicator to accept these tensors for fused custom all-reduce + "
+        f"residual + RMSNorm; rejection reason: {reason}"
+    )
 
 
 def _musa_fused_allreduce_residual_rms_norm_fake(
@@ -148,9 +186,7 @@ except RuntimeError as exc:
     # The module can be imported more than once in plugin-heavy processes.
     if "musa_fused_allreduce_residual_rms_norm" not in str(exc):
         raise
-    logger.debug(
-        "MUSA fused allreduce-residual-rmsnorm custom op already registered"
-    )
+    logger.debug("MUSA fused allreduce-residual-rmsnorm custom op already registered")
 
 
 try:

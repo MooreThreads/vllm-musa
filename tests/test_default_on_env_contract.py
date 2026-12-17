@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from tests._series_test_utils import series_patch_files
+
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_BOOLEAN_GATES = tuple(
     re.compile(rf"\b{name}\b")
@@ -52,7 +54,7 @@ def test_default_on_process_gates_are_absent_from_runtime() -> None:
 
     # Patch payloads are also shipped runtime input.  Keep this a separate
     # scan so a deleted upstream hunk cannot hide a live gate in a patch file.
-    for path in sorted((ROOT / "vllm_musa/patches/series").glob("*.patch")):
+    for path in series_patch_files(ROOT / "vllm_musa/patches/series"):
         source = path.read_text(encoding="utf-8")
         for legacy_gate in LEGACY_BOOLEAN_GATES:
             assert legacy_gate.search(source) is None, path.relative_to(ROOT)

@@ -148,12 +148,12 @@ def _try_qwen3_qk_rope_kv_presplit(backend, graph) -> int:
     return matched
 
 
-def apply() -> None:
+def apply() -> bool | None:
     try:
         from vllm.compilation.backends import VllmBackend
-    except Exception as e:
+    except ImportError as e:
         logger.debug("Skipping VllmBackend options patch: %s", e)
-        return
+        return False
 
     original_call = VllmBackend.__call__
     if getattr(original_call, "_musa_accepts_backend_options", False):

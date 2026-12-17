@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/attention/ops/dcp_alltoall.py
+
+Musa-Series: 01-components/vllm/v1/attention/ops/dcp_alltoall.py.patch
+---
+ vllm/v1/attention/ops/dcp_alltoall.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+ create mode 100644 vllm/v1/attention/ops/dcp_alltoall.py
+
+diff --git a/vllm/v1/attention/ops/dcp_alltoall.py b/vllm/v1/attention/ops/dcp_alltoall.py
+new file mode 100644
+index 0000000000..2cef956d38
+--- /dev/null
++++ b/vllm/v1/attention/ops/dcp_alltoall.py
+@@ -0,0 +1,4 @@
++"""Compatibility exports for v0.28 MUSA attention backends."""
++from vllm.v1.attention.ops.dcp import dcp_a2a_lse_reduce
++
++__all__ = ["dcp_a2a_lse_reduce"]

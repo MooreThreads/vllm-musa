@@ -14,15 +14,15 @@ logger = init_logger(__name__)
 PATCHES: list = []
 
 
-def apply() -> None:
+def apply() -> bool | None:
     try:
         compiler_interface = importlib.import_module(
             "vllm.compilation.compiler_interface"
         )
         from torch._functorch import config as functorch_config
-    except Exception as e:
+    except ImportError as e:
         logger.debug("Skipping functorch config patch: %s", e)
-        return
+        return False
 
     original_get_config = compiler_interface._get_vllm_functorch_config
     if getattr(original_get_config, "_musa_filters_functorch_config", False):

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/platforms/cuda.py
+
+Musa-Series: 00-foundation/vllm/platforms/cuda.py.patch
+---
+ vllm/platforms/cuda.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/platforms/cuda.py b/vllm/platforms/cuda.py
+index 401a98f66f..3618e43a20 100644
+--- a/vllm/platforms/cuda.py
++++ b/vllm/platforms/cuda.py
+@@ -728,7 +728,7 @@ class CudaPlatformBase(Platform):
+             default,
+             rms_norm=rms_norm,
+             fused_add_rms_norm=rms_norm,
+-            gelu_and_mul_sparse=["triton", "native"],
++            gated_qkv_rms_norm_rope=["native"],
+         )
+ 
+     @classmethod

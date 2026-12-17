@@ -19,15 +19,17 @@ FP8 vision-language recipe for a single S5000 GPU.
 | Maximum context | 8,192 tokens |
 | Maximum sequences | 256 |
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`Qwen/Qwen3-VL-8B-Instruct-FP8`](https://modelscope.cn/models/Qwen/Qwen3-VL-8B-Instruct-FP8) (ModelScope) @ 95f0eb8195918f9a763f2426c3c5d16f799987ef |
+| Hardware | 1x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
+
 ## Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
-export VLLM_MUSA_QWEN3_VL_VISION_CUDAGRAPH=1
-export SAFETENSORS_FAST_GPU=1
-
 CAPTURE_SIZES="$(seq -s, 1 256)"
 
 vllm serve /models/Qwen3-VL-8B-Instruct-FP8 \

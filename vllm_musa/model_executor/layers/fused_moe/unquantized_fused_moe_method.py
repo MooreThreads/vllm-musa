@@ -1,22 +1,13 @@
-import inspect
-
 import torch
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe import UnquantizedFusedMoEMethod
+from vllm.model_executor.layers.fused_moe.experts.fused_batched_moe import (
+    BatchedTritonExperts,
+)
 from vllm.model_executor.layers.fused_moe.experts.triton_moe import (
     TritonExperts,
 )
 from vllm.model_executor.layers.fused_moe.fused_moe import fused_experts
-
-try:
-    from vllm.model_executor.layers.fused_moe.experts.fused_batched_moe import (
-        BatchedTritonExperts,
-    )
-except ModuleNotFoundError:
-    from vllm.model_executor.layers.fused_moe.fused_batched_moe import (
-        BatchedTritonExperts,
-    )
-
 from vllm.model_executor.layers.fused_moe.modular_kernel import (
     FusedMoEActivationFormat,
     FusedMoEExpertsModular,
@@ -26,10 +17,6 @@ from vllm.model_executor.layers.fused_moe.modular_kernel import (
 from vllm_musa.jit_kernel.extend_topk_shared import extend_topk_with_shared
 
 logger = init_logger(__name__)
-
-_FUSED_EXPERTS_ACCEPTS_SHARED_EXPERTS = (
-    "shared_experts" in inspect.signature(fused_experts).parameters
-)
 
 
 @UnquantizedFusedMoEMethod.register_oot
@@ -98,9 +85,9 @@ class MusaUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
             # to FusedMoE, so the runner never supplies a separate
             # shared_experts_input here; x is the shared expert's input, matching
             # the routed experts it now rides with.
-            assert (
-                shared_experts_input is None
-            ), "folded shared expert expects shared_experts=None"
+            assert shared_experts_input is None, (
+                "folded shared expert expects shared_experts=None"
+            )
             routed_topk = self.moe.experts_per_token
             if topk_ids.shape[-1] == routed_topk:
                 shared_logits, _ = layer._musa_shared_gate(x)

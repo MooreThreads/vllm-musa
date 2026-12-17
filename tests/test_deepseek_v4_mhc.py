@@ -4,7 +4,6 @@
 
 import ast
 from pathlib import Path
-from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,7 +19,7 @@ def _function_node(tree: ast.AST, name: str) -> ast.FunctionDef:
     raise AssertionError(f"function {name!r} not found")
 
 
-def _call_name(node: ast.AST) -> Optional[str]:
+def _call_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -164,9 +163,8 @@ def test_mhc_pre_decode_norm_fuse_is_shape_bounded_and_wired():
     factory = _function_node(kernels_tree, "mhc_pre_decode_norm_fuse_kernel")
     supported_source = ast.unparse(supported)
 
-    assert "_MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS = 256" in source
     assert "def _mhc_pre_decode_norm_fuse_split_k(" in source
-    assert "num_tokens <= _MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS" in supported_source
+    assert _calls(supported, "mhc_decode_norm_fuse_supports_tokens")
     assert "hidden_size == 4096" in supported_source
     assert "norm_weight.dtype == torch.bfloat16" in supported_source
     assert _calls(with_norm, "_mhc_pre_deepgemm_norm_fuse_provider")

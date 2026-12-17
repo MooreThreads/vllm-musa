@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/models/deepseek_v41/common/ops/cache_utils.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v41/common/ops/cache_utils.py.patch
+---
+ vllm/models/deepseek_v41/common/ops/cache_utils.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/models/deepseek_v41/common/ops/cache_utils.py b/vllm/models/deepseek_v41/common/ops/cache_utils.py
+index a6139c71f8..e0caefff65 100644
+--- a/vllm/models/deepseek_v41/common/ops/cache_utils.py
++++ b/vllm/models/deepseek_v41/common/ops/cache_utils.py
+@@ -742,7 +742,7 @@ def dequantize_and_gather_k_cache_triton(
+     gather_workers = gather_num_workers(max_gather_len)
+     kernel = (
+         _dequantize_and_gather_k_one_pass_kernel
+-        if current_platform.is_rocm()
++        if current_platform.is_rocm() or current_platform.is_musa()
+         else _dequantize_and_gather_k_kernel
+     )
+     kernel[(num_reqs, gather_workers)](

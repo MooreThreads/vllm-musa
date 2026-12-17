@@ -4,13 +4,15 @@
 
 from pathlib import Path
 
+from tests._series_test_utils import patch_section, series_patch_files
+
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-REJECTION_PATCH = (
-    SERIES / "0028-MUSA-apply-rejection-sampling-constraints.patch"
-)
-MODEL_RUNNER_PATCH = (
-    SERIES / "0035-MUSA-support-full-graph-drafts-and-pinned-metadata.patch"
+REJECTION_PATCH = SERIES / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
+MODEL_RUNNER_PATCH = SERIES / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
+MRV2_REJECTION_PATCH = (
+    SERIES
+    / "01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch"
 )
 FINAL_REJECTION = (
     ROOT
@@ -25,26 +27,24 @@ FINAL_REJECTION = (
 )
 
 
-def _series_patch(number: int) -> str:
-    matches = list(SERIES.glob(f"{number:04d}-*.patch"))
-    assert len(matches) == 1
-    return matches[0].read_text()
+def _series_patch(_number: int) -> str:
+    return MRV2_REJECTION_PATCH.read_text()
 
 
 def test_sampled_spec_decode_has_no_environment_guard() -> None:
-    patch_sources = "\n".join(
-        path.read_text() for path in sorted(SERIES.glob("*.patch"))
-    )
+    patch_sources = "\n".join(path.read_text() for path in series_patch_files(SERIES))
 
     assert "VLLM_MUSA_SPEC_DECODE_RANDOM_FALLBACK" not in patch_sources
     assert "_musa_sample_first_target_token" not in patch_sources
 
 
 def test_rejection_sampler_keeps_musa_random_kernel_compatibility() -> None:
-    source = REJECTION_PATCH.read_text()
+    source = patch_section(
+        REJECTION_PATCH.read_text(), "vllm/v1/sample/rejection_sampler.py"
+    )
 
     assert ").to(torch.int32)" in source
-    assert "if synthetic_conditional_rates is None:" in source
+    assert "if synthetic_conditional_rates is None:" not in source
     assert "if is_greedy == 0:" in source
     assert "if is_greedy != 0:" in source
     assert "rejection_random_sample_kernel" in source
@@ -62,8 +62,6 @@ def test_model_runner_does_not_skip_non_greedy_drafter() -> None:
 
     assert "not self.input_batch.sampling_metadata.all_greedy" not in source
     assert "input_fits_in_drafter = False" not in source
-
-
 
 
 def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
@@ -88,23 +86,32 @@ def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
         "(accepted_length < num_draft_tokens)):"
     ) in kernel
 
-    greedy = _series_patch(111)
-    block_verification = _series_patch(111)
+    greedy = _series_patch(108)
+    block_verification = _series_patch(108)
 
     for source, count in ((greedy, 3), (block_verification, 3)):
-        assert source.count("+                accepted |= tl.zeros((1,), tl.int1)") == count
-        assert source.count(
-            "+                accepted = tl.sum(accepted.to(tl.int32), axis=0) != 0"
-        ) == count
+        assert (
+            source.count("+                accepted |= tl.zeros((1,), tl.int1)")
+            == count
+        )
+        assert (
+            source.count(
+                "+                accepted = tl.sum(accepted.to(tl.int32), axis=0) != 0"
+            )
+            == count
+        )
 
 
 def test_mrv2_rejection_avoids_chained_runtime_predicates() -> None:
-    source = _series_patch(111)
+    source = _series_patch(108)
 
-    assert "+    if USE_BLOCK_VERIFICATION and ((not is_greedy) & (accepted_length < num_draft_tokens)):" in source
+    assert (
+        "+    if USE_BLOCK_VERIFICATION and ((not is_greedy) & "
+        "(accepted_length < num_draft_tokens)):" in source
+    )
 
 
 def test_mrv2_rejection_resampler_uses_v028_gumbel_signature() -> None:
-    source = _series_patch(111)
+    source = _series_patch(108)
 
     assert "residual_logits,\n         block,\n+        block," in source

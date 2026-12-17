@@ -5,12 +5,12 @@ model-specific launch command, start with the [serving cookbook](cookbook/README
 
 ## Requirements
 
-- x86_64 Linux and CPython 3.10 (the pinned MUSA wheels target this
+- x86_64 Linux and CPython 3.12 (the pinned MUSA wheels target this
   interpreter/platform pair).
 - A Moore Threads GPU with a compatible MUSA driver and toolkit.
 - vLLM-MUSA v0.32.0-dev and its matching PyTorch/MUSA wheels.
 
-The v0.32.0-dev dependency stack uses PyTorch 2.11.x. Keep the driver, toolkit,
+The v0.32.0-dev dependency stack uses PyTorch 2.13.x. Keep the driver, toolkit,
 and wheel versions from the same release family.
 
 ## Package indexes
@@ -46,8 +46,9 @@ your deployment's standard MUSA runtime and model-volume flags to
 `docker run`.
 
 To build an image from source instead, run `bash docker/build_image.sh` from
-the repository root. Use `--target final` for a shell/test image. Build
-arguments and image compatibility notes are maintained in
+the repository root. Use `--target test` for an editable shell/test image, or
+`--target final` for a shell image with the bundled wheel. Build arguments and
+image compatibility notes are maintained in
 [docker/README.md](../docker/README.md).
 
 ## Source install
@@ -77,11 +78,24 @@ export PIP_INDEX_URL="${PYPI_INDEX_URL}"
 pip install . --no-build-isolation -v
 ```
 
+In an existing environment, upgrade torchada to the `requirements/common.txt` pin
+first: `setup.py` imports `torchada.arch` at build time.
+
+The install fetches the pinned vLLM, FlashInfer and DeepSelect commits
+(without their history) from github.com, through `https://gh-proxy.org/` by default. Set
+`VLLM_MUSA_GIT_PROXY=0` to fetch github.com directly, or set it to another
+mirror base URL; see
+[Configuration](configuration.md#third-party-source-clones).
+
 For an editable install:
 
 ```bash
 pip install -e . --no-build-isolation -v
 ```
+
+This is the source-development workflow. It creates editable installs for the
+MUSA package and the patched upstream checkout under `third_party/vllm`.
+Production images install the bundled `vllm-musa` wheel instead.
 
 Verify that the plugin can be imported:
 
@@ -101,7 +115,6 @@ device list used by the plugin:
 ```bash
 export MUSA_VISIBLE_DEVICES=0
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_PLUGINS=musa,musa_custom_ops
 ```
 
 For ccache, native compiler selection, and build troubleshooting, see

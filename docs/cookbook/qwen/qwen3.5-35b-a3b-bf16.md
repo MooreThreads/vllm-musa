@@ -19,14 +19,18 @@ BF16 MoE recipe for four S5000 GPUs.
 | Maximum context | 8,192 tokens |
 | Maximum sequences | 192 |
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`Qwen/Qwen3.5-35B-A3B`](https://modelscope.cn/models/Qwen/Qwen3.5-35B-A3B) (ModelScope) @ 712cf74392b05026a6db2bf213d343747d1f6d45 |
+| Hardware | 4x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
+
 ## Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
 export LD_LIBRARY_PATH=/usr/local/mtshmem/lib:${LD_LIBRARY_PATH:-}
-export SAFETENSORS_FAST_GPU=1
 
 CAPTURE_SIZES="$(seq -s, 4 4 768)"
 

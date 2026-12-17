@@ -1,11 +1,25 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from enum import Enum
 from typing import Any
 
-from transformers.integrations.heterogeneity import (
-    AmbiguousGlobalPerLayerAttributeError,
-)
+try:
+    from transformers.integrations.heterogeneity import (
+        AmbiguousGlobalPerLayerAttributeError,
+    )
+except ModuleNotFoundError as exc:
+    # Fallback for transformers releases predating heterogeneity integration.
+    if exc.name not in (
+        "transformers",
+        "transformers.integrations",
+        "transformers.integrations.heterogeneity",
+    ):
+        raise
+
+    class AmbiguousGlobalPerLayerAttributeError(Exception):  # type: ignore[no-redef]
+        pass
+
 
 from .providers import CONTRACT_PROVIDERS
 from .types import (
@@ -27,6 +41,8 @@ def _normalize_dtype(value: Any) -> str | None:
 def _normalize_name(value: Any) -> str | None:
     if value is None:
         return None
+    if isinstance(value, Enum):
+        return value.name.lower()
     return str(value).lower().split(".")[-1]
 
 
@@ -103,11 +119,15 @@ def _text_architectures(text_config: Any) -> tuple[str, ...]:
     return tuple(str(value) for value in values or ())
 
 
-def _quantization(model_config: Any, text_config: Any) -> str | None:
+def _quantization(
+    model_config: Any, text_config: Any, hf_config: Any = None
+) -> str | None:
     value = getattr(model_config, "quantization", None)
     if value is not None:
         return str(value).lower()
     quantization_config = config_attr(text_config, "quantization_config")
+    if quantization_config is None and hf_config is not None:
+        quantization_config = config_attr(hf_config, "quantization_config")
     if isinstance(quantization_config, dict):
         value = quantization_config.get("quant_method")
         return str(value).lower() if value is not None else None
@@ -150,16 +170,26 @@ def _gdn_conv_signature(text_config: Any) -> tuple[int | None, int | None]:
 
 def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignature:
     text_config = _text_config(model_config)
+    hf_config = getattr(model_config, "hf_config", None)
     gdn_width, gdn_dim = _gdn_conv_signature(text_config)
     architectures = _architectures(model_config, text_config)
     quant_config = getattr(vllm_config, "quant_config", None)
     quantization_config = config_attr(text_config, "quantization_config")
+    if quantization_config is None and hf_config is not None:
+        quantization_config = config_attr(hf_config, "quantization_config")
     quant_block_shape = _int_tuple(getattr(quant_config, "weight_block_size", None))
     if quant_block_shape is None and isinstance(quantization_config, dict):
         quant_block_shape = _int_tuple(
             quantization_config.get("weight_block_size")
             or quantization_config.get("weight_block_shape")
         )
+    expert_dtype = _str_attr(text_config, "expert_dtype")
+    if expert_dtype is None and hf_config is not None:
+        expert_dtype = _str_attr(hf_config, "expert_dtype")
+    if expert_dtype is None and isinstance(quantization_config, dict):
+        raw_expert_dtype = quantization_config.get("expert_dtype")
+        if raw_expert_dtype is not None:
+            expert_dtype = str(raw_expert_dtype).lower()
     uses_mla = getattr(model_config, "use_mla", None)
     if not isinstance(uses_mla, bool):
         uses_mla = getattr(text_config, "use_mla", None)
@@ -172,9 +202,12 @@ def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignatu
         except (AttributeError, TypeError, ValueError):
             is_hybrid = None
     layer_types = getattr(text_config, "layer_types", ()) or ()
-    if "linear_attention" in layer_types and "full_attention" in layer_types:
-        is_hybrid = True
-    elif not isinstance(is_hybrid, bool) and gdn_dim is not None:
+    if (
+        "linear_attention" in layer_types
+        and "full_attention" in layer_types
+        or not isinstance(is_hybrid, bool)
+        and gdn_dim is not None
+    ):
         is_hybrid = True
     return ModelSignature(
         family=ModelFamily.UNKNOWN,
@@ -182,7 +215,7 @@ def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignatu
         architectures=architectures,
         model_type=getattr(text_config, "model_type", None),
         dtype=_normalize_dtype(getattr(model_config, "dtype", None)),
-        quantization=_quantization(model_config, text_config),
+        quantization=_quantization(model_config, text_config, hf_config),
         hidden_size=_int_attr(text_config, "hidden_size"),
         intermediate_size=_int_attr(text_config, "intermediate_size"),
         num_hidden_layers=_int_attr(text_config, "num_hidden_layers"),
@@ -209,7 +242,7 @@ def _model_signature(model_config: Any, vllm_config: Any | None) -> ModelSignatu
             "n_shared_experts",
         ),
         moe_intermediate_size=_int_attr(text_config, "moe_intermediate_size"),
-        expert_dtype=_str_attr(text_config, "expert_dtype"),
+        expert_dtype=expert_dtype,
         hidden_act=_str_attr(text_config, "hidden_act"),
         swiglu_limit=_float_attr(text_config, "swiglu_limit"),
         gdn_conv_width=gdn_width,
@@ -251,6 +284,7 @@ def _execution_signature(
         batch_invariant_enabled = False
 
     return ExecutionSignature(
+        v2_model_runner=bool(getattr(vllm_config, "use_v2_model_runner", True)),
         tensor_parallel_size=size("tensor_parallel_size"),
         pipeline_parallel_size=size("pipeline_parallel_size"),
         data_parallel_size=size("data_parallel_size"),
@@ -275,9 +309,13 @@ def _execution_signature(
         ),
         batch_invariant_enabled=batch_invariant_enabled,
         speculative_method=_normalize_name(getattr(speculative_config, "method", None)),
-        async_scheduling=bool(
-            getattr(scheduler_config, "async_scheduling", False)
+        async_scheduling=bool(getattr(scheduler_config, "async_scheduling", False)),
+        enable_expert_parallel=bool(
+            getattr(parallel_config, "enable_expert_parallel", False)
         ),
+        enable_eplb=bool(getattr(parallel_config, "enable_eplb", False)),
+        enable_dbo=bool(getattr(parallel_config, "enable_dbo", False)),
+        prefill_context_parallel_size=size("prefill_context_parallel_size"),
     )
 
 
@@ -360,13 +398,6 @@ def resolve_optimization_contract(
 
         contract = resolve_rotary_contract(contract, model_config)
 
-    if model.is_hybrid is True:
-        feature = OptimizationFeature.HYBRID_SEPARATE_MAMBA_POOL
-        contract = replace(
-            contract,
-            supported_features=contract.supported_features | {feature},
-            preferred_features=contract.preferred_features | {feature},
-        )
     return contract
 
 

@@ -13,11 +13,13 @@ Usage:
 """
 
 import logging
+import os
 
 __all__ = [
     "MUSAPlatform",
     "musa_platform_plugin",
-    "register_custom_ops",
+    "register_out_of_tree",
+    "register_attn_backends",
     "collect_env",
 ]
 __version__ = "0.1.32"
@@ -27,6 +29,8 @@ logger = logging.getLogger(__name__)
 # Import torchada early to ensure torch.device patching happens before
 # any torch.device("cuda:X") calls in vLLM. This is critical for MUSA
 # to work correctly - it patches torch.cuda to redirect to MUSA.
+# MUSA: report Tensor.is_cuda as True inside torch.compile to match eager.
+os.environ.setdefault("TORCHADA_DYNAMO_TENSOR_IS_CUDA", "1")
 try:
     # isort: off
     import torchada  # noqa: F401
@@ -57,7 +61,8 @@ def musa_platform_plugin() -> str | None:
 
     Note: We intentionally do NOT apply patches here because this function
     is called during vLLM module initialization which can cause circular
-    import issues. Patches are applied via the general plugin mechanism.
+    import issues. Patches and OOT registrations run via the general plugin
+    mechanism.
     """
     # Check if torchada detected MUSA platform
     if _torchada_available:
@@ -77,42 +82,19 @@ def musa_platform_plugin() -> str | None:
     return None
 
 
-# Optional, default-off registration of Inductor GEMM template heuristics
-# for device_type='musa'. The default ATen lowering is the fast path; set
-# VLLM_MUSA_ENABLE_INDUCTOR_HEURISTICS=1 to experiment with Triton GEMM
-# autotuning. No-ops quietly on old torch versions.
-try:
-    from vllm_musa._inductor import maybe_register_musa_template_heuristics
-
-    maybe_register_musa_template_heuristics()
-except Exception as _exc:  # pragma: no cover
-    logger.warning(
-        "failed to register Inductor template heuristics for "
-        "MUSA (%s); falling back to ATen path for compiled `mm` ops.",
-        _exc,
-    )
-
-
 ########### general plugins ###########
 
 
 def _apply_object_patches() -> None:
-    """Apply explicit in-process object/monkey patches for MUSA.
+    """Apply explicit in-process object/monkey patches for MUSA."""
+    from .patches import _strict_patches_enabled, apply_object_patches
 
-    These are the runtime patches: the spec-decode kernel prime, the draft-TP=1
-    wiring, and the torch/vLLM config compat shims and dflash
-    _custom_ops fallbacks — live-object edits with no source-diff form. (vLLM
-    source edits are applied at build time; see the note above.) They
-    are explicit, ordered, and idempotent ``apply()`` functions called by
-    ``vllm_musa.patches.apply_object_patches``. Best-effort: a failure is logged,
-    not raised.
-    """
     try:
-        from .patches import apply_object_patches
-
         apply_object_patches()
     except Exception as e:
-        logger.error(f"Failed to apply object patches: {e}")
+        if _strict_patches_enabled():
+            raise
+        logger.error("Failed to apply object patches: %s", e)
 
 
 def patch_report() -> list[dict]:
@@ -128,55 +110,104 @@ def patch_report() -> list[dict]:
     return _patch_report()
 
 
+_OUT_OF_TREE_REGISTERED = False
+_ATTN_BACKENDS_REGISTERED = False
+
+
 def _register_patches() -> None:
-    """Register MUSA runtime patches.
+    """Register MUSA runtime patches and optional Inductor heuristics.
 
     vLLM **source** edits are applied at BUILD time (setup.py +
-    ``vllm_musa/patches/series/``), not here. the torch/vLLM config
-    compat shims are now cat-6 object patches too, so ``_register_patches``
+    ``vllm_musa/patches/series/``), not here. The torch/vLLM config
+    compat shims are cat-6 object patches too, so ``_register_patches``
     installs only the runtime **object** monkey-patches (live-object edits that
-    have no source-diff form), all via :func:`_apply_object_patches`.
+    have no source-diff form) and optional Inductor template heuristics.
     """
     _apply_object_patches()
+    try:
+        from vllm_musa._inductor import maybe_register_musa_template_heuristics
+
+        maybe_register_musa_template_heuristics()
+    except Exception as exc:  # pragma: no cover
+        logger.warning(
+            "failed to register Inductor template heuristics for "
+            "MUSA (%s); falling back to ATen path for compiled `mm` ops.",
+            exc,
+        )
 
 
 def _register_ops() -> None:
-    """Register OOT custom ops (activation, layernorm, fused_moe, etc.)."""
-    import vllm_musa.model_executor  # noqa: F401
+    """Register OOT layers, model-executor adapters, and Torch custom op schemas."""
     import vllm_musa.jit_kernel.csrc.moe as _moe  # noqa: F401
+    import vllm_musa.model_executor as _model_executor
 
     from .custom_op_modules import preload_custom_op_modules
 
+    _model_executor.register_model_executor_adapters()
     preload_custom_op_modules()
     _moe.prewarm()
 
 
 def _register_modules() -> None:
-    """Register distributed connectors, utils, and v1 attention backends."""
+    """Register v1 runtime adapters and the Qwen runner hooks."""
     import vllm_musa.distributed  # noqa: F401
     import vllm_musa.utils  # noqa: F401
-    import vllm_musa.v1  # noqa: F401
+    import vllm_musa.v1 as _v1
+
+    _v1.register_v1_adapters()
+
+    # Installed by the general plugin rather than on import: vLLM imports
+    # vllm_musa.v1 from inside a partially initialized model_runner.
+    from vllm_musa.v1.sample.qwen_sample_input_views import (
+        install_qwen_sample_input_views,
+    )
+    from vllm_musa.v1.worker import qwen_fused_next_input_ids, qwen_identity_logits_view
+
+    install_qwen_sample_input_views()
+    qwen_fused_next_input_ids.install_hooks()
+    qwen_identity_logits_view.install_hooks()
 
 
-def register_custom_ops() -> None:
+def register_out_of_tree() -> None:
+    """vLLM general plugin entry point for MUSA OOT layers, ops, and adapters.
+
+    Idempotent: safe to call repeatedly within the same process.
     """
-    vLLM general plugin entry point for MUSA customizations.
+    global _OUT_OF_TREE_REGISTERED
+    if _OUT_OF_TREE_REGISTERED:
+        return
 
-    This function is called by vLLM's general plugin mechanism after the
-    platform is initialized, which avoids circular import issues.
-    It applies the runtime object patches and registers all MUSA-specific ops,
-    distributed connectors, and attention backends.
-    """
     # Must run before any Mooncake worker is constructed.  Keep this helper
     # stdlib-only so it does not pull in torch or replace upstream connector
     # objects during plugin discovery.
-    from .distributed.mooncake_compat import configure_legacy_device_filter
+    from .distributed.mooncake_compat import (
+        configure_legacy_device_filter,
+        configure_transfer_slice_size,
+    )
 
     configure_legacy_device_filter()
+    configure_transfer_slice_size()
     _register_patches()
     _register_ops()
     _register_modules()
-    logger.info("MUSA patches and custom ops registered")
+    _OUT_OF_TREE_REGISTERED = True
+    logger.info("MUSA out-of-tree layers, custom ops, and runtime adapters registered")
+
+
+def register_attn_backends() -> None:
+    """vLLM general plugin entry point for MUSA attention backend overrides.
+
+    Registers MUSA attention backends via ``vllm.v1.attention.backends.registry``
+    so backend lookup works before platform selectors run. Idempotent.
+    """
+    global _ATTN_BACKENDS_REGISTERED
+    if _ATTN_BACKENDS_REGISTERED:
+        return
+
+    from .platform import register_attention_backends
+
+    register_attention_backends()
+    _ATTN_BACKENDS_REGISTERED = True
 
 
 ########### console scripts ###########

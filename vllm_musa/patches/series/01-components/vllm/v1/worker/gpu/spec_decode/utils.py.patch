@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/spec_decode/utils.py
+
+Musa-Series: 01-components/vllm/v1/worker/gpu/spec_decode/utils.py.patch
+---
+ vllm/v1/worker/gpu/spec_decode/utils.py | 142 ++++++++++++++++++++----
+ 1 file changed, 118 insertions(+), 24 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/spec_decode/utils.py b/vllm/v1/worker/gpu/spec_decode/utils.py
+index b005f5c3f3..e428d825e9 100644
+--- a/vllm/v1/worker/gpu/spec_decode/utils.py
++++ b/vllm/v1/worker/gpu/spec_decode/utils.py
+@@ -1,11 +1,14 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++from collections import deque
++
+ import numpy as np
+ import torch
+ 
+ from vllm.config import LoadConfig, replace
+ from vllm.distributed import get_pp_group
+ from vllm.logger import init_logger
++from vllm.v1.core.sched.output import SchedulerOutput
+ from vllm.v1.outputs import DraftTokenIds
+ from vllm.v1.worker.gpu.async_utils import async_copy_to_np
+ from vllm.v1.worker.gpu.input_batch import InputBatch
+@@ -48,45 +51,136 @@ def get_pp_safe_draft_load_config(load_config: LoadConfig) -> LoadConfig:
+ class DraftTokensHandler:
+     def __init__(self, device: torch.device | None = None):
+         self.device = device
+-        self.copy_stream = torch.cuda.Stream(device)
+-        # Blocking (sleep) event to avoid busy-polling the CUDA driver lock.
+-        self.copy_event = torch.cuda.Event(blocking=True)
+ 
+-        self.req_ids: list[str] = []
+-        self.draft_tokens_np: np.ndarray | None = None
+-        self.num_draft_tokens: int = 0
++        # Latest drafts per live request: a row view into an async-copied
++        # pinned array (synced in get_draft_tokens), or just the draft width
++        # when the scheduler doesn't need the token ids.
++        self._draft_tokens_by_req: dict[str, np.ndarray | int] = {}
++        self._last_set_req_ids: list[str] = []
++        # Requests whose drafts the current scheduler output will consume.
++        self._step_req_ids: set[str] | None = None
++
++        # Each in-flight set gets its own copy stream and event. Re-recording
++        # one event while later steps queue waits on one stream makes a get
++        # block on work enqueued after its own set (the failure 0141 avoids for
++        # output copies on MUSA).
++        self._pending_copies: deque[
++            tuple[torch.cuda.Stream, torch.cuda.Event, list[str], int]
++        ] = deque()
++        self._free_streams: list[torch.cuda.Stream] = []
++        self._latest_copy_id_by_req: dict[str, int] = {}
++        self._next_copy_id = 0
++
++    def begin_step(self, scheduler_output: SchedulerOutput) -> None:
++        # Async scheduling can defer a structured-output batch, so the drafts a
++        # step consumes are not necessarily the ones set by the batch being
++        # processed. Bound retrieval to this step's speculative tokens.
++        if (
++            scheduler_output.pending_structured_output_tokens
++            or scheduler_output.has_structured_output_spec_decode
++        ):
++            self._step_req_ids = set(scheduler_output.scheduled_spec_decode_tokens)
++        else:
++            self._step_req_ids = None
+ 
+     def set_draft_tokens(
+         self, input_batch: InputBatch, draft_tokens: torch.Tensor
+     ) -> None:
+-        self.req_ids = input_batch.req_ids
+-        self.num_draft_tokens = draft_tokens.shape[1]
++        req_ids = list(input_batch.req_ids)
++        self._last_set_req_ids = req_ids
++        num_draft_tokens = draft_tokens.shape[1]
+         if not input_batch.has_structured_output_reqs:
+             # No draft token validation needs to be performed by
+-            # the scheduler for this batch.
+-            self.draft_tokens_np = None
++            # the scheduler for this batch. Record the width only: drafts
++            # retained for other in-flight structured requests must survive.
++            for req_id in req_ids:
++                self._draft_tokens_by_req[req_id] = num_draft_tokens
++                self._latest_copy_id_by_req.pop(req_id, None)
++            self._reap_superseded_copies()
+             return
+ 
+         # For spec decoding + structured outputs, we must transfer the
+         # draft tokens back to the scheduler for grammar validation.
++        stream = (
++            self._free_streams.pop()
++            if self._free_streams
++            else torch.cuda.Stream(self.device)
++        )
++        copy_id = self._next_copy_id
++        self._next_copy_id += 1
+         current_stream = torch.cuda.current_stream(self.device)
+-        self.copy_stream.wait_stream(current_stream)
+-        with torch.cuda.stream(self.copy_stream):
+-            self.draft_tokens_np = async_copy_to_np(draft_tokens)
++        stream.wait_stream(current_stream)
++        # Blocking (sleep) event to avoid busy-polling the CUDA driver lock.
++        # One event per copy: a shared event would be re-recorded by later
++        # steps and its synchronize() would wait for their copies too.
++        event = torch.cuda.Event(blocking=True)
++        with torch.cuda.stream(stream):
++            draft_tokens_np = async_copy_to_np(draft_tokens)
+             # draft_tokens is a temporary allocation on the main stream and read here on
+-            # copy_stream; without record_stream, the caching allocator may reuse its
+-            # memory before the async copy executes.
+-            draft_tokens.record_stream(self.copy_stream)
+-            self.copy_event.record()
++            # the copy stream; without record_stream, the caching allocator may
++            # reuse its memory before the async copy executes.
++            draft_tokens.record_stream(stream)
++            event.record()
++
++        for req_id, row in zip(req_ids, draft_tokens_np):
++            self._draft_tokens_by_req[req_id] = row
++            self._latest_copy_id_by_req[req_id] = copy_id
++        self._pending_copies.append((stream, event, req_ids, copy_id))
++        self._reap_superseded_copies()
+ 
+     def get_draft_tokens(self) -> DraftTokenIds | None:
+-        if self.draft_tokens_np is not None:
+-            self.copy_event.synchronize()
+-            draft_token_ids = self.draft_tokens_np.tolist()
+-        else:
+-            # This case only happens when async scheduling is disabled.
+-            draft_token_ids = [[-1] * self.num_draft_tokens for _ in self.req_ids]
+-        return DraftTokenIds(self.req_ids, draft_token_ids)
++        """Return the latest drafts for the requests this output consumes."""
++        wanted_req_ids = self._step_req_ids
++        if wanted_req_ids is None:
++            # Synchronous scheduling retrieves the batch that was just sampled.
++            wanted_req_ids = set(self._last_set_req_ids)
++        out_req_ids = [
++            req_id for req_id in self._draft_tokens_by_req if req_id in wanted_req_ids
++        ]
++        if not out_req_ids:
++            return None
++
++        wanted = set(out_req_ids)
++        remaining: deque[
++            tuple[torch.cuda.Stream, torch.cuda.Event, list[str], int]
++        ] = deque()
++        while self._pending_copies:
++            stream, event, copy_req_ids, copy_id = self._pending_copies.popleft()
++            if wanted.intersection(copy_req_ids):
++                # The rows we are about to read come from this copy only, so
++                # this cannot wait on a later step's copy.
++                event.synchronize()
++                self._free_streams.append(stream)
++            else:
++                remaining.append((stream, event, copy_req_ids, copy_id))
++        self._pending_copies = remaining
++
++        draft_token_ids: list[list[int]] = []
++        for req_id in out_req_ids:
++            draft_tokens = self._draft_tokens_by_req[req_id]
++            if isinstance(draft_tokens, int):
++                draft_token_ids.append([-1] * draft_tokens)
++            else:
++                draft_token_ids.append(draft_tokens.tolist())
++        return DraftTokenIds(out_req_ids, draft_token_ids)
++
++    def discard(self, req_id: str) -> None:
++        self._draft_tokens_by_req.pop(req_id, None)
++        self._latest_copy_id_by_req.pop(req_id, None)
++
++    def _reap_superseded_copies(self) -> None:
++        # A pinned buffer must outlive its copy. Drop a copy only once every
++        # row it produced has been overwritten by a later set.
++        while self._pending_copies:
++            stream, event, copy_req_ids, copy_id = self._pending_copies[0]
++            if any(
++                self._latest_copy_id_by_req.get(req_id) == copy_id
++                for req_id in copy_req_ids
++            ):
++                break
++            event.synchronize()
++            self._free_streams.append(stream)
++            self._pending_copies.popleft()
+ 
+ 
+ def get_parallel_drafting_token_id(hf_config) -> int:

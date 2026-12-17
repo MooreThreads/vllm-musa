@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/triton_utils/__init__.py
+
+Musa-Series: 00-foundation/vllm/triton_utils/__init__.py.patch
+---
+ vllm/triton_utils/__init__.py | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/triton_utils/__init__.py b/vllm/triton_utils/__init__.py
+index 5c9006c05c..64f7f5932c 100644
+--- a/vllm/triton_utils/__init__.py
++++ b/vllm/triton_utils/__init__.py
+@@ -12,9 +12,19 @@ if TYPE_CHECKING or HAS_TRITON:
+     import triton
+     import triton.language as tl
+     import triton.language.extra.libdevice as tldevice
+-    from triton.experimental import gluon
+-    from triton.experimental.gluon import language as gl
+-    from triton.language.core import _aggregate as aggregate  # noqa: E501
++
++    try:
++        from triton.experimental import gluon
++        from triton.experimental.gluon import language as gl
++        from triton.language.core import _aggregate as aggregate  # noqa: E501
++    except ImportError:
++        # The MUSA Torch 2.11 stack uses Triton 3.2, which predates Gluon.
++        # Gluon is only consumed by platform-specific AMD kernels, so keep
++        # regular Triton available while making unsupported Gluon use fail
++        # through the same explicit placeholder as a Triton-less install.
++        gluon = TritonLanguagePlaceholder()
++        gl = TritonLanguagePlaceholder()
++        aggregate = TritonLanguagePlaceholder()
+ else:
+     triton = TritonPlaceholder()
+     tl = TritonLanguagePlaceholder()

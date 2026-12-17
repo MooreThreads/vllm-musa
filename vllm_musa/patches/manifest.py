@@ -9,7 +9,8 @@ Six categories:
   3  CSRC-FILE  MUSA-owned whole-file rewrite (diff vs upstream)   (build, pre-compile)
   4a MOD-COPY   genuine modified-copy module (drift-tripwire only) (runtime, none)
   4b MOD-COPY   single-method rebind → build-applied diff          (build, pre-install)
-  5  NEW-MOD    genuinely-new MUSA module/csrc (tracked source)    (runtime / direct compile)
+  5  NEW-MOD    genuinely-new MUSA module/csrc (tracked source)    (runtime /
+                                                                    direct compile)
   6  RUNTIME-OBJ live-object monkey patch (def apply())            (runtime)
 
 **Plain Python, stdlib-only** (``dataclasses`` + ``pathlib``) so it can be loaded
@@ -25,13 +26,13 @@ MDM phases; ``musa_sync`` and the census doc both read ENTRIES.
 # annotations a @dataclass whose fields are string annotations makes dataclasses
 # look up ``sys.modules[cls.__module__]`` — which is absent when this file is
 # loaded BY PATH at build time (setup.py / musa_sync), raising AttributeError.
-# Real annotations + ``typing.Optional`` (not ``X | None``) keep both the 3.9
-# floor and the by-path load working.
+# Real annotations (which the ``X | None`` form still is) keep the by-path load
+# working; only string annotations break it.
+import contextlib
 import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 _HERE = Path(__file__).resolve().parent
 _SERIES_DIR = _HERE / "series"
@@ -61,32 +62,110 @@ class DivSpec:
     path: (
         str  # repo-relative: the .patch (cat 1/2/3/4b), tripwire (4a), or source (5/6)
     )
-    upstream_path: Optional[str] = None  # the vllm path this targets / the seam owner
+    upstream_path: str | None = None  # the vllm path this targets / the seam owner
     apply_phase: str = "pre-install"  # one of VALID_PHASES
     required: bool = True
-    version_range: Optional[str] = None
-    removal_condition: Optional[str] = None
+    version_range: str | None = None
+    removal_condition: str | None = None
     intent: str = ""
     after: tuple = ()  # ordering deps by id (e.g. eagle after parallel_state)
-    upstream_commits: tuple = ()  # series/upstream/ entries: the cherry-picked shas
+    upstream_commits: tuple = ()  # 99-upstream/ entries: the cherry-picked shas
 
     def __post_init__(self):
-        assert (
-            self.category in VALID_CATEGORIES
-        ), f"{self.id}: bad category {self.category!r}"
-        assert (
-            self.apply_phase in VALID_PHASES
-        ), f"{self.id}: bad apply_phase {self.apply_phase!r}"
+        assert self.category in VALID_CATEGORIES, (
+            f"{self.id}: bad category {self.category!r}"
+        )
+        assert self.apply_phase in VALID_PHASES, (
+            f"{self.id}: bad apply_phase {self.apply_phase!r}"
+        )
 
 
-# series/upstream/ holds the upstream vLLM commits the pin predates, applied
-# after the MUSA entries; each directory is numbered on its own. An upstream
-# commit is a `git cherry-pick -x` commit, so its message names the upstream
-# commit, and a squash-merged upstream subject ends in its "(#N)". An entry
-# there without that line is a MUSA fix for the upstream commit before it.
+# Legacy flat-series upstream subdirectory name retained for historical fixture
+# compatibility in musa_sync tests.
 UPSTREAM_SUBDIR = "upstream"
+# series/99-upstream/ holds the upstream vLLM commits the pin predates, applied
+# after the MUSA tiers. An upstream commit is a `git cherry-pick -x` commit, so
+# its message names the upstream commit, and a squash-merged upstream subject
+# ends in its "(#N)". An entry there without that line is a MUSA follow-up fix
+# for an upstream commit before it.
+UPSTREAM_TIER = "99-upstream"
+MUSA_TIERS = ("00-foundation", "01-components", "02-models")
+TIERS = (*MUSA_TIERS, UPSTREAM_TIER)
+_SERIES_TRAILER_RE = re.compile(r"^Musa-Series:\s*(\S+)\s*$")
 _CHERRY_LINE = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)$")
 _PR_SUFFIX = re.compile(r"\(#([0-9]+)\)\s*$")
+
+_MODELS_PREFIXES = (
+    "vllm/models/",
+    "vllm/model_executor/models/",
+    "vllm/tokenizers/",
+    "tests/models/",
+    "tests/tokenizers_/",
+)
+_FOUNDATION_PREFIXES = (
+    "csrc/",
+    "vllm/compilation/",
+    "vllm/platforms/",
+    "vllm/profiler/",
+    "vllm/tilelang_utils/",
+    "vllm/triton_utils/",
+)
+_FOUNDATION_EXACT_PATHS = frozenset(
+    {
+        "tests/conftest.py",
+        "vllm/config/profiler.py",
+        "vllm/forward_context.py",
+        "vllm/ir/tolerances.py",
+        "vllm/model_executor/warmup/kernel_warmup.py",
+        "vllm/third_party/flash_linear_attention/ops/layernorm_guard.py",
+        "vllm/v1/attention/backends/fa_utils.py",
+        "vllm/v1/cudagraph_dispatcher.py",
+        "vllm/v1/sample/metadata.py",
+    }
+)
+
+
+_MODELS_EXACT_PATHS = frozenset(
+    {
+        "vllm/parser/qwen4.py",
+        "vllm/reasoning/qwen4_engine_reasoning_parser.py",
+        "vllm/renderers/qwen4.py",
+        "vllm/tool_parsers/qwen4_engine_tool_parser.py",
+    }
+)
+
+
+def tier_for_upstream_path(upstream_rel: str) -> str:
+    """Return the canonical MUSA tier owning adaptations to ``upstream_rel``."""
+    path = upstream_rel.lstrip("/")
+    if path.startswith(_MODELS_PREFIXES) or path in _MODELS_EXACT_PATHS:
+        return "02-models"
+    if (
+        path.startswith("vllm/model_executor/warmup/")
+        and path != "vllm/model_executor/warmup/kernel_warmup.py"
+    ):
+        return "02-models"
+    if (
+        path.startswith(_FOUNDATION_PREFIXES)
+        or (path.startswith("vllm/utils/") and path != "vllm/utils/deep_gemm.py")
+        or (
+            path.startswith("vllm/distributed/")
+            and not path.startswith("vllm/distributed/kv_transfer/")
+        )
+        or (
+            path.startswith("vllm/v1/worker/")
+            and not path.startswith("vllm/v1/worker/gpu/spec_decode/")
+        )
+        or path in _FOUNDATION_EXACT_PATHS
+    ):
+        return "00-foundation"
+    return "01-components"
+
+
+def musa_series_path_for_file(upstream_rel: str) -> str:
+    """Return ``<tier>/<upstream_rel>.patch`` for a MUSA-adapted upstream file."""
+    clean = upstream_rel.lstrip("/")
+    return f"{tier_for_upstream_path(clean)}/{clean}.patch"
 
 
 @dataclass(frozen=True)
@@ -94,7 +173,7 @@ class UpstreamPick:
     """What a series entry's commit message says about upstream vLLM."""
 
     commits: tuple = ()  # shas of its "(cherry picked from commit ...)" lines
-    pr: Optional[str] = None  # the "(#N)" its subject ends in
+    pr: str | None = None  # the "(#N)" its subject ends in
 
 
 def _mailbox_message(text: str) -> tuple:
@@ -117,10 +196,8 @@ def _mailbox_message(text: str) -> tuple:
                 subject += cont
             break
     if "=?" in subject:
-        try:
+        with contextlib.suppress(ValueError, LookupError, UnicodeError):
             subject = str(make_header(decode_header(subject)))
-        except (ValueError, LookupError, UnicodeError):
-            pass
     if subject.startswith("[PATCH] "):
         subject = subject[len("[PATCH] ") :]
     body = []
@@ -158,6 +235,25 @@ def parse_upstream_pick(text) -> UpstreamPick:
         return UpstreamPick()
 
 
+def patch_targets(patch_path: Path) -> list:
+    """All ``diff --git a/<path>`` targets edited by ``patch_path``, in order."""
+    try:
+        mode = patch_path.lstat().st_mode
+    except OSError:
+        return []
+    if not stat.S_ISREG(mode):
+        return []
+    try:
+        text = patch_path.read_text(errors="replace")
+    except OSError:
+        return []
+    out: list = []
+    for target in _DIFF_RE.findall(text):
+        if target not in out:
+            out.append(target)
+    return out
+
+
 def _patch_target(patch_path: Path) -> str:
     """The first ``diff --git a/<path>`` target of a .patch (the file it edits).
 
@@ -184,25 +280,41 @@ def _patch_target(patch_path: Path) -> str:
     return m.group(1) if m else ""
 
 
+def series_trailer(lines) -> str | None:
+    """Return the ``Musa-Series: <tier>/<slug>.patch`` trailer path if present."""
+    found: str | None = None
+    for line in lines:
+        m = _SERIES_TRAILER_RE.match(line.strip())
+        if m:
+            found = m.group(1)
+    return found
+
+
+def _discover_series_paths(series_dir: Path) -> list[Path]:
+    manifest_file = series_dir / "series"
+    if manifest_file.is_file():
+        out: list[Path] = []
+        for raw in manifest_file.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#"):
+                out.append(series_dir / line)
+        return out
+    upstream = sorted((series_dir / UPSTREAM_SUBDIR).glob("*.patch"))
+    return sorted(series_dir.glob("*.patch")) + upstream
+
+
 def _series_entries() -> list:
-    """One DivSpec per series entry, ``upstream/`` last, classified by its
-    target file:
-
-    - ``csrc/`` whole-file rewrite (in ``_CAT3_FILES``) → category 3, pre-compile
-    - other ``csrc/`` edit → category 2, pre-compile
-    - everything else (``vllm/*.py``) → category 1, pre-install
-
-    Derived from the series directory so the manifest stays in sync with the
-    build-applied diffs by construction. Per-patch intent/version_range will be
-    enriched from the PatchSpec commit-trailers in a later phase.
-    """
+    """One DivSpec per series entry, classified by its target file."""
     out: list = []
     if not _SERIES_DIR.is_dir():
         return out
-    entries = [("", p) for p in sorted(_SERIES_DIR.glob("*.patch"))]
-    upstream = sorted((_SERIES_DIR / UPSTREAM_SUBDIR).glob("*.patch"))
-    entries += [(UPSTREAM_SUBDIR + "/", p) for p in upstream]
-    for sub, p in entries:
+    for p in _discover_series_paths(_SERIES_DIR):
+        rel = p.relative_to(_SERIES_DIR).as_posix()
+        rel_stem = rel[: -len(".patch")] if rel.endswith(".patch") else rel
+        top_dir = rel.split("/", 1)[0] if "/" in rel else ""
+        is_upstream = top_dir in (UPSTREAM_SUBDIR, UPSTREAM_TIER)
         target = _patch_target(p)
         if target.startswith("csrc/"):
             cat = "3" if target in _CAT3_FILES else "2"
@@ -220,16 +332,16 @@ def _series_entries() -> list:
                 if target.endswith(".py")
                 else f"build-applied edit to upstream {target}"
             )
-        commits = upstream_pick(p).commits if sub else ()
+        commits = upstream_pick(p).commits if is_upstream else ()
         if commits:
             intent = "upstream vLLM commit the pin predates"
-        elif sub:
+        elif is_upstream:
             intent = "MUSA fix for the upstream commit before it"
         out.append(
             DivSpec(
-                id=sub + p.stem,
+                id=rel_stem,
                 category=cat,
-                path=f"vllm_musa/patches/series/{sub}{p.name}",
+                path=f"vllm_musa/patches/series/{rel}",
                 upstream_path=(target or None),
                 apply_phase=phase,
                 required=True,
@@ -299,15 +411,6 @@ _CAT6: list[DivSpec] = [
         apply_phase="runtime",
         required=False,
         intent="filter missing torch._inductor.config keys in vLLM compile contexts",
-    ),
-    DivSpec(
-        id="torch___inductor__aot_cache_safelist",
-        category="6",
-        path="vllm_musa/patches/torch___inductor__aot_cache_safelist.patch.py",
-        upstream_path=None,
-        apply_phase="runtime",
-        required=False,
-        intent="mark torch-wrap Tensor methods AOT-cache safe on torch 2.9 (compile cache)",
     ),
     DivSpec(
         id="vllm__compilation__backends",
@@ -466,6 +569,12 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
+        "vllm_musa/kernels/sparse_attn_indexer.py",
+        "vllm/model_executor/layers/sparse_attn_indexer.py",
+        "OOT sparse attention indexer scoring, materialization, and top-k helpers",
+    ),
+    (
+        "5",
         "vllm_musa/model_executor/warmup/deep_gemm_warmup.py",
         "vllm/model_executor/warmup/deep_gemm_warmup.py",
         "shadow (sim 0.02)",
@@ -487,12 +596,6 @@ _SHADOW_MODULES = [
         "vllm_musa/v1/attention/backends/mla/flashmla_sparse.py",
         "vllm/v1/attention/backends/mla/flashmla_sparse.py",
         "OOT subclass/register seam",
-    ),
-    (
-        "5",
-        "vllm_musa/v1/attention/backends/tree_attn.py",
-        None,
-        "new MUSA module (upstream deleted TREE_ATTN at v0.22)",
     ),
     (
         "5",
@@ -559,7 +662,7 @@ def entries_for_phase(phase: str) -> list[DivSpec]:
     return [e for e in ENTRIES if e.apply_phase == phase]
 
 
-def series_apply_order(phase: Optional[str] = None) -> list[Path]:
+def series_apply_order(phase: str | None = None) -> list[Path]:
     """Absolute ``.patch`` paths for the build-applied diff categories (1/2/3/4b),
     in apply order — the ``order`` list to hand to ``build_apply.apply_patch_series``.
 

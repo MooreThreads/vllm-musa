@@ -28,8 +28,15 @@ server.
 
 ## Prerequisites
 
-- vLLM-MUSA v0.28.0-dev with its patched vLLM installed.
 - The OvisOCR2 BF16 checkpoint available at `MODEL_PATH`.
+
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`ATH-MaaS/OvisOCR2`](https://huggingface.co/ATH-MaaS/OvisOCR2) (HF) @ cbdede82e048659b83310476ff807da825f8fe78 |
+| Hardware | 1x S5000 |
+| Served request | OmniBench |
 
 ## HTTP server
 
@@ -38,7 +45,6 @@ the intended S5000 GPU is visible to vLLM:
 
 ```bash
 export MODEL_PATH="<MODEL_PATH>"
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
 
 vllm serve "${MODEL_PATH}" \
   --host 0.0.0.0 \

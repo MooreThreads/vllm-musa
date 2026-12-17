@@ -7,8 +7,8 @@ does not decode token by token: it denoises a canvas of `canvas_length` tokens i
 `max_denoising_steps` steps and commits the canvas at once.
 
 `/v1/systemone` answers typed questions about a state and returns a probability for every allowed
-answer, so a caller reads a decision distribution instead of parsing text. It ships with vLLM v0.32,
-so one `vllm serve` process exposes both `/v1/chat/completions` and `/v1/systemone`.
+answer, so a caller reads a decision distribution instead of parsing text. One `vllm serve`
+process exposes both `/v1/chat/completions` and `/v1/systemone`.
 
 ## At a glance
 
@@ -16,13 +16,17 @@ so one `vllm serve` process exposes both `/v1/chat/completions` and `/v1/systemo
 |---|---|
 | Image | `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:jev` |
 | Checkpoint | `google/diffusiongemma-26B-A4B-it` (BF16) |
-| Hardware | 1x S5000 (TP1), MUSA 5.2.0, driver `5.2.0-server` |
+| Hardware | 1x S5000 |
+| Precision | BF16 |
+| Tensor parallelism | TP1 |
 | Speculative decoding | Off |
 | Diffusion canvas | 256 tokens, 48 denoising steps (values from the checkpoint) |
-| Maximum context | 8,192 tokens (recipe value; the canvas is 256) |
+| Maximum context | 8,192 tokens |
 | Attention backend | `TRITON_ATTN`, selected automatically on MUSA for diffusion models |
 | Weights / KV cache | 48.5 GiB / 11.5 GiB at `--gpu-memory-utilization 0.86` |
 | Logprob mode | `raw_logprobs` (default) or `processed_logprobs`; other modes are rejected |
+
+The 8,192-token context is the recipe value; a request still denoises a 256-token canvas at a time.
 
 `TRITON_ATTN` is pinned by `vllm_musa/platform.py` for diffusion models: a diffusion batch carries a
 per-request `causal` tensor, which the MUSA FlashAttention path cannot express. An explicit
@@ -45,8 +49,8 @@ docker run -d --name diffusiongemma \
     --max-logprobs 32
 ```
 
-The image entrypoint is already `vllm serve`, so the arguments follow the image directly. With an
-installed vLLM-MUSA of this line, run the same arguments after `vllm serve` on the host. On a
+The image entrypoint is already `vllm serve`, so the arguments follow the image directly. With a
+local vLLM-MUSA installation, run the same arguments after `vllm serve` on the host. On a
 shared host, port 8000 is often taken: remap it (`-p 18091:8000`) and use that port below.
 
 Notes:
@@ -152,12 +156,10 @@ These live in `vllm_xargs` on a normal request, not in the `/v1/systemone` body:
 
 ## Validation behind this recipe
 
-One S5000, driver `5.2.0-server`, MUSA 5.2.0; `torch`/`torch_musa`
-`2.11.0.post2+musa5.2.0`, `triton` `3.2.0`, `transformers` `5.19.0`, `vllm` `0.32.0`,
-`vllm_musa` `0.1.32` from this branch. Checkpoint: BF16 `google/diffusiongemma-26B-A4B-it`,
-11 shards, 48.10 GiB.
+Validated on one S5000 GPU with BF16 checkpoint `google/diffusiongemma-26B-A4B-it`
+(11 shards, 48.10 GiB):
 
-- `tests/v1/sample/test_diffusion_gemma_reads.py`: **21 passed** (it skips without this branch).
+- `tests/v1/sample/test_diffusion_gemma_reads.py`: **21 passed**.
 - One `/v1/systemone` request over `noul`, `choice` and `score`: `200`, three identical reads,
   `0.17 s` each warm.
 - One `/v1/chat/completions` request: `Yes, the sky is blue during a clear day.`

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v32/common/kernels.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v32/common/kernels.py.patch
+---
+ vllm/models/deepseek_v32/common/kernels.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/models/deepseek_v32/common/kernels.py b/vllm/models/deepseek_v32/common/kernels.py
+index 255b1f5aaf..d4eb98658f 100644
+--- a/vllm/models/deepseek_v32/common/kernels.py
++++ b/vllm/models/deepseek_v32/common/kernels.py
+@@ -231,7 +231,7 @@ def _fused_norm_rope_kernel(
+         return
+ 
+     if slot_mapping_ptr is None:
+-        if kv_out_ptr is None and kpe_out_ptr is None and index_k_out_ptr is None:
++        if kv_out_ptr is None and (kpe_out_ptr is None and index_k_out_ptr is None):
+             return
+     elif tl.load(slot_mapping_ptr + tok_idx) < 0 and (
+         pid != 1 or (kv_out_ptr is None and kpe_out_ptr is None)

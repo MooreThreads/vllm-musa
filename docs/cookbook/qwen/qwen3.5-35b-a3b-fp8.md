@@ -19,14 +19,18 @@ FP8 MoE recipe with three-token MTP speculative decoding.
 | Maximum context | 8,192 tokens |
 | Maximum sequences | 192 |
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`Qwen/Qwen3.5-35B-A3B-FP8`](https://modelscope.cn/models/Qwen/Qwen3.5-35B-A3B-FP8) (ModelScope) @ 80ef06163dc47ac7755a2a4cf7e398dc7b198500 |
+| Hardware | 4x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
+
 ## Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
 export LD_LIBRARY_PATH=/usr/local/mtshmem/lib:${LD_LIBRARY_PATH:-}
-export SAFETENSORS_FAST_GPU=1
 
 CAPTURE_SIZES="$(seq -s, 4 4 768)"
 

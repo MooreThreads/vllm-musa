@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/models/config.py
+
+Musa-Series: 02-models/vllm/model_executor/models/config.py.patch
+---
+ vllm/model_executor/models/config.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/vllm/model_executor/models/config.py b/vllm/model_executor/models/config.py
+index d64e51bfa8..487ad85ea0 100644
+--- a/vllm/model_executor/models/config.py
++++ b/vllm/model_executor/models/config.py
+@@ -1107,6 +1107,7 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+     "Qwen3_5MoeForConditionalGeneration": Qwen3_5ForConditionalGenerationConfig,
+     "Qwen4ExpForCausalLM": Qwen4ExpForCausalLMConfig,
+     "Qwen4ExpForConditionalGeneration": (Qwen4ExpForConditionalGenerationConfig),
++    "Qwen4MoeForConditionalGeneration": (Qwen4ExpForConditionalGenerationConfig),
+     "Qwen4ExpMTP": Qwen4ExpMTPConfig,
+     "UnlimitedOCRForCausalLM": UnlimitedOCRForCausalLMConfig,
+     "VoyageQwen3BidirectionalEmbedModel": VoyageQwen3BidirectionalEmbedModelConfig,

@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/mamba/selective_scan_fwd.cu
+
+Musa-Series: 00-foundation/csrc/mamba/selective_scan_fwd.cu.patch
+---
+ csrc/mamba/selective_scan_fwd.cu | 67 +++++++++++++++++++++++++-------
+ 1 file changed, 53 insertions(+), 14 deletions(-)
+
+diff --git a/csrc/mamba/selective_scan_fwd.cu b/csrc/mamba/selective_scan_fwd.cu
+index cfc1f038f1..992093157b 100644
+--- a/csrc/mamba/selective_scan_fwd.cu
++++ b/csrc/mamba/selective_scan_fwd.cu
+@@ -2,6 +2,7 @@
+ // adapted from https://github.com/state-spaces/mamba/blob/main/csrc/selective_scan/selective_scan_fwd_kernel.cuh
+ #include "../torch_utils.h"
+ #include <torch/csrc/stable/macros.h>
++#include <torch/csrc/stable/ops.h>
+ #include "selective_scan.h"
+ 
+ #ifndef USE_ROCM
+@@ -328,8 +329,7 @@ void selective_scan_fwd_kernel(SSMParamsBase params) {
+                         if (chunk == n_chunks - 1) {
+                             cache_slot = batch_cache_indices[block_idx_last_scheduled[batch_id]];
+                         } else {
+-                            const int block_idx_completed = (current_position + chunk_tokens - 1) / block_size;
+-                            cache_slot = batch_cache_indices[block_idx_completed];
++                            cache_slot = batch_cache_indices[block_idx_first_scheduled[batch_id] + chunk];
+                         }
+ 
+                         size_t state_offset = cache_slot * params.ssm_states_batch_stride +
+@@ -453,8 +453,10 @@ void selective_scan_fwd_cuda(SSMParamsBase &params, cudaStream_t stream) {
+     #endif
+ }
+ 
++#ifndef USE_MUSA
+ template void selective_scan_fwd_cuda<torch::headeronly::BFloat16, float, torch::headeronly::BFloat16>(SSMParamsBase &params, cudaStream_t stream);
+ template void selective_scan_fwd_cuda<torch::headeronly::BFloat16, float, float>(SSMParamsBase &params, cudaStream_t stream);
++#endif
+ template void selective_scan_fwd_cuda<torch::headeronly::Half, float, torch::headeronly::Half>(SSMParamsBase &params, cudaStream_t stream);
+ template void selective_scan_fwd_cuda<torch::headeronly::Half, float, float>(SSMParamsBase &params, cudaStream_t stream);
+ template void selective_scan_fwd_cuda<float, float, float>(SSMParamsBase &params, cudaStream_t stream);
+@@ -474,18 +476,6 @@ template void selective_scan_fwd_cuda<float, float, float>(SSMParamsBase &params
+         } else {                                                                    \
+             STD_TORCH_CHECK(false, #NAME " not implemented for state type '", STYPE, "'"); \
+         }                                                                           \
+-    } else if (ITYPE == torch::headeronly::ScalarType::BFloat16) {                  \
+-        using input_t = torch::headeronly::BFloat16;                                              \
+-        using weight_t = float;                                                     \
+-        if (STYPE == torch::headeronly::ScalarType::BFloat16) {                     \
+-            using state_t = torch::headeronly::BFloat16;                                          \
+-            __VA_ARGS__();                                                          \
+-        } else if (STYPE == torch::headeronly::ScalarType::Float) {                 \
+-            using state_t = float;                                                  \
+-            __VA_ARGS__();                                                          \
+-        } else {                                                                    \
+-            STD_TORCH_CHECK(false, #NAME " not implemented for state type '", STYPE, "'"); \
+-        }                                                                           \
+     } else if (ITYPE == torch::headeronly::ScalarType::Float)  {                    \
+         using input_t = float;                                                      \
+         using weight_t = float;                                                     \
+@@ -669,6 +659,55 @@ void selective_scan_fwd(const torch::stable::Tensor &u, const torch::stable::Ten
+     STD_TORCH_CHECK(input_type == torch::headeronly::ScalarType::Float || input_type == torch::headeronly::ScalarType::Half || input_type == torch::headeronly::ScalarType::BFloat16);
+     STD_TORCH_CHECK(weight_type == torch::headeronly::ScalarType::Float);
+ 
++#ifdef USE_MUSA
++    // mcc cannot codegen the bf16 kernel (no isel for v2bf16 insert in cub I/O);
++    // route bf16 through the float kernel while preserving tensor strides.
++    if (input_type == torch::headeronly::ScalarType::BFloat16) {
++        auto to_fp32 = [](const torch::stable::Tensor& t) -> torch::stable::Tensor {
++            int32_t device_type = 0;
++            STABLE_TORCH_ERROR_CODE_CHECK(
++                aoti_torch_get_device_type(t.get(), &device_type));
++            int32_t device_index = 0;
++            STABLE_TORCH_ERROR_CODE_CHECK(
++                aoti_torch_get_device_index(t.get(), &device_index));
++            const int32_t target_dtype = torch::stable::detail::to<int32_t>(
++                torch::stable::detail::from(torch::headeronly::ScalarType::Float));
++            AtenTensorHandle h = nullptr;
++            STABLE_TORCH_ERROR_CODE_CHECK(aoti_torch_empty_strided(
++                t.dim(), t.sizes().data(), t.strides().data(),
++                target_dtype, device_type, device_index, &h));
++            torch::stable::Tensor out(h);
++            torch::stable::copy_(out, t);
++            return out;
++        };
++        auto u_f = to_fp32(u);
++        auto delta_f = to_fp32(delta);
++        auto B_f = (B.scalar_type() == torch::headeronly::ScalarType::BFloat16) ? to_fp32(B) : B;
++        auto C_f = (C.scalar_type() == torch::headeronly::ScalarType::BFloat16) ? to_fp32(C) : C;
++        std::optional<torch::stable::Tensor> z_f = z_.has_value()
++            ? std::optional<torch::stable::Tensor>(to_fp32(z_.value()))
++            : std::nullopt;
++        const bool ssm_bf16 = (ssm_states.scalar_type() == torch::headeronly::ScalarType::BFloat16);
++        auto ssm_f = ssm_bf16 ? to_fp32(ssm_states) : ssm_states;
++        selective_scan_fwd(u_f, delta_f, A, B_f, C_f, D_, z_f, delta_bias_, delta_softplus,
++                           query_start_loc, cache_indices, has_initial_state, ssm_f,
++                           null_block_id, block_size, block_idx_first_scheduled_token,
++                           block_idx_last_scheduled_token, initial_state_idx,
++                           cu_chunk_seqlen, last_chunk_indices);
++        auto delta_mut = delta;
++        torch::stable::copy_(delta_mut, delta_f);
++        if (z_.has_value()) {
++            auto z_mut = z_.value();
++            torch::stable::copy_(z_mut, z_f.value());
++        }
++        if (ssm_bf16) {
++            auto ssm_mut = ssm_states;
++            torch::stable::copy_(ssm_mut, ssm_f);
++        }
++        return;
++    }
++#endif
++
+     const bool is_variable_B = B.dim() >= 3;
+     const bool is_variable_C = C.dim() >= 3;
+ 

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/type_convert.cuh
+
+Musa-Series: 00-foundation/csrc/type_convert.cuh.patch
+---
+ csrc/type_convert.cuh | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/csrc/type_convert.cuh b/csrc/type_convert.cuh
+index 8093c4bc87..2526fa6372 100644
+--- a/csrc/type_convert.cuh
++++ b/csrc/type_convert.cuh
+@@ -47,7 +47,7 @@ struct _typeConvert<float> {
+   }
+ };
+ 
+-#if defined(USE_ROCM) || (defined(CUDA_VERSION) && (CUDA_VERSION >= 12000))
++#if defined(USE_MUSA) || (defined(CUDA_VERSION) && (CUDA_VERSION >= 12000))
+ // CUDA < 12.0 runs into issues with packed type conversion
+ template <>
+ struct _typeConvert<torch::headeronly::Half> {
+@@ -69,7 +69,7 @@ struct _typeConvert<torch::headeronly::Half> {
+   }
+ };
+ 
+-  #if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) || defined(USE_ROCM)
++  #if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) || defined(USE_MUSA)
+ // CUDA_ARCH < 800 does not have BF16 support
+ // ROCm 7.0+ supports bfloat16
+ template <>
+@@ -92,8 +92,8 @@ struct _typeConvert<torch::headeronly::BFloat16> {
+   }
+ };
+   #endif  // (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800) ||
+-          // defined(USE_ROCM)
+-#endif    // defined(USE_ROCM) || (defined(CUDA_VERSION) && (CUDA_VERSION >=
++          // defined(USE_MUSA)
++#endif    // defined(USE_MUSA) || (defined(CUDA_VERSION) && (CUDA_VERSION >=
+           // 12000))
+ 
+ /* Vector POD struct to generate vectorized and packed FP16/BF16 ops

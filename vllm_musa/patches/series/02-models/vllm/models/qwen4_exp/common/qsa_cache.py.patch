@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/common/qsa_cache.py
+
+Musa-Series: 02-models/vllm/models/qwen4_exp/common/qsa_cache.py.patch
+---
+ vllm/models/qwen4_exp/common/qsa_cache.py | 136 +++++++++++++---------
+ 1 file changed, 81 insertions(+), 55 deletions(-)
+
+diff --git a/vllm/models/qwen4_exp/common/qsa_cache.py b/vllm/models/qwen4_exp/common/qsa_cache.py
+index f960dea071..b214e1dd52 100644
+--- a/vllm/models/qwen4_exp/common/qsa_cache.py
++++ b/vllm/models/qwen4_exp/common/qsa_cache.py
+@@ -189,6 +189,25 @@ def compressed_qsa_slot_mapping(
+     return slots
+ 
+ 
++if hasattr(tl, "gather"):
++
++    @triton.jit
++    def _gather_1d(src, index, BLOCK_SRC: tl.constexpr):
++        return tl.gather(src, index, 0)
++
++else:
++
++    @triton.jit
++    def _gather_1d(src, index, BLOCK_SRC: tl.constexpr):
++        """Gather from a 1-D register vector without ``tl.gather``."""
++        src_idx = tl.arange(0, BLOCK_SRC)
++        out = tl.zeros_like(index)
++        for i in tl.range(0, BLOCK_SRC):
++            value = tl.sum(tl.where(src_idx == i, src, 0), axis=0)
++            out = tl.where(index == i, value, out)
++        return out
++
++
+ @cache
+ def _metadata_launch_pdl() -> bool:
+     return current_platform.is_arch_support_pdl()
+@@ -326,64 +345,71 @@ def _build_qsa_metadata_kernel(
+         )
+     work_tile_start = pid * WORK_BLOCK_SIZE
+     has_work_tile = work_tile_start < max_num_work
+-    if k_work_metadata_ptr is not None and has_work_tile:
+-        # Every work CTA builds the request prefix in registers. Recomputing this
+-        # small vector lets CTAs write disjoint work tiles without a grid barrier.
+-        requests = tl.arange(0, REQUEST_SCAN_SIZE)
+-        valid_request = requests < num_reqs
+-        request_query_start = tl.load(
+-            query_start_loc_ptr + requests, mask=valid_request, other=0
+-        )
+-        request_query_end = tl.load(
+-            query_start_loc_ptr + requests + 1, mask=valid_request, other=0
+-        )
+-        request_seq_len = tl.load(seq_lens_ptr + requests, mask=valid_request, other=0)
+-        request_query_len = request_query_end - request_query_start
+-        chunk_start = request_seq_len - request_query_len
+-        num_groups = request_seq_len // compress_ratio - chunk_start // compress_ratio
+-        # Nonempty requests need one item even without a completed compression
+-        # group because work item zero also commits the current raw-K suffix.
+-        work_counts = tl.where(request_query_len > 0, tl.maximum(num_groups, 1), 0)
+-        work_ends = tl.cumsum(tl.where(valid_request, work_counts, 0), axis=0)
+-        total_work = tl.sum(tl.where(valid_request, work_counts, 0), axis=0)
+-        work_offsets = tl.arange(0, WORK_BLOCK_SIZE)
+-        work = work_tile_start + work_offsets
+-        in_bounds = work < max_num_work
+-        active = in_bounds & (work < total_work)
+-        request = tl.zeros((WORK_BLOCK_SIZE,), dtype=tl.int32)
+-        # Request zero starts at zero for every active work item. Descending
+-        # steps find the last request starting at or before this item.
+-        for step_idx in tl.range(0, work_search_steps):
+-            step = 1 << (work_search_steps - step_idx - 1)
+-            candidate = request + step
+-            valid_candidate = candidate < num_reqs
+-            candidate_start = tl.gather(work_ends, candidate - 1, 0)
+-            advance = active & valid_candidate & (candidate_start <= work)
+-            request = tl.where(advance, candidate, request)
+-
+-        if launch_pdl:
+-            # Let the dependent grid start launch setup while these CTAs finish
+-            # stores; its gdc_wait still orders access to the completed metadata.
+-            tl.extra.cuda.gdc_launch_dependents()
+-
+-        owner_work_start = tl.gather(work_ends, tl.maximum(request - 1, 0), 0)
+-        owner_work_start = tl.where(request == 0, 0, owner_work_start)
+-        work_in_request = work - owner_work_start
+-        tl.store(
+-            k_work_metadata_ptr + work * 2,
+-            tl.where(active, request, -1),
+-            mask=in_bounds,
+-        )
+-        tl.store(
+-            k_work_metadata_ptr + work * 2 + 1,
+-            tl.where(active, work_in_request, -1),
+-            mask=in_bounds,
+-        )
++    if k_work_metadata_ptr is not None:
++        if has_work_tile:
++            # Every work CTA builds the request prefix in registers. Recomputing this
++            # small vector lets CTAs write disjoint work tiles without a grid barrier.
++            requests = tl.arange(0, REQUEST_SCAN_SIZE)
++            valid_request = requests < num_reqs
++            request_query_start = tl.load(
++                query_start_loc_ptr + requests, mask=valid_request, other=0
++            )
++            request_query_end = tl.load(
++                query_start_loc_ptr + requests + 1, mask=valid_request, other=0
++            )
++            request_seq_len = tl.load(seq_lens_ptr + requests, mask=valid_request, other=0)
++            request_query_len = request_query_end - request_query_start
++            chunk_start = request_seq_len - request_query_len
++            num_groups = request_seq_len // compress_ratio - chunk_start // compress_ratio
++            # Nonempty requests need one item even without a completed compression
++            # group because work item zero also commits the current raw-K suffix.
++            work_counts = tl.where(request_query_len > 0, tl.maximum(num_groups, 1), 0)
++            work_ends = tl.cumsum(tl.where(valid_request, work_counts, 0), axis=0)
++            total_work = tl.sum(tl.where(valid_request, work_counts, 0), axis=0)
++            work_offsets = tl.arange(0, WORK_BLOCK_SIZE)
++            work = work_tile_start + work_offsets
++            in_bounds = work < max_num_work
++            active = in_bounds & (work < total_work)
++            request = tl.zeros((WORK_BLOCK_SIZE,), dtype=tl.int32)
++            # Request zero starts at zero for every active work item. Descending
++            # steps find the last request starting at or before this item.
++            for step_idx in tl.range(0, work_search_steps):
++                step = 1 << (work_search_steps - step_idx - 1)
++                candidate = request + step
++                valid_candidate = candidate < num_reqs
++                candidate_start = _gather_1d(
++                    work_ends, candidate - 1, BLOCK_SRC=REQUEST_SCAN_SIZE
++                )
++                advance = active & valid_candidate & (candidate_start <= work)
++                request = tl.where(advance, candidate, request)
++
++            if launch_pdl:
++                # Let the dependent grid start launch setup while these CTAs finish
++                # stores; its gdc_wait still orders access to the completed metadata.
++                tl.extra.cuda.gdc_launch_dependents()
++
++            owner_work_start = _gather_1d(
++                work_ends, tl.maximum(request - 1, 0), BLOCK_SRC=REQUEST_SCAN_SIZE
++            )
++            owner_work_start = tl.where(request == 0, 0, owner_work_start)
++            work_in_request = work - owner_work_start
++            tl.store(
++                k_work_metadata_ptr + work * 2,
++                tl.where(active, request, -1),
++                mask=in_bounds,
++            )
++            tl.store(
++                k_work_metadata_ptr + work * 2 + 1,
++                tl.where(active, work_in_request, -1),
++                mask=in_bounds,
++            )
+ 
+-    else:
+-        if launch_pdl:
++        elif launch_pdl:
+             # A dependent grid launches only after every CTA has signaled.
+             tl.extra.cuda.gdc_launch_dependents()
++    elif launch_pdl:
++            # A dependent grid launches only after every CTA has signaled.
++        tl.extra.cuda.gdc_launch_dependents()
+ 
+ 
+ def build_qsa_metadata_triton(

@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/models/deepseek_ocr.py
+
+Musa-Series: 02-models/vllm/model_executor/models/deepseek_ocr.py.patch
+---
+ vllm/model_executor/models/deepseek_ocr.py | 28 ++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/vllm/model_executor/models/deepseek_ocr.py b/vllm/model_executor/models/deepseek_ocr.py
+index 3aef695d06..8c4c95d42c 100644
+--- a/vllm/model_executor/models/deepseek_ocr.py
++++ b/vllm/model_executor/models/deepseek_ocr.py
+@@ -59,6 +59,7 @@ from vllm.transformers_utils.processors.deepseek_ocr import (
+     count_tiles,
+ )
+ from vllm.utils.tensor_schema import TensorSchema, TensorShape
++from vllm.v1.attention.backends.registry import AttentionBackendEnum
+ from vllm.v1.sample.logits_processor import (
+     AdapterLogitsProcessor,
+     RequestLogitsProcessor,
+@@ -78,6 +79,11 @@ from .deepseek_vl2 import MlpProjector
+ _IMAGE_TOKEN = "<image>"
+ 
+ 
++def _is_musa_runtime() -> bool:
++    """Return whether this process is running with the MUSA torch build."""
++    return getattr(torch.version, "musa", None) is not None
++
++
+ class DeepseekOCRImagePixelInputs(TensorSchema):
+     """Dimensions:
+     - b: Batch size
+@@ -388,6 +394,14 @@ class DeepseekOCRForCausalLM(
+         quant_config = vllm_config.quant_config
+         multimodal_config = vllm_config.model_config.multimodal_config
+ 
++        if (
++            _is_musa_runtime()
++            and multimodal_config.mm_encoder_attn_backend is None
++        ):
++            multimodal_config.mm_encoder_attn_backend = (
++                AttentionBackendEnum.TRITON_ATTN
++            )
++
+         self.config = config
+         self.model_config = vllm_config.model_config
+         self.multimodal_config = multimodal_config
+@@ -422,6 +436,18 @@ class DeepseekOCRForCausalLM(
+             self.tile_tag = config.tile_tag
+             self.global_view_pos = config.global_view_pos
+ 
++            # The DeepSeek-OCR reference implementation is numerically
++            # unstable in BF16 on MUSA in the vision tower (the same
++            # checkpoint produces correct OCR in FP32).  Keep the language
++            # model in its configured dtype, but run the SAM/CLIP/projector
++            # path in FP32 on MUSA.  The multimodal merge casts the resulting
++            # embeddings back to the language-model dtype.
++            self.vision_dtype = torch.float32 if _is_musa_runtime() else self.model_config.dtype
++            if self.vision_dtype == torch.float32:
++                self.sam_model.float()
++                self.vision_model.float()
++                self.projector.float()
++
+             # special token for image token sequence format
+             n_embed = self.projector_config.n_embed
+             embed_std = 1 / torch.sqrt(torch.tensor(n_embed, dtype=torch.float32))
+@@ -477,6 +503,7 @@ class DeepseekOCRForCausalLM(
+         )
+ 
+     def _encode_global_features(self, image_tensor: torch.Tensor) -> torch.Tensor:
++        image_tensor = image_tensor.to(dtype=self.vision_dtype)
+         global_features_1 = self.sam_model(image_tensor)
+         global_features_2 = self.vision_model(image_tensor, global_features_1)
+         features = torch.cat(
+@@ -502,6 +529,7 @@ class DeepseekOCRForCausalLM(
+         if torch.sum(patches).item() == 0:
+             return None
+ 
++        patches = patches.to(dtype=self.vision_dtype)
+         local_features_1 = self.sam_model(patches)
+         local_features_2 = self.vision_model(patches, local_features_1)
+         features = torch.cat(

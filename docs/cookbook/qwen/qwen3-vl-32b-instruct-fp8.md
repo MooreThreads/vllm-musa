@@ -19,13 +19,17 @@ FP8 vision-language recipe for four S5000 GPUs.
 | Maximum context | 8,192 tokens |
 | Maximum sequences | 64 |
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`Qwen/Qwen3-VL-32B-Instruct-FP8`](https://modelscope.cn/models/Qwen/Qwen3-VL-32B-Instruct-FP8) (ModelScope) @ 1417e71e89cc11576e9eec131bb4507337d195a9 |
+| Hardware | 4x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
+
 ## Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
-export SAFETENSORS_FAST_GPU=1
 
 vllm serve /models/Qwen3-VL-32B-Instruct-FP8 \
   --trust-remote-code \
@@ -34,8 +38,6 @@ vllm serve /models/Qwen3-VL-32B-Instruct-FP8 \
   --max-model-len 8192 \
   --max-num-seqs 64 \
   --max-num-batched-tokens 8192 \
-  --max-num-partial-prefills 1 \
-  --max-long-partial-prefills 1 \
   --long-prefill-token-threshold 4096 \
   --gpu-memory-utilization 0.90 \
   --limit-mm-per-prompt '{"image":1}' \

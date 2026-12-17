@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/fused_moe/runner/moe_runner.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/runner/moe_runner.py.patch
+---
+ .../layers/fused_moe/runner/moe_runner.py              | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
+index d220f8da36..57526797bf 100644
+--- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
++++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
+@@ -282,12 +282,22 @@ class MoERunner(MoERunnerInterface):
+ 
+         self._shared_experts: SharedExperts | None = None
+         if shared_experts is not None:
++            external_overlap = None
++            if current_platform.is_musa():
++                from vllm_musa.model_executor.layers.shared_experts import (
++                    can_overlap_shared_experts,
++                )
++
++                external_overlap = lambda: can_overlap_shared_experts(
++                    get_current_vllm_config(), self._quant_method
++                )
+             can_overlap = lambda: self._quant_method.mk_can_overlap_shared_experts
+             self._shared_experts = SharedExperts(
+                 shared_experts,
+                 moe_config=moe_config,
+                 enable_dbo=enable_dbo,
+                 mk_can_overlap_shared_experts=can_overlap,
++                external_overlap=external_overlap,
+             )
+ 
+         # Needed for string -> MoERunner layer lookup in custom ops.

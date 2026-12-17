@@ -23,7 +23,6 @@ def _norm_module():
             "-Wno-error=address-of-temporary",
             "-fmusa-flush-denormals-to-zero",
             "-fno-signed-zeros",
-            "-D__MUSA_ARCH_LIST__=310",
             "-mllvm",
             "-mtgpu-opt-level=1",
             "-mllvm",
@@ -166,7 +165,6 @@ def _qk_mrope_module():
             "-Wno-error=address-of-temporary",
             "-fmusa-flush-denormals-to-zero",
             "-fno-signed-zeros",
-            "-D__MUSA_ARCH_LIST__=310",
             "-mllvm",
             "-mtgpu-opt-level=1",
             "-mllvm",
@@ -244,7 +242,7 @@ def fused_qk_rmsnorm_mrope_cache_out(
     eps: float = 1e-6,
     gemma: bool = False,
 ) -> None:
-    """Fuse Q/K RMSNorm, RoPE, and a flat-NHD K/V cache update."""
+    """Fuse Q/K RMSNorm, RoPE, and a flat-NHD or 4D paged-NHD K/V cache update."""
     torch.ops.vllm.musa_csrc_fused_qk_rmsnorm_mrope_cache_out(
         q,
         k,

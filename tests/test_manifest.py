@@ -81,9 +81,9 @@ def test_entries_nonempty_and_valid(manifest):
         assert e.id and e.path
 
 
-def test_series_classified_by_target(manifest):
+def test_series_classified_by_target(manifest, build_apply):
     root = PATCHES / "series"
-    series = sorted(root.glob("*.patch")) + sorted((root / "upstream").glob("*.patch"))
+    series = build_apply.series_files(root)
     build_applied = [e for e in manifest.ENTRIES if e.category in ("1", "2", "3", "4b")]
     # every series patch maps to exactly one build-applied entry
     assert len(build_applied) == len(series), (len(build_applied), len(series))
@@ -111,7 +111,6 @@ def test_cat6_object_patches(manifest):
         "vllm__compilation__backends",
         "vllm__compilation__compiler_interface",
         "vllm___custom_ops",
-        "torch___inductor__aot_cache_safelist",
     }
     for e in cat6:
         assert e.apply_phase == "runtime"
@@ -174,3 +173,56 @@ def test_apply_patch_series_order_param_dry_run(build_apply, tmp_path):
     res = build_apply.apply_patch_series(repo, order=[pf], check_only=True)
     assert res == [("r2.patch", "would-apply")], res
     assert (repo / "f.txt").read_text() == "a\nb\n", "dry-run mutated the tree"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+def test_apply_patch_series_stamp_makes_overlapping_patches_idempotent(
+    build_apply, tmp_path
+):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+    }
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    (repo / "f.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "base"], check=True, env=env
+    )
+    base = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    (repo / "f.txt").write_text("step1\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-aqm", "p1"], check=True, env=env
+    )
+    (repo / "f.txt").write_text("step2\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-aqm", "p2"], check=True, env=env
+    )
+
+    sdir = tmp_path / "series"
+    sdir.mkdir()
+    subprocess.run(
+        ["git", "-C", str(repo), "format-patch", "-o", str(sdir), f"{base}..HEAD"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "reset", "-q", "--hard", base], check=True, env=env
+    )
+
+    r1 = build_apply.apply_patch_series(repo, sdir, strict=True)
+    assert [s for _, s in r1] == ["applied", "applied"]
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "step2\n"
+
+    r2 = build_apply.apply_patch_series(repo, sdir, strict=True)
+    assert [s for _, s in r2] == ["already-applied", "already-applied"]

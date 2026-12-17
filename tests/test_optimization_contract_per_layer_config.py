@@ -8,14 +8,14 @@ it and engine startup would abort before the contract fails closed.
 from types import SimpleNamespace
 
 import pytest
-from transformers.integrations.heterogeneity import (
-    AmbiguousGlobalPerLayerAttributeError,
-)
 
 from vllm_musa.optimization_contract import (
     ModelFamily,
     OptimizationFeature,
     resolve_optimization_contract,
+)
+from vllm_musa.optimization_contract.resolver import (
+    AmbiguousGlobalPerLayerAttributeError,
 )
 
 # The names a heterogeneous config serves directly; every other read goes through
@@ -106,3 +106,25 @@ def test_other_runtime_errors_propagate() -> None:
     config.model_config.hf_text_config = _Broken(hidden_size=2816)
     with pytest.raises(RuntimeError, match="unrelated"):
         resolve_optimization_contract(config)
+
+
+def test_resolver_import_guard_reraises_unrelated_import_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+    import importlib
+    import sys
+
+    import vllm_musa.optimization_contract.resolver as resolver
+
+    real_import = builtins.__import__
+
+    def broken_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "transformers.integrations.heterogeneity":
+            raise ModuleNotFoundError("No module named 'broken_dep'", name="broken_dep")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", broken_import)
+    monkeypatch.delitem(sys.modules, "transformers.integrations.heterogeneity", False)
+    with pytest.raises(ModuleNotFoundError, match="broken_dep"):
+        importlib.reload(resolver)

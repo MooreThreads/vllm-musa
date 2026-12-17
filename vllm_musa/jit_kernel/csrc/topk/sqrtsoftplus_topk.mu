@@ -223,11 +223,11 @@ __global__ void __launch_bounds__(kWarps * kWarpSize)
   }
 }
 
-// Up to kMapTokens tokens in one CTA that also writes the expert route map of the
-// small-batch FP8 MoE: distinct experts in first-use order, map[u] = [expert, rows,
-// row_0, ...] with the routed rows (flat ids indices) of expert u in increasing
-// order, and map[kMapSlots] = [distinct experts]. With x, more CTAs of the launch
-// quantize the MoE input per 32-wide group.
+// Up to kMapTokens tokens in one CTA that also writes the 64-slot expert route map
+// consumed by fp8_moe_mma (same 18-int32 [expert, chunk_rows, row_0..row_15] slot
+// layout as moe_route_prep; with <=16 tokens each expert needs only one 16-row unit,
+// and map[kMapSlots] stores the unit count). CTAs past the first quantize the MoE
+// input per 32-wide group.
 constexpr int kMapTokens = 16;
 constexpr int kMapSlots = 64;
 constexpr int kMapRows = 16;

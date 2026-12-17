@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt csrc/moe/torch_bindings.cpp
+
+Musa-Series: 00-foundation/csrc/moe/torch_bindings.cpp.patch
+---
+ csrc/moe/torch_bindings.cpp | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/csrc/moe/torch_bindings.cpp b/csrc/moe/torch_bindings.cpp
+index 2feec38389..6d9d0182b3 100644
+--- a/csrc/moe/torch_bindings.cpp
++++ b/csrc/moe/torch_bindings.cpp
+@@ -66,7 +66,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_moe_C, m) {
+       "                     Tensor !adapter_enabled,"
+       "                     Tensor !lora_ids,"
+       "                     Tensor? maybe_expert_map) -> () ");
+-#ifndef USE_ROCM
++#if !defined(USE_ROCM) && !defined(USE_MUSA)
+   m.def(
+       "moe_wna16_gemm(Tensor input, Tensor! output, Tensor b_qweight, "
+       "Tensor b_scales, Tensor? b_qzeros, "
+@@ -137,6 +137,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_moe_C, m) {
+ #endif
+ }
+ 
++#if !defined(USE_MUSA)
+ STABLE_TORCH_LIBRARY_IMPL(_moe_C, CUDA, m) {
+   m.impl("topk_softmax", TORCH_BOX(&topk_softmax));
+   m.impl("topk_sigmoid", TORCH_BOX(&topk_sigmoid));
+@@ -162,5 +163,17 @@ STABLE_TORCH_LIBRARY_IMPL(_moe_C, CompositeExplicitAutograd, m) {
+          TORCH_BOX(&moe_permute_sort_workspace_size));
+ }
+ #endif
++#else
++STABLE_TORCH_LIBRARY_IMPL(_moe_C, PrivateUse1, m) {
++  m.impl("topk_softmax", TORCH_BOX(&topk_softmax));
++  m.impl("topk_sigmoid", TORCH_BOX(&topk_sigmoid));
++  m.impl("topk_softplus_sqrt", TORCH_BOX(&topk_softplus_sqrt));
++  m.impl("moe_sum", TORCH_BOX(&moe_sum));
++  m.impl("moe_align_block_size", TORCH_BOX(&moe_align_block_size));
++  m.impl("batched_moe_align_block_size",
++         TORCH_BOX(&batched_moe_align_block_size));
++  m.impl("moe_lora_align_block_size", TORCH_BOX(&moe_lora_align_block_size));
++}
++#endif
+ 
+-REGISTER_EXTENSION(_moe_C_stable_libtorch)
++REGISTER_EXTENSION(TORCH_EXTENSION_NAME)

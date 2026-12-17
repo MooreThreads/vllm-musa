@@ -2,7 +2,7 @@
 """TileLang kernels for DeepSeek-V4 MUSA JIT helpers."""
 
 import math
-from functools import lru_cache
+from functools import cache
 
 import tilelang
 import tilelang.language as T
@@ -91,7 +91,7 @@ def _mhc_tme_ws_pass_configs(tilelang_module):
     return pass_configs or None
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_pre_split_sinkhorn_kernel(hc_mult: int, sinkhorn_repeat: int):
     hc_mult3 = hc_mult * (2 + hc_mult)
 
@@ -166,7 +166,7 @@ def mhc_pre_split_sinkhorn_kernel(hc_mult: int, sinkhorn_repeat: int):
     return _mhc_pre_split_sinkhorn_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_prenorm_splitk_x_tme_cast_kernel(
     mhc_mult3: int,
     hc_hidden_size: int,
@@ -235,8 +235,7 @@ def mhc_prenorm_splitk_x_tme_cast_kernel(
                         T.copy(
                             x[
                                 px * token_block : (px + 1) * token_block,
-                                k_base
-                                + pz * hidden_block : k_base
+                                k_base + pz * hidden_block : k_base
                                 + (pz + 1) * hidden_block,
                             ],
                             x_bf16_shared,
@@ -246,8 +245,7 @@ def mhc_prenorm_splitk_x_tme_cast_kernel(
                         T.copy(
                             fn[
                                 0:32,
-                                k_base
-                                + pz * hidden_block : k_base
+                                k_base + pz * hidden_block : k_base
                                 + (pz + 1) * hidden_block,
                             ],
                             fn_shared,
@@ -304,7 +302,7 @@ def mhc_prenorm_splitk_x_tme_cast_kernel(
     return _mhc_prenorm_splitk_x_tme_cast_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_fused_post_prenorm_kernel(
     hidden_size: int,
     n_out: int = 24,
@@ -400,9 +398,7 @@ def mhc_fused_post_prenorm_kernel(
                     hidden_idx = hidden_start + hidden_iter * threads + thread_id
 
                     for row in T.unroll(hc_mult):
-                        new_residual[row] = (
-                            post_local[row] * x_in[token_id, hidden_idx]
-                        )
+                        new_residual[row] = post_local[row] * x_in[token_id, hidden_idx]
                         for source_row in T.unroll(hc_mult):
                             new_residual[row] += (
                                 comb_local[source_row, row]
@@ -427,8 +423,7 @@ def mhc_fused_post_prenorm_kernel(
                         weight_row = out_tile_id * tile_n + out_idx
                         for row in T.unroll(hc_mult):
                             accum[out_idx] += (
-                                weight[weight_row, row, hidden_idx]
-                                * new_residual[row]
+                                weight[weight_row, row, hidden_idx] * new_residual[row]
                             )
 
                 for out_idx in T.unroll(tile_n):
@@ -464,7 +459,7 @@ def mhc_fused_post_prenorm_kernel(
     return _mhc_fused_post_prenorm_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_pre_big_fuse_kernel(
     hidden_size: int,
     rms_eps: float,
@@ -477,8 +472,10 @@ def mhc_pre_big_fuse_kernel(
     threads: int = 256,
     hidden_block: int = 512,
     pass_config: str = "burst",
+    mixes_only: bool = False,
 ):
     num_tokens = T.dynamic("num_tokens")
+    layer_width = 0 if mixes_only else hidden_size
     hc_mult3 = hc_mult * (2 + hc_mult)
     assert hc_mult == 4
     assert hc_mult3 <= 32
@@ -502,7 +499,7 @@ def mhc_pre_big_fuse_kernel(
             residual: T.Tensor((num_tokens, hc_mult, hidden_size), T.bfloat16),
             post_mix: T.Tensor((num_tokens, hc_mult), T.float32),
             comb_mix: T.Tensor((num_tokens, hc_mult * hc_mult), T.float32),
-            layer_input: T.Tensor((num_tokens, hidden_size), T.bfloat16),
+            layer_input: T.Tensor((num_tokens, layer_width), T.bfloat16),
         ):
             with T.Kernel(num_tokens, threads=threads) as token_id:
                 mixes_shared = T.alloc_shared((hc_mult3,), T.float32)
@@ -538,11 +535,12 @@ def mhc_pre_big_fuse_kernel(
 
                 if tx < 32:
                     cm = T.alloc_fragment((hc_mult, hc_mult), T.float32)
-                    for j in T.Parallel(hc_mult):
-                        pre_mix_shared[j] = (
-                            T.sigmoid(mixes_shared[j] * hc_scale[0] + hc_base[j])
-                            + hc_pre_eps
-                        )
+                    if not mixes_only:
+                        for j in T.Parallel(hc_mult):
+                            pre_mix_shared[j] = (
+                                T.sigmoid(mixes_shared[j] * hc_scale[0] + hc_base[j])
+                                + hc_pre_eps
+                            )
                     for j in T.Parallel(hc_mult):
                         post_mix[token_id, j] = (
                             T.sigmoid(
@@ -582,36 +580,37 @@ def mhc_pre_big_fuse_kernel(
                     for j, k in T.Parallel(hc_mult, hc_mult):
                         comb_mix[token_id, j * hc_mult + k] = cm[j, k]
 
-                T.sync_threads()
+                if not mixes_only:
+                    T.sync_threads()
 
-                for hidden_base in T.Pipelined(
-                    hidden_size // hidden_block,
-                    num_stages=1,
-                ):
-                    layer = T.alloc_fragment((hidden_block,), T.float32)
-                    T.clear(layer)
+                    for hidden_base in T.Pipelined(
+                        hidden_size // hidden_block,
+                        num_stages=1,
+                    ):
+                        layer = T.alloc_fragment((hidden_block,), T.float32)
+                        T.clear(layer)
 
-                    for hc_id in T.serial(hc_mult):
-                        pre = pre_mix_shared[hc_id]
-                        for i in T.Parallel(hidden_block):
-                            h = hidden_base * hidden_block + i
-                            layer[i] += pre * T.cast(
-                                residual[token_id, hc_id, h],
-                                T.float32,
-                            )
+                        for hc_id in T.serial(hc_mult):
+                            pre = pre_mix_shared[hc_id]
+                            for i in T.Parallel(hidden_block):
+                                h = hidden_base * hidden_block + i
+                                layer[i] += pre * T.cast(
+                                    residual[token_id, hc_id, h],
+                                    T.float32,
+                                )
 
-                    T.copy(
-                        layer,
-                        layer_input[token_id, hidden_base * hidden_block],
-                        disable_tma=True,
-                    )
+                        T.copy(
+                            layer,
+                            layer_input[token_id, hidden_base * hidden_block],
+                            disable_tma=True,
+                        )
 
         return _kernel
 
     return _mhc_pre_big_fuse_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_pre_big_fuse_decode_split_kernel(
     hidden_size: int,
     rms_eps: float,
@@ -770,7 +769,7 @@ def mhc_pre_big_fuse_decode_split_kernel(
     return _mhc_pre_big_fuse_decode_split_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_pre_decode_norm_fuse_kernel(
     hidden_size: int,
     rms_eps: float,
@@ -1015,7 +1014,7 @@ def mhc_pre_decode_norm_fuse_kernel(
     return _mhc_pre_decode_norm_fuse_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_pre_delayed_decode_norm_fuse_kernel(
     hidden_size: int,
     rms_eps: float,
@@ -1026,6 +1025,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
     n_splits: int,
     hc_mult: int = 4,
     pass_config: str = "aggressive_index32",
+    rms_numel: int | None = None,
 ):
     """``mhc_pre_decode_norm_fuse_kernel`` for the delayed pre-mix variant.
 
@@ -1033,6 +1033,8 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
     sublayer, and the pre-mix computed from this residual is written to
     ``next_pre_mix``.
     """
+    if rms_numel is None:
+        rms_numel = hc_mult * hidden_size
     num_tokens = T.dynamic("num_tokens")
     hc_mult3 = hc_mult * (2 + hc_mult)
     n_cols = hc_mult3 + 1
@@ -1104,7 +1106,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
                 if role == 0:
                     if tx < hc_mult:
                         rms_for_layer = T.rsqrt(
-                            col_sums[hc_mult3] / float(hc_mult * hidden_size) + rms_eps
+                            col_sums[hc_mult3] / float(rms_numel) + rms_eps
                         )
                         next_pre_mix[token_id, tx] = (
                             T.sigmoid(
@@ -1194,9 +1196,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
                         mixes = T.alloc_fragment((hc_mult3,), T.float32)
                         T.clear(mixes)
                         rms[0] = col_sums[hc_mult3]
-                        rms[0] = T.rsqrt(
-                            rms[0] / float(hc_mult * hidden_size) + rms_eps
-                        )
+                        rms[0] = T.rsqrt(rms[0] / float(rms_numel) + rms_eps)
                         for j in T.Parallel(hc_mult3):
                             mixes[j] = col_sums[j] * rms[0]
                         T.copy(mixes, mixes_shared, disable_tma=True)
@@ -1250,7 +1250,7 @@ def mhc_pre_delayed_decode_norm_fuse_kernel(
     return _mhc_pre_delayed_decode_norm_fuse_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_weighted_rmsnorm_kernel(
     hidden_size: int,
     threads: int = 128,
@@ -1315,7 +1315,7 @@ def mhc_weighted_rmsnorm_kernel(
     return _mhc_weighted_rmsnorm_kernel()
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_weighted_rmsnorm_mudnn_like_kernel(
     hidden_size: int,
     threads: int = 128,
@@ -1347,8 +1347,7 @@ def mhc_weighted_rmsnorm_mudnn_like_kernel(
                 sumsq[0] = 0.0
                 for chunk in T.serial(chunks):
                     base = (
-                        chunk * threads * elements_per_thread
-                        + tx * elements_per_thread
+                        chunk * threads * elements_per_thread + tx * elements_per_thread
                     )
                     for elem in T.serial(elements_per_thread):
                         value = T.cast(x[row_id, base + elem], T.float32)
@@ -1391,8 +1390,7 @@ def mhc_weighted_rmsnorm_mudnn_like_kernel(
 
                 for chunk in T.serial(chunks):
                     base = (
-                        chunk * threads * elements_per_thread
-                        + tx * elements_per_thread
+                        chunk * threads * elements_per_thread + tx * elements_per_thread
                     )
                     for elem in T.serial(elements_per_thread):
                         value = T.cast(x[row_id, base + elem], T.float32)
@@ -1588,7 +1586,7 @@ def kv_rope_pack_kernel():
     return _kv_rope_pack_kernel
 
 
-@lru_cache(maxsize=None)
+@cache
 def mhc_post_kernel(hidden_size: int, hidden_block: int = 256, threads: int = 256):
     hidden_block = math.gcd(hidden_block, hidden_size)
     if hidden_block <= 0 or hidden_size % hidden_block != 0:

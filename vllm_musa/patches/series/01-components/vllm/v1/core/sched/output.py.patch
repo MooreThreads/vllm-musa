@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/v1/core/sched/output.py
+
+Musa-Series: 01-components/vllm/v1/core/sched/output.py.patch
+---
+ vllm/v1/core/sched/output.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
+index 9ad0d4e658..de331365ec 100644
+--- a/vllm/v1/core/sched/output.py
++++ b/vllm/v1/core/sched/output.py
+@@ -272,6 +272,10 @@ class SchedulerOutput:
+     # Set only in async scheduling case.
+     has_structured_output_requests: bool = False
+ 
++    # Whether any scheduled request uses structured output with speculative
++    # decoding. Set only in async scheduling case.
++    has_structured_output_spec_decode: bool = False
++
+     # Whether the scheduled requests have all the output tokens they
+     # need to perform grammar bitmask computation.
+     pending_structured_output_tokens: bool = False

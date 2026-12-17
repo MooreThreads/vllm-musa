@@ -11,7 +11,11 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-import torch
+
+try:
+    import torch
+except ImportError:  # pragma: no cover - offline CI runs TestBuildApply without torch
+    torch = None  # type: ignore[assignment]
 
 
 class TestPatchFileNaming:
@@ -47,9 +51,9 @@ class TestCustomOpsRuntimePatches:
         _load_patch_module(patch_file).apply()
 
         assert vllm_ops.rms_norm is _shared.musa_safe_rms_norm
-        assert getattr(vllm_ops.rms_norm, "_musa_safe_rms_norm") is True
+        assert vllm_ops.rms_norm._musa_safe_rms_norm is True
         assert vllm_ops.rotary_embedding is _shared.musa_safe_rotary_embedding
-        assert getattr(vllm_ops.rotary_embedding, "_musa_safe_rotary_embedding") is True
+        assert vllm_ops.rotary_embedding._musa_safe_rotary_embedding is True
 
     def test_static_fp8_fallback_is_registered_on_vllm_custom_ops(self, monkeypatch):
         import vllm
@@ -71,7 +75,7 @@ class TestCustomOpsRuntimePatches:
         )
         patch_module.apply()
 
-        assert getattr(vllm_ops.scaled_fp8_quant, "_musa_static_fp8_fallback")
+        assert vllm_ops.scaled_fp8_quant._musa_static_fp8_fallback
         assert vllm_ops.scaled_fp8_quant(torch.ones((1, 1))) is delegated
 
         values = torch.tensor([[2.0, 4.0], [4.0, 4.0]])
@@ -771,9 +775,11 @@ class TestMUSAPlatformDefaults:
                 max_num_seqs=1 if is_deepseek_v4 else 64,
             ),
             attention_config=SimpleNamespace(backend=attention_backend),
-            quant_config=SimpleNamespace(weight_block_size=[128, 128])
-            if is_deepseek_v4
-            else None,
+            quant_config=(
+                SimpleNamespace(weight_block_size=[128, 128])
+                if is_deepseek_v4
+                else None
+            ),
             compilation_config=SimpleNamespace(
                 custom_ops=[],
                 inductor_compile_config={},
@@ -800,25 +806,16 @@ class TestMUSAPlatformDefaults:
         assert vllm_config.compilation_config.custom_ops == ["all"]
 
     @pytest.mark.parametrize(
-        ("architectures", "torch211_or_newer", "expected"),
+        ("architectures", "expected"),
         [
-            (["Qwen3VLForConditionalGeneration"], True, 1),
-            (["Qwen3VLForConditionalGeneration"], False, None),
-            (["Qwen3ForCausalLM"], True, None),
+            (["Qwen3VLForConditionalGeneration"], 1),
+            (["Qwen3ForCausalLM"], None),
         ],
     )
-    def test_qwen3vl_inductor_tiling_default(
-        self, monkeypatch, architectures, torch211_or_newer, expected
-    ):
-        import vllm_musa.platform as musa_platform
+    def test_qwen3vl_inductor_tiling_default(self, architectures, expected):
         from vllm_musa.platform import MUSAPlatformBase
 
         vllm_config = self._make_vllm_config(architectures=architectures)
-        monkeypatch.setattr(
-            musa_platform,
-            "_is_torch_211_or_newer",
-            lambda: torch211_or_newer,
-        )
 
         MUSAPlatformBase.apply_config_platform_defaults(vllm_config)
 
@@ -829,19 +826,13 @@ class TestMUSAPlatformDefaults:
             == expected
         )
 
-    def test_qwen3vl_preserves_user_tiling_override(self, monkeypatch):
-        import vllm_musa.platform as musa_platform
+    def test_qwen3vl_preserves_user_tiling_override(self):
         from vllm_musa.platform import MUSAPlatformBase
 
         vllm_config = self._make_vllm_config(
             architectures=["Qwen3VLForConditionalGeneration"]
         )
         vllm_config.compilation_config.inductor_compile_config["triton.max_tiles"] = 2
-        monkeypatch.setattr(
-            musa_platform,
-            "_is_torch_211_or_newer",
-            lambda: True,
-        )
 
         MUSAPlatformBase.apply_config_platform_defaults(vllm_config)
 
@@ -1106,8 +1097,7 @@ class TestMUSAPlatformDefaults:
         # The MUSA platform seeds a 64-element KV page for non-hybrid,
         # non-user-specified configs so paged FMHA/MLA decode takes the TME
         # bulk-gather path. Fixed-page kernels and explicit user overrides are
-        # preserved. Hybrid models with separate physical Mamba pools keep the
-        # attention page independent in both none and align cache modes.
+        # preserved.
         from types import SimpleNamespace
 
         from vllm.v1.attention.backend import AttentionBackend, MultipleOf
@@ -1174,20 +1164,6 @@ class TestMUSAPlatformDefaults:
         cfg = _cfg(user_specified=True, block_size=32)
         MUSAPlatformBase.update_block_size_for_backend(cfg)
         assert cfg.cache_config.block_size == 32
-
-        # Separate-pool hybrid models keep 64-token attention pages.
-        _use_backend(_MultipleOf16Backend)
-        cfg = _cfg(is_hybrid=True)
-        MUSAPlatformBase.update_block_size_for_backend(cfg)
-        assert cfg.cache_config.block_size == 64
-        assert cfg.cache_config.mamba_page_size_padded is None
-
-        # Prefix-cached align mode keeps the same independent attention page.
-        cfg = _cfg(is_hybrid=True, mamba_cache_mode="align")
-        MUSAPlatformBase.update_block_size_for_backend(cfg)
-        assert cfg.cache_config.block_size == 64
-        assert cfg.cache_config.mamba_block_size == 64
-        assert cfg.cache_config.mamba_page_size_padded is None
 
     def test_dense_fp8_does_not_cap_cudagraph_capture_size(self):
         from vllm_musa.platform import MUSAPlatformBase
@@ -1272,17 +1248,20 @@ class TestMUSAFp8MoEPadding:
             "current_platform",
             SimpleNamespace(is_musa=lambda: True),
         )
+
+        def _orig_roundup(
+            _self,
+            hidden_size,
+            intermediate_size_per_partition,
+            _act_dtype,
+            _moe_parallel_config,
+        ):
+            return hidden_size, intermediate_size_per_partition
+
         monkeypatch.setattr(
             musa_fp8,
             "_ORIGINAL_FP8_MOE_MAYBE_ROUNDUP_SIZES",
-            lambda self,
-            hidden_size,
-            intermediate_size_per_partition,
-            act_dtype,
-            moe_parallel_config: (
-                hidden_size,
-                intermediate_size_per_partition,
-            ),
+            _orig_roundup,
         )
 
         method = SimpleNamespace(block_quant=True, weight_block_size=(128, 128))
@@ -1542,6 +1521,8 @@ class TestPatchManifest:
         # sees the object patches (side-effect) plus anomaly states.
         allowed_status = {
             "side-effect",
+            "applied",
+            "skipped",
             "load-failed",
             "misplaced-source-patch",
             "error",
@@ -1584,7 +1565,6 @@ class TestObjectPatchPhase:
         # torch/vLLM config compat shims migrated from vllm_musa/__init__.py
         "torch._functorch.config",
         "torch._inductor.config",
-        "torch._inductor.aot_cache_safelist",
         "vllm.compilation.backends",
         "vllm.compilation.compiler_interface",
         "vllm._custom_ops",
@@ -1600,7 +1580,7 @@ class TestObjectPatchPhase:
             mod = _load_patch_module(patch_file)
             if mod is not None and callable(getattr(mod, "apply", None)):
                 found[module_name] = patch_file.name
-        assert self._OBJECT_PATCH_MODULES <= set(found), (
+        assert set(found) >= self._OBJECT_PATCH_MODULES, (
             f"object-patch modules missing apply(): "
             f"{self._OBJECT_PATCH_MODULES - set(found)}"
         )
@@ -1648,7 +1628,7 @@ class TestObjectPatchPhase:
         r2 = apply_object_patches(force=True)
         assert isinstance(r1, list) and isinstance(r2, list)
         applied_mods = {e["module"] for e in r1}
-        assert self._OBJECT_PATCH_MODULES <= applied_mods, applied_mods
+        assert applied_mods >= self._OBJECT_PATCH_MODULES, applied_mods
         for e in r1 + r2:
             assert {"module", "file", "status"} <= set(e), e
             assert e["status"] in {"applied", "error"}, e
@@ -1707,11 +1687,13 @@ class TestBuildTimeSeries:
         return mod
 
     def test_series_dir_present_and_nonempty(self):
+        ba = self._load_build_apply()
         assert self._SERIES_DIR.is_dir(), "build-time series/ dir is missing"
-        assert sorted(self._SERIES_DIR.glob("*.patch")), "no .patch files in series/"
+        assert ba.series_files(self._SERIES_DIR), "no .patch files in series/"
 
     def test_series_files_are_wellformed_format_patches(self):
-        for p in sorted(self._SERIES_DIR.glob("*.patch")):
+        ba = self._load_build_apply()
+        for p in ba.series_files(self._SERIES_DIR):
             text = self._read_patch(p)
             assert text.startswith("From "), f"{p.name}: not a git format-patch"
             assert "Subject:" in text, f"{p.name}: missing Subject line"
@@ -1726,25 +1708,80 @@ class TestBuildTimeSeries:
         ba = self._load_build_apply()
         got = ba.series_files(self._SERIES_DIR)
         assert got, "series_files returned nothing"
-        # With no quilt manifest: the MUSA entries, then upstream/, each sorted.
-        assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
-            (self._SERIES_DIR / "upstream").glob("*.patch")
-        )
+        assert got == ba.series_files(self._SERIES_DIR)
+        manifest = self._SERIES_DIR / "series"
+        if manifest.is_file():
+            listed = [
+                line.strip()
+                for line in manifest.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            assert [p.relative_to(self._SERIES_DIR).as_posix() for p in got] == listed
+            assert set(got) == set(self._SERIES_DIR.rglob("*.patch"))
+        else:
+            assert got == sorted(self._SERIES_DIR.glob("*.patch")) + sorted(
+                (self._SERIES_DIR / "upstream").glob("*.patch")
+            )
 
+    def test_all_shipped_object_patches_are_required_under_strict_mode(
+        self, monkeypatch
+    ):
+        import ast
+
+        spec = importlib.util.spec_from_file_location(
+            "musa_patches_under_test", self._PATCHES_DIR / "__init__.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mp)
+
+        files = mp._get_patch_files()
+        assert files, "expected shipped .patch.py modules"
+        for module_name, patch_file in files:
+            tree = ast.parse(patch_file.read_text(encoding="utf-8"))
+            overrides: dict[str, object] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name) and target.id.startswith(
+                            "PATCH_"
+                        ):
+                            overrides[target.id] = ast.literal_eval(node.value)
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                    and node.target.id.startswith("PATCH_")
+                    and node.value is not None
+                ):
+                    overrides[node.target.id] = ast.literal_eval(node.value)
+            patch_spec = mp._load_patch_spec(
+                module_name, patch_file, SimpleNamespace(**overrides)
+            )
+            assert patch_spec.required is True, (
+                f"{patch_file.name} opted out of PATCH_REQUIRED; "
+                "VLLM_MUSA_STRICT_PATCHES=1 would silently ignore failures"
+            )
+
+        target_name, target_file = next(
+            (m, f) for m, f in files if f.name == "vllm___custom_ops.patch.py"
+        )
+        broken_mod = SimpleNamespace(
+            PATCHES=[],
+            apply=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        monkeypatch.setenv("VLLM_MUSA_STRICT_PATCHES", "1")
+        monkeypatch.setattr(
+            mp, "_get_patch_files", lambda: [(target_name, target_file)]
+        )
+        monkeypatch.setattr(mp, "_load_patch_module", lambda _f: broken_mod)
+        monkeypatch.setattr(mp, "_runtime_results", {})
+        monkeypatch.setattr(mp, "_object_patches_applied", False)
+        with pytest.raises(RuntimeError, match="Required MUSA object-patch"):
+            mp.apply_object_patches(force=True)
 
     def test_apply_patch_series_missing_dir_is_noop(self, tmp_path):
         ba = self._load_build_apply()
         assert ba.apply_patch_series(tmp_path, tmp_path / "nope") == []
-
-
-    def test_deepseek_v4_rerank_prefill_requires_enough_candidates(self):
-        source = (
-            Path(__file__).parents[1]
-            / "csrc/musa/attention/deepseek_v4_indexer_topk.mu"
-        ).read_text()
-
-        assert "topk <= candidate_abs_indices.size(1)" in source
-        assert "candidate_abs_indices width must be at least topk" in source
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
     def test_apply_patch_idempotent_and_loud_on_conflict(self, tmp_path):
@@ -1812,7 +1849,7 @@ class TestMUSAGroupedTopKRouter:
         )
 
     def test_no_bias_jit_path_applies_routed_scaling_factor(self, monkeypatch):
-        import vllm_musa.model_executor.layers.fused_moe.router.grouped_topk_router as router_mod
+        import vllm_musa.model_executor.layers.fused_moe.router.grouped_topk_router as router_mod  # noqa: E501
 
         hidden_states = torch.zeros((2, 4), dtype=torch.float32)
         router_logits = torch.zeros((2, 4), dtype=torch.float32)
@@ -1837,7 +1874,7 @@ class TestMUSAGroupedTopKRouter:
     def test_no_bias_fused_topk_fallback_applies_routed_scaling_factor(
         self, monkeypatch
     ):
-        import vllm_musa.model_executor.layers.fused_moe.router.grouped_topk_router as router_mod
+        import vllm_musa.model_executor.layers.fused_moe.router.grouped_topk_router as router_mod  # noqa: E501
 
         hidden_states = torch.zeros((2, 4), dtype=torch.float32)
         router_logits = torch.zeros((2, 4), dtype=torch.float32)

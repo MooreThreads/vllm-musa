@@ -35,6 +35,8 @@ def test_pins_exists_with_required_keys():
     assert pins.get("VLLM_TAG"), pins
     assert pins.get("VLLM_COMMIT"), pins
     assert pins.get("FLASHINFER_COMMIT"), pins
+    for key in ("DEEPSELECT_COMMIT",):
+        assert len(pins.get(key, "")) == 40, pins
 
 
 def test_pins_is_tracked_not_ignored():
@@ -54,6 +56,7 @@ def test_setup_py_reads_pins_not_literal():
         "_read_pins(" in src and '_PINS.get("VLLM_COMMIT", _PINS["VLLM_TAG"])' in src
     ), "setup.py must prefer VLLM_COMMIT from PINS"
     assert '_PINS["FLASHINFER_COMMIT"]' in src
+    assert '_PINS["DEEPSELECT_COMMIT"]' in src
     assert 'git_tag="v0.22.0"' not in src, "setup.py still hardcodes the vLLM tag"
 
 

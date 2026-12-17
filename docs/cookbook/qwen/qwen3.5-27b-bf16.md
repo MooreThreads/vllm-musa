@@ -18,13 +18,17 @@ BF16 dense-model recipe for two S5000 GPUs.
 | Maximum context | 7,168 tokens |
 | Maximum sequences | 64 |
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`Qwen/Qwen3.5-27B`](https://modelscope.cn/models/Qwen/Qwen3.5-27B) (ModelScope) @ 8ee5435f4c700c6d8d4bb69efbf2e60c46b3e23e |
+| Hardware | 2x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
+
 ## Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_DISABLE_COMPILE_CACHE=1
-export SAFETENSORS_FAST_GPU=1
 
 vllm serve /models/Qwen3.5-27B \
   --trust-remote-code \

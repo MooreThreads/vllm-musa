@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/ops/qsa.py
+
+Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa.py.patch
+---
+ vllm/models/qwen4_exp/nvidia/ops/qsa.py | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa.py b/vllm/models/qwen4_exp/nvidia/ops/qsa.py
+index 401048e02c..7cd87e6937 100644
+--- a/vllm/models/qwen4_exp/nvidia/ops/qsa.py
++++ b/vllm/models/qwen4_exp/nvidia/ops/qsa.py
+@@ -588,6 +588,10 @@ def _select_config(
+     num_tiles = triton.cdiv(num_columns, BLOCK_N)
+     # Never more splits than tiles, never empty.
+     num_splits = min(target_splits, num_tiles)
++    if current_platform.is_musa():
++        # Single-warp split-k reductions yield unnormalized attention outputs
++        # on MUSA; keep four warps as in the 0.28 enablement.
++        num_warps = 4
+     return BLOCK_N, num_warps, num_tiles, num_splits
+ 
+ 
+@@ -669,6 +673,12 @@ def qsa_sparse_paged_attention(
+ 
+     group_size = q.shape[1] // k_cache.shape[2]
+     block_m = triton.next_power_of_2(group_size)
++    # MUSA Triton lowers BLOCK_M == 8 to mthreads_wmma, whose slice-layout
++    # offset emission is unimplemented (assert in emitOffsetForSliceLayout).
++    # Pad only that tile to 16 so the dots take the mthreads_sqmma path;
++    # padded rows stay masked, so results are unchanged.
++    if block_m == 8:
++        block_m = 16
+     selection_width = logical_indices.shape[1] - 1  # trailing column is the count
+     block_n, partial_warps, num_tiles, num_splits = _select_config(
+         q.shape[0], k_cache.shape[2], use_prefill_config, selection_width, is_fp8
+@@ -774,6 +784,12 @@ def warmup_qsa_sparse_paged_attention(
+     num_kv_heads = key_cache.shape[2]
+     group_size = num_query_heads // num_kv_heads
+     block_m = triton.next_power_of_2(group_size)
++    # MUSA Triton lowers BLOCK_M == 8 to mthreads_wmma, whose slice-layout
++    # offset emission is unimplemented (assert in emitOffsetForSliceLayout).
++    # Pad only that tile to 16 so the dots take the mthreads_sqmma path;
++    # padded rows stay masked, so results are unchanged.
++    if block_m == 8:
++        block_m = 16
+ 
+     # Every config the dispatch can pick for this group size.
+     profiles = {

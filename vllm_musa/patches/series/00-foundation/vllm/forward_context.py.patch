@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/forward_context.py
+
+Musa-Series: 00-foundation/vllm/forward_context.py.patch
+---
+ vllm/forward_context.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/vllm/forward_context.py b/vllm/forward_context.py
+index 9ddc8e9255..23339ae5eb 100644
+--- a/vllm/forward_context.py
++++ b/vllm/forward_context.py
+@@ -55,6 +55,7 @@ class BatchDescriptor:
+     (like fused_moe_lora) whose grid size depends on num_active_loras
+     to be properly captured.
+     """
++    use_sparse_indexer_candidates: bool = True
+ 
+ 
+ def _compute_sp_num_tokens(

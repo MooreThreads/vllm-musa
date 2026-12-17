@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/config/attention.py
+
+Musa-Series: 01-components/vllm/config/attention.py.patch
+---
+ vllm/config/attention.py | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/vllm/config/attention.py b/vllm/config/attention.py
+index 67605f3c7e..13fb1bfea7 100644
+--- a/vllm/config/attention.py
++++ b/vllm/config/attention.py
+@@ -112,6 +112,22 @@ class AttentionConfig:
+     use_non_causal: bool = False
+     """Whether to use non-causal (bidirectional) attention."""
+ 
++    sparse_indexer_contiguous_prefill: bool = True
++    """Gather FP8 keys for contiguous scoring on eligible MUSA prefill chunks."""
++
++    sparse_indexer_adaptive_prefill_tiling: bool = True
++    """Tile contiguous ShardQ scores per request within the logits budget."""
++
++    sparse_indexer_reuse_prefill_schedule: bool = True
++    """On supported MUSA FP8 indexers, reuse the MATE paged scoring schedule
++    across layers of the same prefill forward pass."""
++
++    sparse_mla_head_major_output: bool = True
++    """Restore ShardQ prefill rows in V projection order on MUSA."""
++
++    sparse_mla_qkv_a_row_split: bool = True
++    """Split the Q/KV A projection by token row on eligible ShardQ prefills."""
++
+     sparse_mla_force_mqa: bool = False
+     """Force sparse MLA to use forward_mqa for all requests, including prefill.
+     When False (default), pure prefill batches use forward_mha when implemented.
+@@ -126,6 +142,15 @@ class AttentionConfig:
+     for a full-length request's context-parallel shard. If None, 5 when
+     `max_model_len` is at most 256K tokens, else 2."""
+ 
++    sparse_mla_pack_weights: bool = True
++    """Pack sparse MLA projection weights once at load time on supported MUSA models."""
++
++    sparse_mla_direct_v_up: bool = True
++    """Write the sparse MLA V projection directly to the output on supported MUSA models."""
++
++    sparse_mla_pack_decode_query: bool = True
++    """Fuse query concatenation and head padding for supported MUSA FP8 MLA decodes."""
++
+     flex_attn_block_m: int | None = None
+     """Triton kernel BLOCK_M tile size for flex attention.
+     Must be a power of 2 >= 16. If None and VLLM_BATCH_INVARIANT=1,

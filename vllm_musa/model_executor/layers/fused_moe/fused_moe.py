@@ -10,9 +10,7 @@ from functools import cache
 import torch
 from vllm import _custom_ops as ops
 from vllm.logger import init_logger
-from vllm.model_executor.layers.fused_moe.utils import (
-    moe_kernel_quantize_input,
-)
+from vllm.model_executor.layers.fused_moe.utils import moe_kernel_quantize_input
 from vllm.model_executor.layers.quantization.utils.mxfp4_utils import dequant_mxfp4
 from vllm.model_executor.layers.quantization.utils.mxfp6_utils import dequant_mxfp6
 from vllm.model_executor.layers.quantization.utils.ocp_mx_utils import OCP_MX_Scheme
@@ -255,7 +253,7 @@ def _maybe_record_deepseek_v4_moe_shape_inventory(
         return
 
     max_records = _env_int(_MOE_SHAPE_INVENTORY_MAX_RECORDS_ENV, 64)
-    if max_records >= 0 and _MOE_SHAPE_INVENTORY_RECORDS >= max_records:
+    if max_records >= 0 and max_records <= _MOE_SHAPE_INVENTORY_RECORDS:
         return
 
     try:
@@ -413,7 +411,7 @@ def _can_use_musa_fp8_moe_grouped_gemm(
     if K % unpermute_block != 0 or unpermute_block & (unpermute_block - 1) != 0:
         return False
     return (
-        K == hidden_states.size(1)
+        hidden_states.size(1) == K
         and w2.shape == (E, K, N // 2)
         and w1_scale.shape == (E, N // 128, K // 128)
         and w2_scale.shape == (E, K // 128, (N // 2) // 128)
@@ -491,7 +489,7 @@ def _can_use_moe_deepgemm_prefill(
         E in (256, 257)
         and N % 256 == 0
         and K % 128 == 0
-        and K == hidden_states.size(1)
+        and hidden_states.size(1) == K
         and w2.shape == (E, K, N // 2)
         and w1_scale.shape == (E, N // 128, K // 128)
         and w2_scale.shape == (E, K // 128, (N // 2) // 128)
@@ -560,7 +558,7 @@ def _can_use_moe_deepgemm_bf16_prefill(
         E in (256, 257)
         and N % 256 == 0
         and K % 128 == 0
-        and K == hidden_states.size(1)
+        and hidden_states.size(1) == K
         and w2.shape == (E, K, N // 2)
     )
 
@@ -965,6 +963,7 @@ def _moe_deepgemm_bf16_prefill_impl(
         get_mk_alignment_for_contiguous_layout,
         mk_alignment_scope,
     )
+
     from vllm_musa.jit_kernel.post_reorder import post_reorder_triton_kernel
     from vllm_musa.jit_kernel.tilelang.deep_gemm_contig_preprocess import (
         can_use_bf16_tilelang,
@@ -1454,7 +1453,14 @@ def _can_use_musa_fp8_block_moe_gemv(
     ):
         max_tokens = max(max_tokens, _NATIVE_FP8_BLOCK_MOE_GEMV_MAX_TOKENS)
     if hidden_states.dim() == 2 and _fp8_moe_mma_eligible(
-        hidden_states, w1, w2, w1_scale, w2_scale, topk_ids, block_shape, gemm1_clamp_limit
+        hidden_states,
+        w1,
+        w2,
+        w1_scale,
+        w2_scale,
+        topk_ids,
+        block_shape,
+        gemm1_clamp_limit,
     ):
         max_tokens = max(max_tokens, hidden_states.shape[0])
     if (
@@ -1499,9 +1505,7 @@ def _can_use_musa_fp8_block_moe_gemv(
     )
 
 
-_NATIVE_FP8_BLOCK_MOE_GEMV = (
-    os.environ.get("VLLM_MUSA_FP8_NATIVE_MOE_GEMV", "1") != "0"
-)
+_NATIVE_FP8_BLOCK_MOE_GEMV = os.environ.get("VLLM_MUSA_FP8_NATIVE_MOE_GEMV", "1") != "0"
 _NATIVE_FP8_BLOCK_MOE_GEMV_MAX_TOKENS = 8
 # The native path takes two more launches than the Triton GEMVs, which quantize
 # in-kernel; it wins from four tokens.
@@ -1534,8 +1538,6 @@ def _native_fp8_block_moe_gemv_supported(
     )
 
 
-
-
 def _fp8_moe_mma_eligible(
     hidden_states: torch.Tensor,
     w1: torch.Tensor,
@@ -1559,9 +1561,9 @@ def _fp8_moe_mma_eligible(
     from vllm_musa.kernels.fp8_moe_mma import MIN_TOKENS, fp8_moe_mma_supported
 
     routed_map = getattr(topk_ids, "musa_route_map", None) is not None
-    return (hidden_states.shape[0] >= MIN_TOKENS or routed_map) and fp8_moe_mma_supported(
-        hidden_states, w1, w2, w1_scale, w2_scale, topk_ids
-    )
+    return (
+        hidden_states.shape[0] >= MIN_TOKENS or routed_map
+    ) and fp8_moe_mma_supported(hidden_states, w1, w2, w1_scale, w2_scale, topk_ids)
 
 
 def _musa_fp8_block_moe_gemv(
@@ -1596,7 +1598,14 @@ def _musa_fp8_block_moe_gemv(
     expert_ids = topk_ids.reshape(-1).contiguous()
 
     if _fp8_moe_mma_eligible(
-        hidden_states, w1, w2, w1_scale, w2_scale, topk_ids, block_shape, gemm1_clamp_limit
+        hidden_states,
+        w1,
+        w2,
+        w1_scale,
+        w2_scale,
+        topk_ids,
+        block_shape,
+        gemm1_clamp_limit,
     ):
         from vllm_musa.kernels.fp8_moe_mma import fp8_moe_mma
 
@@ -1905,9 +1914,7 @@ def _supports_quant_scheme(
     else:
         is_rocm_on_gfx9 = False
     # ==================== MUSA ADAPTATION ====================
-    device_supports_fp8 = is_rocm_on_gfx9 or (
-        p.is_musa() and p.has_device_capability((3, 1))
-    )
+    device_supports_fp8 = is_rocm_on_gfx9 or (p.is_musa() and p.supports_fp8())
     # ========================== END ==========================
     if not device_supports_fp8:
         return (weight_key, activation_key) == (None, None)
@@ -1969,15 +1976,15 @@ def fused_experts_impl(
             "w_mxfp6_e3m2_a_mxfp6_e3m2",
             "w_mxfp6_e2m3_a_mxfp6_e2m3",
         }:
-            assert (
-                hidden_states.size(1) == (w1.size(2) * 4) // 3
-            ), "hidden size mismatch"
+            assert hidden_states.size(1) == (w1.size(2) * 4) // 3, (
+                "hidden size mismatch"
+            )
         else:
             raise NotImplementedError(f"Unsupported ocp_mx_scheme={ocp_mx_scheme}")
     else:
-        assert hidden_states.size(1) == w1.size(
-            2
-        ), f"Hidden size mismatch {hidden_states.size(1)} != {w1.size(2)}"
+        assert hidden_states.size(1) == w1.size(2), (
+            f"Hidden size mismatch {hidden_states.size(1)} != {w1.size(2)}"
+        )
 
     assert topk_weights.size() == topk_ids.size(), "topk shape mismatch"
     assert hidden_states.is_contiguous(), "Hidden_states must be contiguous"
@@ -2751,7 +2758,7 @@ def _musa_fused_experts_impl_dispatch(
         )
 
 
-_upstream_fused_moe.fused_experts_impl = _musa_fused_experts_impl_dispatch
+_HOOKS_INSTALLED = False
 
 
 def _patch_triton_experts_quant_scheme() -> None:
@@ -2769,6 +2776,9 @@ def _patch_triton_experts_quant_scheme() -> None:
         )
         return
 
+    if getattr(TritonExperts._supports_quant_scheme, "_musa_patched", False):
+        return
+
     upstream_supports_quant_scheme = TritonExperts._supports_quant_scheme
 
     def supports_quant_scheme(weight_key, activation_key) -> bool:
@@ -2778,8 +2788,16 @@ def _patch_triton_experts_quant_scheme() -> None:
             weight_key, activation_key
         ) or _supports_quant_scheme(weight_key, activation_key)
 
+    supports_quant_scheme._musa_patched = True  # type: ignore[attr-defined]
     TritonExperts._supports_quant_scheme = staticmethod(supports_quant_scheme)
 
 
-# Keep the upstream quant keys and extend them with MUSA's supported keys.
-_patch_triton_experts_quant_scheme()
+def install_hooks() -> None:
+    """Install MUSA fused-MoE dispatch and TritonExperts quant-scheme hooks."""
+    global _HOOKS_INSTALLED
+    if _HOOKS_INSTALLED:
+        return
+    _upstream_fused_moe.fused_experts_impl = _musa_fused_experts_impl_dispatch
+    # Keep the upstream quant keys and extend them with MUSA's supported keys.
+    _patch_triton_experts_quant_scheme()
+    _HOOKS_INSTALLED = True

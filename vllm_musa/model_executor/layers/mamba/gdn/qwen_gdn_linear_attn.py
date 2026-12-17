@@ -4,18 +4,26 @@
 from __future__ import annotations
 
 import bisect
-import inspect
 import os
 from typing import Any
 
 import torch
+import torch.nn.functional as F
+import vllm.envs as envs
 from mate.gdn_decode import gated_delta_rule_decode
 from mate.gdn_prefill import chunk_gated_delta_rule
-from vllm.config import CUDAGraphMode
+from vllm.config import (
+    CUDAGraphMode,
+    get_current_vllm_config,  # noqa: F401
+)
 from vllm.forward_context import get_forward_context
 from vllm.logger import init_logger
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
     QwenGatedDeltaNetAttention,
+)
+from vllm.utils.torch_utils import (
+    _encode_layer_name,
+    direct_register_custom_op,
 )
 
 from vllm_musa.optimization_contract import (
@@ -32,15 +40,25 @@ logger = init_logger(__name__)
 _GDN_DUAL_STREAM_TOKEN_THRESHOLD = 1024
 _GDN_INPUT_PROJECTION_STREAMS: dict[int, Any] = {}
 
-_MATE_GDN_PREFILL_HAS_OUTPUT = (
-    "output" in inspect.signature(chunk_gated_delta_rule).parameters
-)
-_MATE_GDN_PREFILL_HAS_IS_LOG_SPACE = (
-    "is_log_space" in inspect.signature(chunk_gated_delta_rule).parameters
-)
-_MATE_GDN_DECODE_HAS_OUTPUT = (
-    "output" in inspect.signature(gated_delta_rule_decode).parameters
-)
+
+def _mate_state_pool_zero_copy(state: torch.Tensor) -> bool:
+    """Whether mate can read and update this VK state pool in place.
+
+    Mirrors ``mate.gdn_decode._can_use_state_without_copy``: dense per-block
+    layout with a 16-byte aligned page stride and base address. Padded page
+    strides (packed conv/SSM cache) qualify; exotic layouts must be copied.
+    """
+    if state.dim() != 4 or state.dtype not in (torch.float32, torch.bfloat16):
+        return False
+    if state.is_contiguous():
+        return True
+    _, heads, dim_v, dim_k = state.shape
+    return (
+        state.stride()[1:] == (dim_v * dim_k, dim_k, 1)
+        and state.stride(0) >= heads * dim_v * dim_k
+        and state.stride(0) * state.element_size() % 16 == 0
+        and state.data_ptr() % 16 == 0
+    )
 
 
 def _log_once(method_name: str, message: str, *args) -> None:
@@ -142,7 +160,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             gqa_interleaved_layout,
             reduce_results=reduce_results,
         )
-        # Keep the legacy decode kernels opt-in outside the Next-80B contract.
+        # These v0.28 fast paths can hang with the v0.30 GDN metadata and
+        # torch 2.11/MUSA 5.2. Keep them available for targeted validation,
+        # while using the verified functional paths by default.
         self._musa_enable_tilelang_causal_conv = (
             os.environ.get("VLLM_MUSA_ENABLE_TILELANG_CAUSAL_CONV") == "1"
         )
@@ -150,28 +170,180 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             self.enable_packed_recurrent_decode
             and os.environ.get("VLLM_MUSA_ENABLE_PACKED_RECURRENT_DECODE") == "1"
         )
-        contract = resolve_optimization_contract(vllm_config)
-        self._musa_optimization_contract = contract
-        next_decode = OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE
-        self._musa_next_80b_decode = contract.supports(next_decode)
-        override = os.environ.get("VLLM_MUSA_ENABLE_MATE_GDN_DECODE")
-        if self._musa_next_80b_decode:
-            self._musa_enable_mate_gdn_decode = (
-                override in (None, "1")
-                and contract.prefers(next_decode)
-                and _MATE_GDN_DECODE_HAS_OUTPUT
-                and contract.prefers(OptimizationFeature.HYBRID_SEPARATE_MAMBA_POOL)
-                and not self._musa_enable_tilelang_causal_conv
-                and not self.enable_packed_recurrent_decode
-                and matches_qwen3_next_80b_gdn_layer(
-                    vllm_config, self, gqa_interleaved_layout=gqa_interleaved_layout
-                )
+        self._musa_optimization_contract = resolve_optimization_contract(vllm_config)
+        self._musa_next_80b_decode = (
+            self._musa_optimization_contract.prefers(
+                OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE
             )
-        else:
-            self._musa_enable_mate_gdn_decode = override == "1"
+            and not self._musa_enable_tilelang_causal_conv
+            and not self.enable_packed_recurrent_decode
+            and matches_qwen3_next_80b_gdn_layer(
+                vllm_config, self, gqa_interleaved_layout=gqa_interleaved_layout
+            )
+        )
         compilation_config = vllm_config.compilation_config
         self._gdn_cudagraph_capture_sizes = tuple(
             compilation_config.cudagraph_capture_sizes or ()
+        )
+        self._lora_enabled = vllm_config.lora_config is not None
+        self._packed_qkvzba_weight: torch.Tensor | None = None
+
+    def process_weights_after_loading(self, act_dtype: torch.dtype) -> None:
+        del act_dtype
+        existing = self._packed_qkvzba_weight
+        if os.environ.get("MUSA_GDN_PACKED_PROJ", "1") == "0":
+            self._packed_qkvzba_weight = None
+            _log_once(
+                "debug",
+                "GDN packed input projection disabled via MUSA_GDN_PACKED_PROJ=0.",
+            )
+            return
+        if (
+            self.gqa_interleaved_layout
+            or getattr(self, "disable_tp_for_ba_proj", False)
+            or getattr(self, "_lora_enabled", False)
+            or envs.VLLM_BATCH_INVARIANT
+        ):
+            self._packed_qkvzba_weight = None
+            _log_once(
+                "debug",
+                "Skipping GDN packed input projection "
+                "(interleaved=%s, disable_tp_ba=%s, lora=%s, batch_invariant=%s).",
+                self.gqa_interleaved_layout,
+                getattr(self, "disable_tp_for_ba_proj", False),
+                getattr(self, "_lora_enabled", False),
+                envs.VLLM_BATCH_INVARIANT,
+            )
+            return
+
+        from vllm.model_executor.layers.linear import (
+            MergedColumnParallelLinear,
+            UnquantizedLinearMethod,
+        )
+
+        qkvz_proj = getattr(self, "in_proj_qkvz", None)
+        ba_proj = getattr(self, "in_proj_ba", None)
+        if (
+            type(qkvz_proj) is not MergedColumnParallelLinear
+            or type(ba_proj) is not MergedColumnParallelLinear
+            or type(qkvz_proj.quant_method) is not UnquantizedLinearMethod
+            or type(ba_proj.quant_method) is not UnquantizedLinearMethod
+            or getattr(qkvz_proj, "bias", None) is not None
+            or getattr(ba_proj, "bias", None) is not None
+        ):
+            self._packed_qkvzba_weight = None
+            return
+
+        qkvz_w = getattr(qkvz_proj, "weight", None)
+        ba_w = getattr(ba_proj, "weight", None)
+        expected_qkvz = (self.key_dim * 2 + self.value_dim * 2) // self.tp_size
+        expected_ba = (self.num_v_heads * 2) // self.tp_size
+        if (
+            not isinstance(qkvz_w, torch.Tensor)
+            or not isinstance(ba_w, torch.Tensor)
+            or qkvz_w.ndim != 2
+            or ba_w.ndim != 2
+            or qkvz_w.dtype not in (torch.bfloat16, torch.float16)
+            or ba_w.dtype != qkvz_w.dtype
+            or qkvz_w.device != ba_w.device
+            or qkvz_w.device.type != "musa"
+            or qkvz_w.shape != (expected_qkvz, self.hidden_size)
+            or ba_w.shape != (expected_ba, self.hidden_size)
+            or (expected_ba * ba_w.element_size()) % 16 != 0
+        ):
+            self._packed_qkvzba_weight = None
+            return
+
+        packed_shape = (expected_qkvz + expected_ba, self.hidden_size)
+        if (
+            isinstance(existing, torch.Tensor)
+            and existing.shape == packed_shape
+            and existing.dtype == qkvz_w.dtype
+            and existing.device == qkvz_w.device
+            and existing.is_contiguous()
+        ):
+            # MUSA: update existing storage in place so online weight reload
+            # preserves the tensor address bound in captured CUDA graphs.
+            qkvz_slice = existing[:expected_qkvz]
+            ba_slice = existing[expected_qkvz:]
+            if (
+                qkvz_w.data.data_ptr() != qkvz_slice.data_ptr()
+                or qkvz_w.data.stride() != qkvz_slice.stride()
+            ):
+                qkvz_slice.copy_(qkvz_w.data)
+                qkvz_w.data = qkvz_slice
+            if (
+                ba_w.data.data_ptr() != ba_slice.data_ptr()
+                or ba_w.data.stride() != ba_slice.stride()
+            ):
+                ba_slice.copy_(ba_w.data)
+                ba_w.data = ba_slice
+            return
+
+        packed = torch.cat((qkvz_w.data, ba_w.data), dim=0).contiguous()
+        qkvz_w.data = packed[:expected_qkvz]
+        ba_w.data = packed[expected_qkvz:]
+        self._packed_qkvzba_weight = packed
+        _log_once("info", "Using packed single-GEMM Qwen GDN input projection.")
+
+    def _get_fp8_dual_stream_params(
+        self,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, bool] | None:
+        if (
+            os.environ.get("MUSA_GDN_OPAQUE_DUAL_STREAM", "1") == "0"
+            or getattr(self, "_lora_enabled", False)
+            or envs.VLLM_BATCH_INVARIANT
+        ):
+            return None
+
+        from vllm.model_executor.layers.linear import (
+            MergedColumnParallelLinear,
+            UnquantizedLinearMethod,
+        )
+
+        from vllm_musa.model_executor.kernels.linear.scaled_mm.deep_gemm import (
+            MUSADeepGemmFp8BlockScaledMMKernel,
+        )
+
+        qkvz_proj = getattr(self, "in_proj_qkvz", None)
+        ba_proj = getattr(self, "in_proj_ba", None)
+        if (
+            type(qkvz_proj) is not MergedColumnParallelLinear
+            or type(ba_proj) is not MergedColumnParallelLinear
+            or getattr(qkvz_proj, "bias", None) is not None
+            or getattr(ba_proj, "bias", None) is not None
+            or type(getattr(ba_proj, "quant_method", None))
+            is not UnquantizedLinearMethod
+        ):
+            return None
+
+        fp8_kernel = getattr(
+            getattr(qkvz_proj, "quant_method", None), "fp8_linear", None
+        )
+        if not isinstance(fp8_kernel, MUSADeepGemmFp8BlockScaledMMKernel):
+            return None
+
+        params = fp8_kernel._get_layer_params(qkvz_proj)
+        qkvz_w = params.weight
+        qkvz_ws = (
+            params.weight_scale_inv
+            if params.weight_scale_inv is not None
+            else params.weight_scale
+        )
+        ba_w = getattr(ba_proj, "weight", None)
+        if (
+            not isinstance(qkvz_w, torch.Tensor)
+            or not isinstance(qkvz_ws, torch.Tensor)
+            or not isinstance(ba_w, torch.Tensor)
+            or ba_w.ndim != 2
+        ):
+            return None
+        return (
+            qkvz_w,
+            qkvz_ws,
+            ba_w,
+            int(fp8_kernel.weight_group_shape.col),
+            bool(fp8_kernel.use_deep_gemm_e8m0),
         )
 
     def _forward_input_projections(
@@ -233,32 +405,62 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         if self.gqa_interleaved_layout:
             return super().forward_cuda(hidden_states)
 
-        from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
-            _encode_layer_name,
-        )
-
         num_tokens = hidden_states.size(0)
-        mixed_qkvz, ba = self._forward_input_projections(hidden_states)
-
         qkv_size = (self.key_dim * 2 + self.value_dim) // self.tp_size
-        mixed_qkv = mixed_qkvz[:, :qkv_size]
+        packed_weight = getattr(self, "_packed_qkvzba_weight", None)
 
-        if getattr(self, "disable_tp_for_ba_proj", False) and self.tp_size > 1:
-            z = mixed_qkvz[:, qkv_size:].reshape(num_tokens, -1, self.head_v_dim)
-            b, a = self.split_ba(ba)
-            b = b.contiguous()
-            a = a.contiguous()
-        else:
-            from vllm_musa.jit_kernel.tilelang.gdn_fused_proj import fused_zba
+        if (
+            packed_weight is not None
+            and packed_weight.device == hidden_states.device
+            and not envs.VLLM_BATCH_INVARIANT
+        ):
+            from vllm_musa.jit_kernel.tilelang.gdn_fused_proj import fused_zba_packed
 
-            z, b, a = fused_zba(
-                mixed_qkvz,
-                ba,
+            mixed_qkvzba = F.linear(hidden_states, packed_weight)
+            mixed_qkv = mixed_qkvzba[:, :qkv_size]
+            z, b, a = fused_zba_packed(
+                mixed_qkvzba,
                 self.num_k_heads // self.tp_size,
                 self.num_v_heads // self.tp_size,
                 self.head_k_dim,
                 self.head_v_dim,
             )
+        else:
+            fp8_dual_params = self._get_fp8_dual_stream_params()
+            if (
+                fp8_dual_params is not None
+                and fp8_dual_params[0].device == hidden_states.device
+            ):
+                qkvz_w, qkvz_ws, ba_w, group_size, use_e8m0 = fp8_dual_params
+                mixed_qkvz, ba = torch.ops.vllm.musa_gdn_fp8_qkvz_bf16_ba_proj(
+                    hidden_states,
+                    qkvz_w,
+                    qkvz_ws,
+                    ba_w,
+                    group_size,
+                    use_e8m0,
+                )
+            else:
+                mixed_qkvz, ba = self._forward_input_projections(hidden_states)
+
+            mixed_qkv = mixed_qkvz[:, :qkv_size]
+
+            if getattr(self, "disable_tp_for_ba_proj", False) and self.tp_size > 1:
+                z = mixed_qkvz[:, qkv_size:].reshape(num_tokens, -1, self.head_v_dim)
+                b, a = self.split_ba(ba)
+                b = b.contiguous()
+                a = a.contiguous()
+            else:
+                from vllm_musa.jit_kernel.tilelang.gdn_fused_proj import fused_zba
+
+                z, b, a = fused_zba(
+                    mixed_qkvz,
+                    ba,
+                    self.num_k_heads // self.tp_size,
+                    self.num_v_heads // self.tp_size,
+                    self.head_k_dim,
+                    self.head_v_dim,
+                )
 
         core_attn_out = _allocate_gdn_output(
             (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
@@ -318,8 +520,6 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         core_attn_out: torch.Tensor,
         attn_metadata,
     ) -> bool:
-        if not self._musa_enable_mate_gdn_decode:
-            return False
         if (
             attn_metadata.spec_sequence_masks is not None
             or attn_metadata.num_decodes <= 0
@@ -358,6 +558,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         if self._musa_next_80b_decode and not (
             attn_metadata.num_decodes == num_decode_tokens
             and state_indices.dtype == torch.int32
+            and _mate_state_pool_zero_copy(ssm_state)
             and ssm_state.dtype == self.A_log.dtype == torch.float32
             and conv_state.dtype in (torch.bfloat16, torch.float32)
             and self.dt_bias.dtype in (torch.bfloat16, torch.float32)
@@ -377,6 +578,12 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         ):
             return False
 
+        # The convolution skips block 0; only MATE needs negative null slots.
+        vk_indices = (
+            _next_80b_vk_indices(non_spec_state_indices_tensor, num_decode_tokens)
+            if self._musa_next_80b_decode
+            else state_indices
+        )
         conv_weights = self.conv1d.weight.view(
             self.conv1d.weight.size(0),
             self.conv1d.weight.size(2),
@@ -385,7 +592,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         # and casts the result back.  The MUSA kernel accepts those dtypes
         # directly; keep the upstream path as a structural fallback.
         mixed_qkv_tilelang = None
-        if self._musa_enable_tilelang_causal_conv:
+        if getattr(self, "_musa_enable_tilelang_causal_conv", False):
             mixed_qkv_tilelang = musa_tilelang_causal_conv1d_update(
                 mixed_qkv,
                 conv_state,
@@ -406,7 +613,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 self.conv1d.bias,
                 self.activation,
                 conv_state_indices=state_indices,
-                validate_data=self._musa_next_80b_decode,
+                validate_data=False,
             )
         else:
             mixed_qkv = mixed_qkv_tilelang
@@ -420,29 +627,17 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         key = _k.unflatten(-1, (-1, self.head_k_dim)).unsqueeze(1)
         value = _v.unflatten(-1, (-1, self.head_v_dim)).unsqueeze(1)
 
-        # MATE updates a separate contiguous pool in place. Shared paged pools
-        # require gathering and scattering only the active states.
         if ssm_state.dtype == torch.float32:
             try:
-                _musa_sep = self._musa_optimization_contract.prefers(
-                    OptimizationFeature.HYBRID_SEPARATE_MAMBA_POOL
-                )
-                # MUSA: write the mate decode output straight into the
-                # preallocated core_attn_out buffer (bf16) to skip a per-layer copy.
                 _out_view = core_attn_out[:num_decode_tokens].view(
                     num_decode_tokens,
                     1,
                     self.num_v_heads // self.tp_size,
                     self.head_v_dim,
                 )
-                if _musa_sep and ssm_state.is_contiguous():
-                    # MUSA: separate contiguous mamba pool -> mate decodes in
-                    # place (block b at b*state_numel); no gather/scatter copy.
+                if _mate_state_pool_zero_copy(ssm_state):
                     if self._musa_next_80b_decode:
-                        state_indices = _next_80b_vk_indices(
-                            non_spec_state_indices_tensor, num_decode_tokens
-                        )
-                        # MATE promotes BF16 bias; read live parameters after reloads.
+                        # Read the live weights even after an in-place BF16 reload.
                         a_log, dt_bias = self.A_log, self.dt_bias
                     else:
                         a_log = self._gdn_A_log_f32()
@@ -453,7 +648,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                         "v": value,
                         "state": ssm_state,
                         "state_layout": "VK",
-                        "state_indices": state_indices,
+                        "state_indices": vk_indices,
                         "scale": self.head_k_dim**-0.5,
                         "A_log": a_log,
                         "a": a.view(num_decode_tokens, 1, -1),
@@ -461,13 +656,12 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                         "b": b.view(num_decode_tokens, 1, -1),
                         "disable_state_update": False,
                         "use_qk_l2norm": True,
+                        "output": _out_view,
                     }
-                    if _MATE_GDN_DECODE_HAS_OUTPUT:
-                        mate_kwargs["output"] = _out_view
-                    output, _ = gated_delta_rule_decode(**mate_kwargs)
+                    gated_delta_rule_decode(**mate_kwargs)
                     _log_once(
                         "info",
-                        "MUSA GDN mate in-place decode active (separate pool)",
+                        "Using MATE GDN decode kernel (zero-copy state pool).",
                     )
                 else:
                     active_state = ssm_state[state_indices]
@@ -484,21 +678,14 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                         "b": b.view(num_decode_tokens, 1, -1),
                         "disable_state_update": False,
                         "use_qk_l2norm": True,
+                        "output": _out_view,
                     }
-                    if _MATE_GDN_DECODE_HAS_OUTPUT:
-                        mate_kwargs["output"] = _out_view
-                    output, updated_state = gated_delta_rule_decode(**mate_kwargs)
+                    _, updated_state = gated_delta_rule_decode(**mate_kwargs)
                     ssm_state[state_indices] = updated_state
-                if not _MATE_GDN_DECODE_HAS_OUTPUT:
-                    core_attn_out[:num_decode_tokens] = output.view(
-                        num_decode_tokens,
-                        self.num_v_heads // self.tp_size,
-                        self.head_v_dim,
-                    )
                 return True
             except Exception as e:
                 if self._musa_next_80b_decode:
-                    # An in-place update may already have mutated the VK pool.
+                    # The kernel may already have updated the shared state in place.
                     raise
                 _log_once(
                     "warning",
@@ -558,15 +745,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             from vllm_musa.jit_kernel.fused_gdn_gating import fused_gdn_gating
 
             g, beta = fused_gdn_gating(self.A_log, a_non_spec, b_non_spec, self.dt_bias)
-            if not _MATE_GDN_PREFILL_HAS_IS_LOG_SPACE:
-                # Exp-space fallback for pre-is_log_space mate; clamp away from
-                # exact zero to avoid MATE NaNs on long prefills.
-                g = torch.exp(g).clamp_min(1e-30)
 
             state_indices = non_spec_state_indices_tensor.to(torch.int64)
-            initial_state = ssm_state[state_indices].to(torch.float32)
-            if has_initial_state is not None:
-                initial_state[~has_initial_state, ...] = 0
+            pool_direct = _mate_state_pool_zero_copy(ssm_state)
             # mate compiles the GDN kernel against this dtype; int32 indexing is
             # cheaper and the offsets are bounded by the per-forward token cap.
             cu_seqlens = non_spec_query_start_loc.to(torch.int32)
@@ -578,21 +759,37 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 "g": g,
                 "beta": beta,
                 "scale": None,
-                "initial_state": initial_state,
                 "output_final_state": True,
                 "cu_seqlens": cu_seqlens,
                 "use_qk_l2norm_in_kernel": True,
+                "is_log_space": True,
             }
-            if _MATE_GDN_PREFILL_HAS_IS_LOG_SPACE:
-                mate_kwargs["is_log_space"] = True
+            if pool_direct:
+                # MUSA: hand mate the state pool + slot mapping so the prefill
+                # kernel updates the paged state in place (no gather/scatter).
+                mate_kwargs["initial_state"] = ssm_state
+                mate_kwargs["output_state"] = ssm_state
+                mate_kwargs["state_indices"] = state_indices
+                _log_once(
+                    "info",
+                    "Using MATE GDN prefill kernel (zero-copy state pool).",
+                )
+                if has_initial_state is not None:
+                    mate_kwargs["has_initial_state"] = has_initial_state
+            else:
+                initial_state = ssm_state[state_indices].to(torch.float32)
+                if has_initial_state is not None:
+                    initial_state[~has_initial_state, ...] = 0
+                mate_kwargs["initial_state"] = initial_state
 
             # Let mate write straight into the caller's buffer instead of
             # producing a temporary that is then copied into it.
-            if out is not None and _MATE_GDN_PREFILL_HAS_OUTPUT:
+            if out is not None:
                 mate_kwargs["output"] = out
 
             output, final_state = chunk_gated_delta_rule(**mate_kwargs)
-            ssm_state.index_copy_(0, state_indices, final_state.to(ssm_state.dtype))
+            if not pool_direct:
+                ssm_state.index_copy_(0, state_indices, final_state.to(ssm_state.dtype))
             return output.unsqueeze(0)
         except Exception as e:
             _log_once(
@@ -739,9 +936,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         # With no spec-decode branch the mate output IS the destination, so hand the
         # buffer down and let the kernel write it.
         mate_out = (
-            core_attn_out[:num_actual_tokens]
-            if (core_attn_out_spec is None and _MATE_GDN_PREFILL_HAS_OUTPUT)
-            else None
+            core_attn_out[:num_actual_tokens] if core_attn_out_spec is None else None
         )
         core_attn_out_non_spec = self._try_mate_prefill(
             mixed_qkv_non_spec,
@@ -791,9 +986,83 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             core_attn_out[:num_actual_tokens] = core_attn_out_non_spec.squeeze(0)
 
 
+def _musa_gdn_fp8_qkvz_bf16_ba_proj_impl(
+    hidden_states: torch.Tensor,
+    qkvz_weight: torch.Tensor,
+    qkvz_weight_scale: torch.Tensor,
+    ba_weight: torch.Tensor,
+    group_size: int,
+    use_deep_gemm_e8m0: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    from vllm_musa.model_executor.kernels.linear.scaled_mm.deep_gemm import run_deepgemm
+
+    num_tokens = hidden_states.size(0)
+    h2d = hidden_states.view(-1, hidden_states.size(-1))
+    if 0 < num_tokens < _GDN_DUAL_STREAM_TOKEN_THRESHOLD:
+        is_capturing = _is_current_stream_capturing()
+        alt_stream = _get_gdn_input_projection_stream(create=not is_capturing)
+        if alt_stream is not None and is_capturing:
+            current_stream = torch.musa.current_stream(device=hidden_states.device)
+            ba = torch.empty(
+                (num_tokens, ba_weight.size(0)),
+                dtype=ba_weight.dtype,
+                device=hidden_states.device,
+            )
+            alt_stream.wait_stream(current_stream)
+            mixed_qkvz = run_deepgemm(
+                h2d,
+                qkvz_weight,
+                qkvz_weight_scale,
+                group_size,
+                use_deep_gemm_e8m0,
+            )
+            with torch.musa.stream(alt_stream):
+                torch.mm(h2d, ba_weight.t(), out=ba)
+            current_stream.wait_stream(alt_stream)
+            return mixed_qkvz, ba
+
+    mixed_qkvz = run_deepgemm(
+        h2d,
+        qkvz_weight,
+        qkvz_weight_scale,
+        group_size,
+        use_deep_gemm_e8m0,
+    )
+    ba = F.linear(h2d, ba_weight)
+    return mixed_qkvz, ba
+
+
+def _musa_gdn_fp8_qkvz_bf16_ba_proj_fake(
+    hidden_states: torch.Tensor,
+    qkvz_weight: torch.Tensor,
+    qkvz_weight_scale: torch.Tensor,
+    ba_weight: torch.Tensor,
+    group_size: int,
+    use_deep_gemm_e8m0: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    del qkvz_weight_scale, group_size, use_deep_gemm_e8m0
+    num_tokens = hidden_states.size(0)
+    return (
+        hidden_states.new_empty(
+            (num_tokens, qkvz_weight.size(0)),
+            dtype=torch.bfloat16,
+        ),
+        hidden_states.new_empty(
+            (num_tokens, ba_weight.size(0)),
+            dtype=ba_weight.dtype,
+        ),
+    )
+
+
+direct_register_custom_op(
+    op_name="musa_gdn_fp8_qkvz_bf16_ba_proj",
+    op_func=_musa_gdn_fp8_qkvz_bf16_ba_proj_impl,
+    fake_impl=_musa_gdn_fp8_qkvz_bf16_ba_proj_fake,
+)
+
+
 logger.info(
-    "Registered MusaQwenGatedDeltaNetAttention as the Qwen3.5 GDN OOT "
-    "pluggable layer."
+    "Registered MusaQwenGatedDeltaNetAttention as the Qwen3.5 GDN OOT pluggable layer."
 )
 
 

@@ -23,6 +23,7 @@ tokens. This recipe covers two deployment shapes:
 | Setting | Single node | 1P1D prefill | 1P1D decode |
 |---|---|---|---|
 | Hardware | 8x S5000 | 8x S5000 | 8x S5000 |
+| Precision | FP8 | FP8 | FP8 |
 | Tensor parallelism | TP8 | TP8 | TP8 |
 | Attention backend | FlashMLA | FlashMLA | FlashMLA |
 | KV cache | FP8 | FP8 | FP8 |
@@ -36,7 +37,6 @@ tokens. This recipe covers two deployment shapes:
 
 ## Prerequisites
 
-- vLLM-MUSA v0.28.0-dev with its patched vLLM installed.
 - Eight S5000 GPUs per node: one node for the single-node profile, two nodes
   for 1P1D.
 - The checkpoint at the same path on every node. The commands read it from
@@ -52,10 +52,16 @@ tokens. This recipe covers two deployment shapes:
 Common environment for every vLLM process in this recipe:
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
 export MODEL_PATH=/models/DeepSeek-V4-Flash-0731-FP8-mt
 ```
+
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`MooreThreads/DeepSeek-V4-Flash-0731-FP8-mt`](https://modelscope.cn/models/MooreThreads/DeepSeek-V4-Flash-0731-FP8-mt) (ModelScope) @ 28667fb3a4acf15baf1084051ac157b8f234ba7a |
+| Hardware | 8x S5000 per node |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 
 ## Single node
 
@@ -192,7 +198,6 @@ vllm serve "${MODEL_PATH}" \
   --speculative-config '{"method":"dspark","num_speculative_tokens":4}' \
   --compilation-config '{"mode":"NONE","cudagraph_mode":"NONE"}' \
   --async-scheduling \
-  --disable-log-stats \
   --hf-overrides '{"expert_dtype":"fp8"}' \
   --kv-transfer-config '{"kv_connector":"MultiConnector","kv_role":"kv_producer","kv_connector_extra_config":{"connectors":[{"kv_connector":"MooncakeConnector","kv_role":"kv_producer"},{"kv_connector":"MooncakeStoreConnector","kv_role":"kv_both"}]}}'
 ```

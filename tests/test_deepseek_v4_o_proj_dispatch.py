@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-
 MODULE_PATH = (
     Path(__file__).resolve().parents[1]
     / "vllm_musa"
@@ -11,8 +10,19 @@ MODULE_PATH = (
     / "fp8_einsum.py"
 )
 GEMV_PATH = Path(__file__).resolve().parents[1] / "csrc" / "musa" / "gemv.mu"
-CUSTOM_OPS_PATH = (
-    Path(__file__).resolve().parents[1] / "vllm_musa" / "_custom_ops.py"
+CUSTOM_OPS_PATH = Path(__file__).resolve().parents[1] / "vllm_musa" / "_custom_ops.py"
+INV_ROPE_PATCH_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "vllm_musa"
+    / "patches"
+    / "series"
+    / "02-models"
+    / "vllm"
+    / "models"
+    / "deepseek_v4"
+    / "common"
+    / "ops"
+    / "fused_inv_rope_fp8_quant.py.patch"
 )
 
 
@@ -28,8 +38,7 @@ def test_o_proj_uses_fixed_deepgemm_threshold() -> None:
         for node in tree.body
         if isinstance(node, ast.Assign)
         and any(
-            isinstance(target, ast.Name)
-            and target.id == "_DEEPGEMM_MIN_TOKENS"
+            isinstance(target, ast.Name) and target.id == "_DEEPGEMM_MIN_TOKENS"
             for target in node.targets
         )
     )
@@ -148,3 +157,8 @@ def test_musa_fused_gemv_accepts_caller_owned_fp8_output() -> None:
     )
     assert isinstance(native_call.args[2], ast.Name)
     assert native_call.args[2].id == "output"
+
+
+def test_musa_fused_inv_rope_patch_gates_native_fp8_op_on_quantize() -> None:
+    patch_text = INV_ROPE_PATCH_PATH.read_text(encoding="utf-8")
+    assert "+    if quantize and _musa_deepseek_v4_is_musa_tensor(o):" in patch_text

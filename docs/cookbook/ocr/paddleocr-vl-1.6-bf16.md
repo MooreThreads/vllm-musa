@@ -29,17 +29,23 @@ client application.
 
 ## Prerequisites
 
-- vLLM-MUSA v0.28.0-dev with its patched vLLM installed.
 - One S5000 GPU visible to the vLLM process.
 - A Transformers-format PaddleOCR-VL-1.6-0.9B checkpoint. Set `MODEL_PATH` to
   its directory, which contains the model configuration, weights, tokenizer,
   and image processor.
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`PaddlePaddle/PaddleOCR-VL-1.6`](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.6) (ModelScope) @ 9164b4090ec1aab1855a40ab24adc0e731d247e4 |
+| Hardware | 1x S5000 |
+| Served request | OmniBench |
+
 ## HTTP server
 
 ```bash
 export MODEL_PATH="<MODEL_PATH>"
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
 
 vllm serve "${MODEL_PATH}" \
   --trust-remote-code \

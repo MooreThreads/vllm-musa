@@ -36,9 +36,9 @@ This patch wires it for MUSA:
 
 The torch.compile cache-corruption that the upstream
 `draft_model.py` `draft_tp == target_tp` assertion guards against does
-NOT apply here: the M2.5 SOTA config already sets
-`VLLM_DISABLE_COMPILE_CACHE=1`, so no rank reads or writes the
-per-rank compile-cache directory and the write collision cannot occur.
+NOT apply here: vLLM namespaces the compile cache by `parallel_config.rank`
+(global rank) and `dp_rank` (`rank_{rank}_{dp_rank}`), not by `tp_rank`, so
+per-rank TP=1 draft groups cannot collide on the compile-cache directory.
 
 Gating
 ------
@@ -59,16 +59,17 @@ context manager this patch wires. It does NOT mutate parallel_state.py
 (`PATCHES = []`); the monkey-patch targets the spec-decode proposers.
 """
 
-PATCHES: list = []  # No file mutation; the monkey-patch install is the side effect.
-
 import logging
 import os
 
+PATCHES: list = []  # No file mutation; the monkey-patch install is the side effect.
+
 _log = logging.getLogger(__name__)
 
-# Off by default during bring-up; flip to "1" default once 's
-# perf gate passes.
-_ENABLED = os.environ.get("VLLM_MUSA_DRAFT_TP1", "0") == "1"
+
+def _is_enabled() -> bool:
+    return os.environ.get("VLLM_MUSA_DRAFT_TP1", "0") == "1"
+
 
 # Lazily-built per-rank TP=1 GroupCoordinator (one 1-process group per rank).
 _DRAFT_TP1_GROUP = None
@@ -140,7 +141,7 @@ def apply() -> None:
     ``_musa_draft_tp1_patched`` class marker). Called by
     ``vllm_musa.patches.apply_object_patches()`` at plugin load.
     """
-    if not _ENABLED:
+    if not _is_enabled():
         _log.debug("draft-TP=1 patch dormant (set VLLM_MUSA_DRAFT_TP1=1 to enable)")
         return
 
@@ -154,7 +155,9 @@ def apply() -> None:
     # "mismatched type for valid_count". This patch file sorts
     # alphabetically before `vllm__v1__spec_decode__eagle.patch.py`, so we
     # must prime the kernel patch ourselves before importing the proposers.
-    import vllm_musa.v1.spec_decode.utils  # noqa: F401 — prime the kernel monkey-patch
+    import vllm_musa.v1.spec_decode.utils as _spec_decode_utils
+
+    _spec_decode_utils.install_hooks()
 
     try:
         from vllm.v1.spec_decode.eagle import EagleProposer

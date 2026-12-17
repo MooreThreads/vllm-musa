@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/vl_model.py
+
+Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/vl_model.py.patch
+---
+ vllm/models/deepseek_v41/nvidia/vl_model.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/models/deepseek_v41/nvidia/vl_model.py b/vllm/models/deepseek_v41/nvidia/vl_model.py
+index d67753405a..e897b0db01 100644
+--- a/vllm/models/deepseek_v41/nvidia/vl_model.py
++++ b/vllm/models/deepseek_v41/nvidia/vl_model.py
+@@ -56,6 +56,7 @@ from .model import (
+     DeepseekV41LLMForCausalLM,
+     _linear_scale_param_name,
+     _make_deepseek_v4_weights_mapper,
++    _resolve_expert_dtype,
+ )
+ 
+ 
+@@ -185,7 +186,7 @@ class DeepseekV41ForCausalLM(
+             self.language_model.make_empty_intermediate_tensors
+         )
+ 
+-        expert_dtype = getattr(config, "expert_dtype", "fp4")
++        expert_dtype = _resolve_expert_dtype(config, vllm_config.quant_config)
+         self.hf_to_vllm_mapper = _make_deepseek_v4_vl_weights_mapper(
+             expert_dtype, _linear_scale_param_name(vllm_config, expert_dtype)
+         )

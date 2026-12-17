@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import logging
+import os
 from typing import Any
 
 import numpy as np
@@ -32,8 +33,37 @@ _SAMPLING_EPS = 1e-5
 _MUSA_QWEN_SAMPLER_VOCAB_SIZES = frozenset((151936, 152064, 248320))
 # Keep chunked-prefill and first-token response draining on the original path.
 _QWEN_LEGACY_UNFILTERED_GUMBEL_MIN_ROWS = 16
+# Below this batch size the probability-domain radix mask is still cheaper than
+# the logits-domain kernel; the crossover measured on MTT S5000 at
+# vocab=248320 is 32 rows (0.67 vs 0.97 ms) and 128 rows (1.74 vs 1.31 ms).
+_QWEN_NATIVE_LOGITS_MASK_MIN_ROWS = 64
+# A top-p-only row cannot cache survivors, so each radix level rescans the whole
+# vocabulary. That is a win from 128 rows (1.52x, 1.68x at 256) and a loss at or
+# below 64 rows (0.98x at 64, 0.32x at 16), where one block per row leaves the
+# device idle and the sort path hides better in the launch.
+_QWEN_NATIVE_TOPP_ONLY_MIN_ROWS = 128
 _QWEN_LEGACY_UNFILTERED_GUMBEL_MIN_OFFSET = 64
 _MUSA_QWEN_SHARDED_MIN_BATCH = 32
+
+
+def configure_v1_runner_sampler(runner: Any, vllm_config: Any) -> bool:
+    """Bind the MUSA optimization contract onto a V1 GPUModelRunner sampler."""
+    contract = resolve_optimization_contract(
+        vllm_config,
+        is_pooling_model=bool(getattr(runner, "is_pooling_model", False)),
+    )
+    use_legacy_fast_sampling = current_platform.is_musa() and contract.prefers(
+        OptimizationFeature.QWEN_LEGACY_SAMPLING
+    )
+    runner.sampler._musa_legacy_fast_sampling = use_legacy_fast_sampling
+    runner.sampler._musa_optimization_contract = contract
+    runner.sampler.topk_topp_sampler._musa_optimization_contract = contract
+    return use_legacy_fast_sampling
+
+
+def reset_v1_sharded_logits(sampler: Any) -> None:
+    """Clear per-step V1 sharded-logits state on the sampler."""
+    sampler._musa_qwen_sharded_logits = False
 
 
 def _is_qwen_sampler_vocab(logits: torch.Tensor) -> bool:
@@ -287,8 +317,27 @@ def _apply_top_k_top_p(
         if k <= 0 or k >= logits.shape[1]:
             return logits
         if p is None:
+            # Radix selection resolves the k-th largest value several times
+            # cheaper than torch.topk on MUSA. The logits-domain kernel skips
+            # the softmax pass but needs enough rows to fill the device, so
+            # small batches stay on the probability-domain specialization.
+            if logits.shape[0] >= _QWEN_NATIVE_LOGITS_MASK_MIN_ROWS:
+                native_masked = _ops.top_k_mask_logits(logits, k)
+                if native_masked is not None:
+                    return native_masked
+            radix_masked = _ops.top_k_mask_logits_radix(logits, k)
+            if radix_masked is not None:
+                return radix_masked
             threshold = logits.topk(k, dim=1).values[:, -1:]
             return logits.masked_fill_(logits < threshold, -float("inf"))
+        # The fused native mask resolves both cuts by radix selection, so the
+        # top-k slice never goes through topk/softmax/cumsum/scatter. It already
+        # wins at a single row (1.5x, 2.8x at 16, 10.4x at 64, 15.1x at 256 on
+        # S5000 at vocab=248320), because the fused cut caches the k survivors
+        # and never sorts the vocabulary.
+        native_p = _ops.top_p_mask_logits(logits, p, top_k=k)
+        if native_p is not None:
+            return native_p
         return _apply_top_k_top_p_musa_uniform_k_prefilter(logits, k, p)
 
     if current_platform.is_musa():
@@ -296,9 +345,19 @@ def _apply_top_k_top_p(
             if p is None and logits.shape[1] >= 65536:
                 max_top_k = int(k.to(torch.long).max().item())
                 if 0 < max_top_k <= 1024:
+                    native_k = _ops.top_k_mask_logits(logits, k)
+                    if native_k is not None:
+                        return native_k
                     return vllm_topk_topp_sampler.apply_top_k_only(logits, k)
             elif logits.shape[1] >= 65536:
+                native_p = _ops.top_p_mask_logits(logits, p, top_k=k)
+                if native_p is not None:
+                    return native_p
                 return _apply_top_k_top_p_musa_topk_prefilter(logits, k, p)
+        elif p is not None and logits.shape[0] >= _QWEN_NATIVE_TOPP_ONLY_MIN_ROWS:
+            native_p = _ops.top_p_mask_logits(logits, p, top_k=None)
+            if native_p is not None:
+                return native_p
 
     if (
         vllm_topk_topp_sampler.HAS_TRITON
@@ -377,7 +436,7 @@ def should_defer_min_p_processor(
 
 
 def get_processor_min_p(processor: Any) -> torch.Tensor:
-    min_p = getattr(processor, "min_p")
+    min_p = processor.min_p
     return _squeeze_filter_tensor(min_p)
 
 
@@ -572,7 +631,7 @@ def _musa_jit_pair_gather_available() -> bool:
     try:
         from vllm.distributed.parallel_state import get_tp_group
 
-        from vllm_musa.distributed.device_communicators.musa_jit_custom_all_reduce import (
+        from vllm_musa.distributed.device_communicators.musa_jit_custom_all_reduce import (  # noqa: E501
             MusaJitCustomAllreduce,
         )
 
@@ -1249,6 +1308,48 @@ def can_use_qwen_v2_unfiltered_gumbel(
     return not np.any(sampler.needs_logits_processing[idx_mapping_np])
 
 
+def can_use_worker_seeded_gumbel(
+    sampler: Any,
+    logits: torch.Tensor,
+    expanded_idx_mapping: torch.Tensor,
+    idx_mapping_np: np.ndarray,
+    pos: torch.Tensor,
+) -> bool:
+    """Gate MRV2 user-seeded requests to batched stateless Gumbel sampling."""
+    if os.environ.get("VLLM_MUSA_MRV2_SEEDED_GUMBEL", "1") == "0":
+        return False
+    if not current_platform.is_musa() or not is_musa_tensor(logits):
+        return False
+    if logits.ndim != 2 or logits.shape[0] <= 0 or logits.stride(-1) != 1:
+        return False
+    if logits.shape[0] != idx_mapping_np.shape[0]:
+        return False
+    if (
+        expanded_idx_mapping.ndim != 1
+        or expanded_idx_mapping.numel() != logits.shape[0]
+        or pos.ndim != 1
+        or pos.numel() != logits.shape[0]
+    ):
+        return False
+    if getattr(sampler, "use_fp64_gumbel", False):
+        return False
+    if getattr(sampler, "logprobs_mode", "raw_logprobs") in (
+        "processed_logits",
+        "processed_logprobs",
+    ):
+        return False
+    sampling_states = getattr(sampler, "sampling_states", None)
+    if sampling_states is None:
+        return False
+    if getattr(getattr(sampling_states, "seeds", None), "gpu", None) is None:
+        return False
+    if getattr(getattr(sampling_states, "temperature", None), "gpu", None) is None:
+        return False
+    if not has_worker_user_seed(sampling_states, idx_mapping_np):
+        return False
+    return not np.any(sampling_states.temperature.np[idx_mapping_np] <= _SAMPLING_EPS)
+
+
 def can_use_worker_seeded_multinomial(
     logits: torch.Tensor,
     logprobs_mode: LogprobsMode,
@@ -1263,9 +1364,7 @@ def can_use_worker_seeded_multinomial(
         return False
     if np.any(sampling_states.temperature.np[idx_mapping_np] <= _SAMPLING_EPS):
         return False
-    if getattr(sampling_states, "musa_generators", None) is None:
-        return False
-    return True
+    return getattr(sampling_states, "musa_generators", None) is not None
 
 
 def can_use_worker_sampler(
@@ -1280,9 +1379,7 @@ def can_use_worker_sampler(
         return False
     if has_worker_user_seed(sampling_states, idx_mapping_np):
         return False
-    if np.any(sampling_states.temperature.np[idx_mapping_np] <= _SAMPLING_EPS):
-        return False
-    return True
+    return not np.any(sampling_states.temperature.np[idx_mapping_np] <= _SAMPLING_EPS)
 
 
 def sample_worker_logits(
@@ -1326,11 +1423,80 @@ def sample_worker_logits_seeded_multinomial(
     idx_mapping_np: np.ndarray,
 ) -> torch.Tensor:
     probs = logits.softmax(dim=-1, dtype=torch.float32)
-    generators = {
-        row_idx: sampling_states.musa_generators.get(int(req_idx))
-        for row_idx, req_idx in enumerate(idx_mapping_np)
-    }
+    generators: dict[int, torch.Generator] = {}
+    has_user_seed = getattr(sampling_states, "has_user_seed", None)
+    seeds_np = getattr(getattr(sampling_states, "seeds", None), "np", None)
+    for row_idx, req_idx in enumerate(idx_mapping_np):
+        req_slot = int(req_idx)
+        generator = sampling_states.musa_generators.get(req_slot)
+        if (
+            generator is None
+            and has_user_seed is not None
+            and bool(has_user_seed[req_slot])
+            and seeds_np is not None
+        ):
+            generator = torch.Generator(device=probs.device)
+            generator.manual_seed(int(seeds_np[req_slot]))
+            sampling_states.musa_generators[req_slot] = generator
+        generators[row_idx] = generator
     return sample_probs_seeded_multinomial(probs, generators)
+
+
+def sample_worker_logits_seeded_gumbel(
+    sampler: Any,
+    logits: torch.Tensor,
+    expanded_idx_mapping: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    idx_mapping_np: np.ndarray,
+    pos: torch.Tensor,
+    input_ids: torch.Tensor,
+    expanded_local_pos: torch.Tensor,
+    seq_lens_upper_bound_np: np.ndarray,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Batch MRV2 user-seeded sampling via stateless 32-bit Murmur3 Gumbel-max."""
+    needs_processing = getattr(sampler, "needs_logits_processing", None)
+    if needs_processing is not None and not np.any(needs_processing[idx_mapping_np]):
+        sampled = vllm_worker_sampler.gumbel_sample(
+            logits,
+            expanded_idx_mapping,
+            sampler.sampling_states.temperature.gpu,
+            sampler.sampling_states.seeds.gpu,
+            pos,
+            apply_temperature=False,
+            is_drafting=False,
+            use_fp64=False,
+        )
+        return sampled, logits
+
+    processed_logits = _apply_worker_sampling_params_defer_filters(
+        sampler,
+        logits,
+        expanded_idx_mapping,
+        idx_mapping,
+        idx_mapping_np,
+        pos,
+        input_ids,
+        expanded_local_pos,
+        seq_lens_upper_bound_np,
+    )
+    sampling_logits = _apply_worker_sampling_filters_for_seeded_multinomial(
+        sampler,
+        processed_logits,
+        expanded_idx_mapping,
+        idx_mapping_np,
+        preserve_processed_logits=False,
+    )
+    sampled = vllm_worker_sampler.gumbel_sample(
+        sampling_logits,
+        expanded_idx_mapping,
+        sampler.sampling_states.temperature.gpu,
+        sampler.sampling_states.seeds.gpu,
+        pos,
+        apply_temperature=False,
+        is_drafting=False,
+        use_fp64=False,
+    )
+    return sampled, sampling_logits
 
 
 def sample_worker_logits_qwen_v2_gumbel(
@@ -1402,12 +1568,10 @@ def _sampling_states_add_request(self: Any, req_idx: int, sampling_params: Any) 
     needs_processing = original_add_request(self, req_idx, sampling_params)
     seed = sampling_params.seed
     self.has_user_seed[req_idx] = seed is not None
-    if seed is None:
-        self.musa_generators.pop(req_idx, None)
-    else:
-        generator = torch.Generator(device="musa")
-        generator.manual_seed(seed)
-        self.musa_generators[req_idx] = generator
+    # Evict any cached fallback generator on slot reuse; batched stateless
+    # Gumbel reads ``self.seeds.gpu`` directly and only the multinomial
+    # fallback lazily materializes a ``torch.Generator`` if reached.
+    self.musa_generators.pop(req_idx, None)
     return needs_processing
 
 
@@ -1540,6 +1704,29 @@ def _worker_sample(
             seq_lens_upper_bound_np,
         )
 
+    if can_use_worker_seeded_gumbel(
+        self,
+        logits,
+        expanded_idx_mapping,
+        idx_mapping_np,
+        pos,
+    ):
+        vllm_topk_topp_sampler.logger.info_once(
+            "Using MUSA batched Gumbel sampling for user-seeded requests.",
+            scope="global",
+        )
+        return sample_worker_logits_seeded_gumbel(
+            self,
+            logits,
+            expanded_idx_mapping,
+            idx_mapping,
+            idx_mapping_np,
+            pos,
+            input_ids,
+            expanded_local_pos,
+            seq_lens_upper_bound_np,
+        )
+
     if logits.shape[0] == idx_mapping_np.shape[0] and can_use_worker_seeded_multinomial(
         logits, self.logprobs_mode, self.sampling_states, idx_mapping_np
     ):
@@ -1617,6 +1804,8 @@ def install_hooks() -> None:
         topk_cls._musa_sampling_hooks_installed = True
 
     vllm_topk_topp_sampler.apply_top_k_top_p = _apply_top_k_top_p
+    vllm_worker_states.apply_top_k_top_p = _apply_top_k_top_p
+    vllm_worker_sampler.apply_top_k_top_p = _apply_top_k_top_p
 
     sample_cls = vllm_sample_sampler.Sampler
     if not getattr(sample_cls, "_musa_sampling_hooks_installed", False):
@@ -1639,6 +1828,3 @@ def install_hooks() -> None:
         worker_cls._musa_original_sample = worker_cls.sample
         worker_cls.sample = _worker_sample
         worker_cls._musa_sampling_hooks_installed = True
-
-
-install_hooks()

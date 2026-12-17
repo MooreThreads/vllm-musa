@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import torch
-import torch.nn as nn
 from vllm.config import get_current_vllm_config_or_none
 from vllm.model_executor.layers.layernorm import GemmaRMSNorm, RMSNorm, RMSNormGated
 
@@ -10,8 +9,9 @@ from vllm_musa.jit_kernel.csrc import norm as musa_jit_norm
 from vllm_musa.optimization_contract import (
     OptimizationFeature,
     bind_optimization_contract,
+    bind_quantized_piecewise_native_route,
+    should_use_native_quantized_piecewise_op,
 )
-from vllm_musa.utils.environ import envs
 
 
 def _can_use_musa_jit_rmsnorm(
@@ -45,7 +45,9 @@ class MusaRMSNorm(RMSNorm):
         dtype: torch.dtype | None = None,
     ) -> None:
         super().__init__(hidden_size, eps, var_hidden_size, has_weight, dtype)
-        bind_optimization_contract(self, get_current_vllm_config_or_none())
+        vllm_config = get_current_vllm_config_or_none()
+        bind_optimization_contract(self, vllm_config)
+        bind_quantized_piecewise_native_route(self, vllm_config)
 
     def forward_oot(
         self,
@@ -53,7 +55,7 @@ class MusaRMSNorm(RMSNorm):
         residual: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         if (
-            envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.get()
+            should_use_native_quantized_piecewise_op(self)
             or self.variance_size_override is not None
         ):
             return self.forward_native(x, residual)
@@ -92,23 +94,27 @@ class MusaRMSNorm(RMSNorm):
             # measured JIT kernel, the broad C-extension kernel, or native.
             return self.forward_native(x, residual)
 
-        weight = self.weight.data
-        eps = self.variance_epsilon
-        if _can_use_musa_jit_rmsnorm(x, weight):
-            return musa_jit_norm.rmsnorm(x, weight, eps)
-
-        return nn.functional.rms_norm(x, (self.hidden_size,), weight, eps)
+        # Delegate standard RMSNorm (non-residual) and generic residual
+        # fused-add RMSNorm to upstream forward_native -> vllm.ir.ops.{rms_norm,
+        # fused_add_rms_norm}. MUSA's IR provider in vllm_musa/ir/layernorm.py
+        # owns kernel selection (JIT vs C-ext vs native) and honors both eager
+        # and Inductor IR priority.
+        return self.forward_native(x, residual)
 
 
 @GemmaRMSNorm.register_oot
 class MusaGemmaRMSNorm(GemmaRMSNorm):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        bind_quantized_piecewise_native_route(self, get_current_vllm_config_or_none())
+
     def forward_oot(
         self,
         x: torch.Tensor,
         residual: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         if (
-            envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.get()
+            should_use_native_quantized_piecewise_op(self)
             or getattr(self, "variance_size_override", None) is not None
         ):
             return self.forward_native(x, residual)
@@ -159,9 +165,7 @@ class MusaRMSNormGated(RMSNormGated):
             and z.is_contiguous()
         ):
             try:
-                from vllm_musa.jit_kernel.tilelang.layernorm_gated import (
-                    rms_norm_gated,
-                )
+                from vllm_musa.jit_kernel.tilelang.layernorm_gated import rms_norm_gated
 
                 return rms_norm_gated(
                     x=x,

@@ -2,13 +2,20 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import contextlib
-from collections.abc import Iterator
-from importlib.metadata import version
-from typing import Any, Callable, TypeVar
+import math
+import threading
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, Any
 
 import torch
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+from vllm.utils.math_utils import round_up
+
+from vllm_musa.utils.graph import is_current_stream_capturing
+
+if TYPE_CHECKING:
+    from vllm.v1.worker.workspace import WorkspaceManager
 
 logger = init_logger(__name__)
 
@@ -33,39 +40,68 @@ else:
             _flash_mla = None
             break
 
-_F = TypeVar("_F", bound=Callable[..., Any])
 
-
-def _identity_decorator(func: _F) -> _F:
+def _identity_decorator(func: Callable[..., Any]) -> Callable[..., Any]:
     return func
 
 
 _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR: Exception | None = None
+_MATE_SPARSE_PACK8_IMPORT_ERROR: Exception | None = None
+_mate_skip_kernel_launch_if_dry_run = None
+_mate_prep_strided_tensor = None
+_mate_validate_prefill_attn_sink = None
+_mate_validate_token_lengths = None
+_mate_jit_for_tensor_addressing = None
+_mate_tensor_byte_span = None
+_mate_use_model1_persistence = None
+_mate_sparse_pack8_fwd = None
 try:
     from mate.api_logging import mate_api as _mate_api
     from mate.execution_context import (
-        raise_complete_if_dry_run as _mate_raise_complete_if_dry_run,
+        skip_kernel_launch_if_dry_run as _mate_skip_kernel_launch_if_dry_run,
     )
     from mate.mate_runtime import resolve_num_mps as _mate_resolve_num_mps
+    from mate.sparse_mla.tilelang.sparse_mla_index_type import (
+        jit_for_tensor_addressing as _mate_jit_for_tensor_addressing,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_index_type import (
+        tensor_byte_span as _mate_tensor_byte_span,
+    )
     from mate.sparse_mla.tilelang.sparse_mla_model1_fwd_pipelined import (
         sparse_attention_fwd_kernel_model1 as _mate_sparse_model1_kernel,
     )
-    from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-        optional_prefill_attn_sink as _mate_optional_prefill_attn_sink,
+    from mate.sparse_mla.tilelang.sparse_mla_prefill import (
+        _use_model1_persistence as _mate_use_model1_persistence,
     )
     from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
-        require_token_lengths as _mate_require_token_lengths,
+        prepare_sparse_mla_strided_tensor as _mate_prep_strided_tensor,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
+        validate_prefill_attn_sink as _mate_validate_prefill_attn_sink,
+    )
+    from mate.sparse_mla.tilelang.sparse_mla_prefill_common import (
+        validate_token_lengths as _mate_validate_token_lengths,
     )
 except Exception as exc:
     # This is an optional private fast path. Missing symbols, shared libraries,
     # or incompatible TileLang/MATE imports must leave the public path usable.
     _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR = exc
     _mate_api = _identity_decorator
-    _mate_raise_complete_if_dry_run = None
     _mate_resolve_num_mps = None
     _mate_sparse_model1_kernel = None
-    _mate_optional_prefill_attn_sink = None
-    _mate_require_token_lengths = None
+
+try:
+    from mate.flashmla import (
+        flash_mla_sparse_fwd_pack8 as _mate_sparse_pack8_fwd,
+    )
+except Exception as exc:
+    _MATE_SPARSE_PACK8_IMPORT_ERROR = exc
+    _mate_sparse_pack8_fwd = None
+
+try:
+    import tvm_ffi as _tvm_ffi
+except Exception:
+    _tvm_ffi = None
 
 try:
     from mate.sparse_mla.tilelang import (
@@ -74,28 +110,35 @@ try:
 except Exception:
     _mate_decode_common = None
 
-try:
-    _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED = version("mate").split("+", 1)[0] == "0.2.4"
-except Exception:
-    _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED = False
+_MATE_SPARSE_PREFILL_LOG2E = 1.44269504
+_PREFILL_COMPRESSED_KV_CACHE_BYTES = 1 << 30  # 1 GiB per forward on this rank
 
-_DSV4_SPARSE_PREFILL_OVERLAP_TOKEN_THRESHOLD = 1024
-_DSV4_SPARSE_PREFILL_OVERLAP_BRANCHES = 3
-
-_MATE_SPARSE_DIRECT_OUT_PARAM_NAMES = (
+_MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES = (
     "q_handle",
     "kv_handle",
     "indices_handle",
-    "topk_length_handle",
-    "extra_kv_handle",
-    "extra_indices_handle",
-    "extra_topk_length_handle",
-    "attn_sink_handle",
     "output_handle",
     "max_logits_out_handle",
     "lse_handle",
+    "topk_length_handle",
+    "attn_sink_handle",
+    "sm_scale",
+    "persistent_blocks",
+    "kv_span_bytes",
 )
-_MATE_SPARSE_DIRECT_OUT_RESULT_INDICES = (8, 9, 10)
+_MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES = (
+    "q_handle",
+    "kv_handle",
+    "indices_handle",
+    "output_handle",
+    "max_logits_out_handle",
+    "lse_handle",
+    "topk_length_handle",
+    "sm_scale",
+    "persistent_blocks",
+    "kv_span_bytes",
+)
+_MATE_SPARSE_DIRECT_OUT_RESULT_INDICES = (3, 4, 5)
 
 
 class _UnavailableFlashMLASchedMeta:
@@ -225,22 +268,204 @@ def shared_global_topk(
     return result
 
 
-def _is_musa_tensor(tensor: torch.Tensor) -> bool:
-    return current_platform.is_musa() and tensor.device.type == "musa"
+def get_prefill_workspace(
+    workspace_manager: "WorkspaceManager",
+    max_num_batched_tokens: int,
+    combined_topk: int,
+    kv_shape: tuple[int, int, int],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Place prefill indices and lengths at the front and KV at the workspace tail."""
+    idx_dtype = torch.int32
+    kv_dtype = torch.bfloat16
+    indices_bytes = max_num_batched_tokens * combined_topk * idx_dtype.itemsize
+    lens_bytes = max_num_batched_tokens * idx_dtype.itemsize
+    kv_bytes = math.prod(kv_shape) * kv_dtype.itemsize
+    tail_pad_bytes = max(
+        0,
+        workspace_manager.current_workspace_usable_bytes()
+        - round_up(indices_bytes, 256)
+        - round_up(lens_bytes, 256)
+        - round_up(kv_bytes, 256),
+    )
+    indices, lens, _, kv = workspace_manager.get_simultaneous(
+        ((max_num_batched_tokens, combined_topk), idx_dtype),
+        ((max_num_batched_tokens,), idx_dtype),
+        ((tail_pad_bytes,), torch.uint8),
+        (kv_shape, kv_dtype),
+    )
+    return indices, lens, kv
 
 
-def _is_current_stream_capturing() -> bool:
-    try:
-        is_capturing = getattr(
-            torch.get_device_module(),
-            "is_current_stream_capturing",
-            None,
+def _tensor_view_signature(
+    tensor: torch.Tensor,
+) -> tuple[torch.device, torch.dtype, int, tuple[int, ...], tuple[int, ...]]:
+    return (
+        tensor.device,
+        tensor.dtype,
+        tensor.data_ptr(),
+        tuple(tensor.shape),
+        tuple(tensor.stride()),
+    )
+
+
+class CompressedPrefixLease:
+    """Zero-allocation lease tracking an unchanged compressed prefix of a KV workspace.
+
+    When multiple attention layers in one forward pass share the same compressed
+    KV source and write into the disjoint slice ``kv[:chunk_size, :chunk_N]``
+    (while SWA gathers overwrite only ``kv[:chunk_size, chunk_N:]``), consumer
+    layers reuse the already-dequantized compressed prefix in place without
+    cloning or D2D copying.
+    """
+
+    def __init__(self) -> None:
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        self._signature: tuple[object, ...] | None = None
+        # Keep the storage behind `_signature`'s `data_ptr()` alive across layers.
+        self._storage_owners: tuple[torch.Tensor, ...] | None = None
+        self._prefix_start_offset: int | None = None
+
+    def refresh(
+        self,
+        key: tuple[str, int, int, int, int],
+        kv_prefix: torch.Tensor,
+        populate: Callable[[torch.Tensor], None],
+        *,
+        source_written: bool = False,
+        capturing: bool = False,
+        prefix_start_offset: int | None = None,
+        intervening_high_water: int = 0,
+    ) -> bool:
+        """Populate ``kv_prefix`` on a miss; return ``True`` when reused in place.
+
+        ``kv_prefix`` must report a non-None byte ``prefix_start_offset`` from the
+        start of the shared ``WorkspaceManager`` buffer; missing introspection fails
+        closed by repopulating. Any intervening ``get_simultaneous`` call whose byte
+        footprint stays at or below ``prefix_start_offset`` leaves ``kv_prefix``
+        untouched in place.
+        """
+        if capturing:
+            self.invalidate()
+            populate(kv_prefix)
+            return False
+        signature = (key, _tensor_view_signature(kv_prefix))
+        region_untouched = prefix_start_offset is not None and (
+            self._prefix_start_offset == prefix_start_offset
+            and intervening_high_water <= prefix_start_offset
         )
-        return True if is_capturing is None else bool(is_capturing())
-    except Exception:
-        # The private direct-output shim is not capture-safe. Fail closed when
-        # the accelerator cannot report capture state.
-        return True
+        if not source_written and region_untouched and self._signature == signature:
+            return True
+        self.invalidate()
+        populate(kv_prefix)
+        self._signature = signature
+        self._storage_owners = (kv_prefix,)
+        self._prefix_start_offset = prefix_start_offset
+        return False
+
+
+def invalidate_prefill_compressed_kv_lease() -> None:
+    """Invalidate the active forward pass's in-place compressed KV prefix lease."""
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    if not is_forward_context_available():
+        return
+    context = get_forward_context()
+    lease = getattr(context, "_musa_prefill_compressed_kv_lease", None)
+    if lease is not None:
+        lease.invalidate()
+
+
+def _consume_workspace_intervening_high_water(
+    mgr: Any, kv_prefix: torch.Tensor
+) -> tuple[int | None, int]:
+    """Read and reset ``mgr.consume_intervening_high_water(kv_prefix)`` when
+    available; return ``(None, 0)`` so ``CompressedPrefixLease`` fails closed."""
+    consume = getattr(mgr, "consume_intervening_high_water", None)
+    if not callable(consume):
+        return None, 0
+    return consume(kv_prefix)
+
+
+def shared_prefill_compressed_kv_gather(
+    key: tuple[str, int, int, int, int],
+    kv_prefix: torch.Tensor,
+    populate: Callable[[torch.Tensor], None],
+    *,
+    in_place_reuse: bool = False,
+    source_written: bool = False,
+    prefix_start_offset: int | None = None,
+    intervening_high_water: int = 0,
+) -> None:
+    """Reuse compressed KV across same-source consumer layers.
+
+    When ``in_place_reuse=True`` (e.g. a single-chunk prefill step where no
+    intervening layer overwrites the workspace region holding ``kv_prefix``),
+    reuses ``kv_prefix`` in place via ``CompressedPrefixLease`` with zero extra
+    allocation and zero D2D copy. Otherwise falls back to the byte-budgeted
+    clone cache for multi-chunk prefill steps.
+    """
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    if kv_prefix.numel() == 0 or not is_forward_context_available():
+        populate(kv_prefix)
+        return
+    context = get_forward_context()
+    if in_place_reuse:
+        if prefix_start_offset is None:
+            from vllm.v1.worker.workspace import (
+                current_workspace_manager,
+                is_workspace_manager_initialized,
+            )
+
+            if is_workspace_manager_initialized():
+                prefix_start_offset, intervening_high_water = (
+                    _consume_workspace_intervening_high_water(
+                        current_workspace_manager(), kv_prefix
+                    )
+                )
+        lease = getattr(context, "_musa_prefill_compressed_kv_lease", None)
+        if lease is None:
+            lease = CompressedPrefixLease()
+            context._musa_prefill_compressed_kv_lease = lease
+        lease.refresh(
+            key,
+            kv_prefix,
+            populate,
+            source_written=source_written,
+            capturing=is_current_stream_capturing(),
+            prefix_start_offset=prefix_start_offset,
+            intervening_high_water=intervening_high_water,
+        )
+        return
+
+    invalidate_prefill_compressed_kv_lease()
+    cached = getattr(context, "_musa_prefill_compressed_kv", None)
+    source = key[0]
+    if cached is None or cached[0] != source:
+        cached = (source, {}, _PREFILL_COMPRESSED_KV_CACHE_BYTES)
+        context._musa_prefill_compressed_kv = cached
+    _, chunks, remaining_bytes = cached
+    cache_key = (key, kv_prefix.shape, kv_prefix.dtype, kv_prefix.device)
+    cached_kv = chunks.get(cache_key)
+    if cached_kv is not None:
+        kv_prefix.copy_(cached_kv)
+        return
+
+    populate(kv_prefix)
+    if kv_prefix.nbytes <= remaining_bytes:
+        chunks[cache_key] = kv_prefix.clone()
+        context._musa_prefill_compressed_kv = (
+            source,
+            chunks,
+            remaining_bytes - kv_prefix.nbytes,
+        )
+
+
+def _is_musa_tensor(tensor: torch.Tensor) -> bool:
+    is_musa = getattr(current_platform, "is_musa", None)
+    return bool(callable(is_musa) and is_musa()) and tensor.device.type == "musa"
 
 
 def _tensors_overlap(left: torch.Tensor, right: torch.Tensor) -> bool:
@@ -263,7 +488,18 @@ def _out_overlaps_inputs(
     )
 
 
-def _can_use_dsv4_tp8_sparse_direct_out(
+def _has_mate_sparse_direct_out_helpers() -> bool:
+    return (
+        _mate_skip_kernel_launch_if_dry_run is not None
+        and _mate_prep_strided_tensor is not None
+        and _mate_validate_prefill_attn_sink is not None
+        and _mate_validate_token_lengths is not None
+        and _mate_jit_for_tensor_addressing is not None
+        and _mate_tensor_byte_span is not None
+    )
+
+
+def _can_use_sparse_direct_out(
     q: torch.Tensor,
     kv: torch.Tensor,
     indices: torch.Tensor,
@@ -271,21 +507,18 @@ def _can_use_dsv4_tp8_sparse_direct_out(
     topk_length: torch.Tensor | None,
     out: torch.Tensor | None,
     d_v: int,
-    allow_dsv4_tp8_mtp_direct_out: bool,
+    allow_sparse_direct_out: bool,
 ) -> bool:
     return (
-        allow_dsv4_tp8_mtp_direct_out
+        allow_sparse_direct_out
         and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is None
-        and _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED
-        and _mate_raise_complete_if_dry_run is not None
         and _mate_resolve_num_mps is not None
         and _mate_sparse_model1_kernel is not None
-        and _mate_optional_prefill_attn_sink is not None
-        and _mate_require_token_lengths is not None
+        and _has_mate_sparse_direct_out_helpers()
         and out is not None
         and topk_length is not None
         and _is_musa_tensor(q)
-        and not _is_current_stream_capturing()
+        and not is_current_stream_capturing()
         and d_v == 512
         and q.ndim == 3
         and q.shape[0] > 0
@@ -331,29 +564,62 @@ def _can_use_dsv4_tp8_sparse_direct_out(
     )
 
 
-def _has_expected_mate_sparse_direct_out_abi(kernel: Any) -> bool:
+def _resolve_mate_sparse_direct_out_executable(
+    adapter: Any, device: torch.device | None = None
+) -> Callable[..., Any] | None:
+    executable = getattr(adapter, "executable", None)
+    if callable(executable):
+        return executable
+    get_executable = getattr(adapter, "_get_executable", None)
+    if callable(get_executable):
+        try:
+            resolved = get_executable(device)
+        except Exception:
+            return None
+        if callable(resolved):
+            return resolved
+    return None
+
+
+@contextlib.contextmanager
+def _musa_tvm_ffi_stream_context(device: torch.device) -> Iterator[None]:
+    if _tvm_ffi is None or device.type != "musa":
+        yield
+        return
+    device_id = (
+        device.index if device.index is not None else torch.musa.current_device()
+    )
+    raw_stream = torch.musa.current_stream(device_id).musa_stream
+    ffi_device = _tvm_ffi.device("ext_dev", device_id)
+    with _tvm_ffi.use_raw_stream(ffi_device, int(raw_stream)):
+        yield
+
+
+def _has_expected_mate_sparse_direct_out_abi(
+    kernel: Any,
+    *,
+    has_attn_sink: bool | None = None,
+    device: torch.device | None = None,
+) -> bool:
     adapter = getattr(kernel, "adapter", None)
     prim_func = getattr(kernel, "prim_func", None)
     params = getattr(prim_func, "params", ())
     param_names = tuple(getattr(param, "name", None) for param in params)
     result_indices = tuple(getattr(adapter, "result_idx", ()))
-    return (
-        getattr(kernel, "execution_backend", None) == "tvm_ffi"
-        and callable(getattr(adapter, "executable", None))
-        and param_names == _MATE_SPARSE_DIRECT_OUT_PARAM_NAMES
-        and result_indices == _MATE_SPARSE_DIRECT_OUT_RESULT_INDICES
+    if getattr(kernel, "execution_backend", None) != "tvm_ffi":
+        return False
+    if _resolve_mate_sparse_direct_out_executable(adapter, device) is None:
+        return False
+    if result_indices != _MATE_SPARSE_DIRECT_OUT_RESULT_INDICES:
+        return False
+    if has_attn_sink is True:
+        return param_names == _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES
+    if has_attn_sink is False:
+        return param_names == _MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES
+    return param_names in (
+        _MATE_SPARSE_DIRECT_OUT_SINK_PARAM_NAMES,
+        _MATE_SPARSE_DIRECT_OUT_NOSINK_PARAM_NAMES,
     )
-
-
-def _dsv4_sparse_prefill_persistent_blocks(q: torch.Tensor) -> int:
-    assert _mate_resolve_num_mps is not None
-    num_mps = _mate_resolve_num_mps(q.device, None)
-    if q.shape[0] <= _DSV4_SPARSE_PREFILL_OVERLAP_TOKEN_THRESHOLD:
-        return num_mps
-    # Long DSV4 prefill overlaps q projection, KV compression, and the DSA
-    # indexer. Give the persistent DSA branch only its share of the MPs so the
-    # other full-device branches can always make forward progress.
-    return max(num_mps // _DSV4_SPARSE_PREFILL_OVERLAP_BRANCHES, 1)
 
 
 @_mate_api
@@ -366,62 +632,327 @@ def _flash_mla_sparse_fwd_direct_out(
     topk_length: torch.Tensor,
     out: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
-    assert _mate_raise_complete_if_dry_run is not None
     assert _mate_resolve_num_mps is not None
     assert _mate_sparse_model1_kernel is not None
-    assert _mate_optional_prefill_attn_sink is not None
-    assert _mate_require_token_lengths is not None
+    assert _mate_skip_kernel_launch_if_dry_run is not None
+    assert _mate_prep_strided_tensor is not None
+    assert _mate_validate_prefill_attn_sink is not None
+    assert _mate_validate_token_lengths is not None
+    assert _mate_jit_for_tensor_addressing is not None
+    assert _mate_tensor_byte_span is not None
+    assert _mate_use_model1_persistence is not None
 
     seq_len, heads, dim = q.shape
-    normalized_topk_length = _mate_require_token_lengths(
-        topk_length,
-        seq_len,
-        indices.shape[-1],
-        q.device,
-        "topk_length",
+    is_persistence = _mate_use_model1_persistence(seq_len, heads, topk_length)
+    persistent_blocks = _mate_resolve_num_mps(q.device, None) if is_persistence else 0
+
+    q_norm, _ = _mate_prep_strided_tensor("q", q, multiple=8)
+    kv_norm, _ = _mate_prep_strided_tensor("kv", kv, multiple=8)
+    indices_norm, _ = _mate_prep_strided_tensor("indices", indices, multiple=8)
+    normalized_topk_length = _mate_validate_token_lengths(
+        topk_length, seq_len, "topk_length"
     )
-    kernel = _mate_sparse_model1_kernel(
+    normalized_attn_sink = _mate_validate_prefill_attn_sink(attn_sink, heads)
+    has_attn_sink = normalized_attn_sink is not None
+
+    kernel_factory = _mate_jit_for_tensor_addressing(
+        _mate_sparse_model1_kernel,
+        q_norm,
+        kv_norm,
+        indices_norm,
+    )
+    kernel = kernel_factory(
         heads,
         dim,
-        has_extra=False,
         kv_group=kv.shape[1],
-        sm_scale=sm_scale,
-        has_attn_sink=attn_sink is not None,
-        is_persistence=True,
-        persistent_blocks=_dsv4_sparse_prefill_persistent_blocks(q),
+        is_causal=True,
+        threads=640,
+        has_attn_sink=has_attn_sink,
+        has_topk_length=True,
+        is_persistence=is_persistence,
+        fused_groups=0,
     )
-    if not _has_expected_mate_sparse_direct_out_abi(kernel):
+    if not _has_expected_mate_sparse_direct_out_abi(
+        kernel, has_attn_sink=has_attn_sink, device=q.device
+    ):
         logger.warning_once(
-            "MATE sparse-prefill private ABI does not match the validated "
-            "0.2.4 layout; using the public FlashMLA path."
+            "MATE sparse-prefill private ABI does not match expected layout; "
+            "using the public FlashMLA path."
         )
         return None
 
-    _mate_raise_complete_if_dry_run()
-    attn_sink_arg, _ = _mate_optional_prefill_attn_sink(
-        attn_sink,
-        heads,
-        q.device,
-    )
+    executable = _resolve_mate_sparse_direct_out_executable(kernel.adapter, q.device)
+    if executable is None:
+        return None
+
     max_logits = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
     lse = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
-    kernel.adapter.executable(
-        q,
-        kv,
-        indices,
-        normalized_topk_length,
-        kv,
-        indices[:, :, :0],
-        normalized_topk_length,
-        attn_sink_arg,
+    if _mate_skip_kernel_launch_if_dry_run():
+        return out, max_logits, lse
+
+    runtime_sm_scale = float(sm_scale) * _MATE_SPARSE_PREFILL_LOG2E
+    exec_args: list[Any] = [
+        q_norm,
+        kv_norm,
+        indices_norm,
         out,
         max_logits,
         lse,
+        normalized_topk_length,
+    ]
+    if normalized_attn_sink is not None:
+        exec_args.append(normalized_attn_sink)
+    exec_args.extend(
+        (
+            runtime_sm_scale,
+            int(persistent_blocks),
+            int(_mate_tensor_byte_span(kv_norm)),
+        )
     )
-    logger.info_once(
-        "Using caller-owned output for DeepSeek-V4 TP8 MATE sparse prefill."
-    )
+    with _musa_tvm_ffi_stream_context(q.device):
+        if _tvm_ffi is not None and q.device.type == "musa":
+            call_args = [
+                _tvm_ffi.from_dlpack(arg)
+                if isinstance(arg, torch.Tensor) and arg.device.type == "musa"
+                else arg
+                for arg in exec_args
+            ]
+        else:
+            call_args = exec_args
+        executable(*call_args)
+    logger.info_once("Using caller-owned output for DeepSeek-V4 MATE sparse prefill.")
     return out, max_logits, lse
+
+
+def _build_pack8_swa_continuation_inputs(
+    q_len: int,
+    kv_len: int,
+    causal_window: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build per-pack ``(indices, topk_length, row_masks)`` for SWA continuation.
+
+    Query rows ``0..q_len-1`` sit at KV coordinates ``prefix_w..prefix_w+q_len-1``
+    where ``prefix_w = kv_len - q_len > 0``; tail padding rows ``q_len..padded_q_len-1``
+    have zero row-mask bits so they never read valid keys.
+    """
+    pack_s = 8
+    padded_q_len = round_up(q_len, pack_s)
+    packed_seq = padded_q_len // pack_s
+    prefix_w = kv_len - q_len
+    max_pack_k = min(kv_len, causal_window + pack_s - 1)
+    topk = max(64, round_up(max_pack_k, 64))
+
+    pack_ids = torch.arange(packed_seq, dtype=torch.int32, device=device)
+    pack_q_starts = pack_ids * pack_s
+    pack_q_ends = torch.clamp(pack_q_starts + pack_s - 1, max=q_len - 1)
+
+    pack_kv_starts = torch.clamp(
+        prefix_w + pack_q_starts - (causal_window - 1),
+        min=0,
+    )
+    pack_kv_ends = torch.clamp(prefix_w + pack_q_ends, min=0, max=kv_len - 1)
+    topk_length = torch.clamp(pack_kv_ends - pack_kv_starts + 1, min=0, max=topk)
+
+    offsets = torch.arange(topk, dtype=torch.int32, device=device)
+    kv_pos = pack_kv_starts[:, None] + offsets[None, :]
+    valid_col = offsets[None, :] < topk_length[:, None]
+    indices_2d = torch.where(
+        valid_col,
+        kv_pos,
+        torch.full_like(kv_pos, -1),
+    )
+
+    row_j = torch.arange(pack_s, dtype=torch.int32, device=device)
+    q_idx = pack_q_starts[:, None, None] + row_j[None, :, None]
+    row_kv_pos = prefix_w + q_idx
+    kv_3d = kv_pos[:, None, :]
+    bit_valid = (
+        valid_col[:, None, :]
+        & (q_idx < q_len)
+        & (kv_3d <= row_kv_pos)
+        & (kv_3d >= row_kv_pos - (causal_window - 1))
+    )
+    bit_weights = (1 << row_j).to(torch.int32)[None, :, None]
+    row_masks_2d = (bit_valid.to(torch.int32) * bit_weights).sum(
+        dim=1, dtype=torch.int32
+    )
+    return (
+        indices_2d[:, None, :].contiguous(),
+        topk_length.contiguous(),
+        row_masks_2d[:, None, :].contiguous(),
+    )
+
+
+def _run_pack8_single_request_swa(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    sm_scale: float,
+    sink_local: torch.Tensor | None,
+    out: torch.Tensor,
+    *,
+    local_heads: int,
+    causal_window: int,
+    kv_len: int,
+) -> None:
+    assert _mate_sparse_pack8_fwd is not None
+    q_len = int(q.shape[0])
+    pad_q = (-q_len) % 8
+    q_local = q[:, :local_heads, :].contiguous()
+    if pad_q > 0:
+        padded_q = torch.zeros(
+            (q_len + pad_q, local_heads, 512),
+            dtype=q.dtype,
+            device=q.device,
+        )
+        padded_q[:q_len].copy_(q_local)
+        q_local = padded_q
+
+    if kv_len == q_len:
+        if pad_q > 0:
+            kv_contig = torch.zeros(
+                (q_len + pad_q, 1, 512),
+                dtype=kv.dtype,
+                device=kv.device,
+            )
+            kv_contig[:q_len].copy_(kv[:q_len])
+        else:
+            kv_contig = kv[:q_len].contiguous()
+        indices = None
+        topk_length = None
+        row_masks = None
+    else:
+        kv_contig = kv[:kv_len].contiguous()
+        indices, topk_length, row_masks = _build_pack8_swa_continuation_inputs(
+            q_len=q_len,
+            kv_len=kv_len,
+            causal_window=causal_window,
+            device=q.device,
+        )
+
+    result, _, _ = _mate_sparse_pack8_fwd(
+        q=q_local,
+        kv=kv_contig,
+        indices=indices,
+        topk_length=topk_length,
+        row_masks=row_masks,
+        sm_scale=sm_scale,
+        d_v=512,
+        attn_sink=sink_local,
+        causal_window=causal_window,
+        compressed_kv_len=0,
+        compress_ratio=1,
+    )
+    out[:, :local_heads, :].copy_(result[:q_len])
+
+
+def maybe_flash_mla_swa_only_prefill_pack8(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    sm_scale: float,
+    attn_sink: torch.Tensor | None,
+    out: torch.Tensor,
+    *,
+    local_heads: int,
+    causal_window: int,
+    query_lens: list[int] | tuple[int, ...] | None = None,
+    kv_lens: list[int] | tuple[int, ...] | None = None,
+) -> bool:
+    """Run MATE's H=8 sequence-pack prefill on SWA-only chunks.
+
+    ``flash_mla_sparse_fwd_pack8`` packs 8 adjacent query tokens of 8 local
+    heads into one BM64 tile without padding Q/output to 64 heads or running
+    ``combine_topk_swa_indices``. Supports:
+    - single-request and multi-request prefill chunks (``kv`` shaped either
+      ``[kv_len, 1, 512]`` or ``[num_reqs, chunk_M, 512]``),
+    - non-multiple-of-8 query lengths via zero-padded tail rows, and
+    - chunked-prefill continuations (``kv_len > q_len``) via packed 8-bit
+      ``row_masks``.
+    """
+    if (
+        local_heads != 8
+        or causal_window <= 0
+        or not _is_musa_tensor(q)
+        or is_current_stream_capturing()
+        or q.ndim != 3
+        or q.shape[0] <= 0
+        or q.shape[1] < local_heads
+        or q.shape[2] != 512
+        or q.dtype != torch.bfloat16
+        or kv.ndim != 3
+        or kv.shape[2] != 512
+        or kv.dtype != torch.bfloat16
+        or kv.device != q.device
+        or out.shape != q.shape
+        or out.dtype != q.dtype
+        or out.device != q.device
+        or (
+            attn_sink is not None
+            and (
+                attn_sink.ndim != 1
+                or attn_sink.shape[0] < local_heads
+                or attn_sink.dtype != torch.float32
+                or attn_sink.device != q.device
+            )
+        )
+        or _out_overlaps_inputs(out, q, kv, attn_sink)
+    ):
+        return False
+
+    if query_lens is None and kv_lens is None:
+        if kv.shape[1] != 1 or kv.shape[0] < q.shape[0]:
+            return False
+        req_q_lens = [int(q.shape[0])]
+        req_kv_lens = [int(kv.shape[0])]
+        batched_kv = False
+    else:
+        if query_lens is None or kv_lens is None or len(query_lens) != len(kv_lens):
+            return False
+        req_q_lens = [int(v) for v in query_lens]
+        req_kv_lens = [int(v) for v in kv_lens]
+        if not req_q_lens or sum(req_q_lens) != q.shape[0]:
+            return False
+        if len(req_q_lens) == 1 and kv.shape[1] == 1 and kv.shape[0] >= req_kv_lens[0]:
+            batched_kv = False
+        elif kv.shape[0] >= len(req_q_lens) and all(
+            0 < q_l <= kv_l <= kv.shape[1] for q_l, kv_l in zip(req_q_lens, req_kv_lens)
+        ):
+            batched_kv = True
+        else:
+            return False
+
+    if any(q_l <= 0 or kv_l < q_l for q_l, kv_l in zip(req_q_lens, req_kv_lens)):
+        return False
+
+    if _mate_sparse_pack8_fwd is None:
+        logger.warning_once(
+            "MATE pack8 is unavailable (%s); using sparse prefill.",
+            _MATE_SPARSE_PACK8_IMPORT_ERROR,
+        )
+        return False
+
+    sink_local = attn_sink[:local_heads].contiguous() if attn_sink is not None else None
+    q_offset = 0
+    for req_idx, (q_len, kv_len) in enumerate(zip(req_q_lens, req_kv_lens)):
+        req_q = q[q_offset : q_offset + q_len]
+        req_out = out[q_offset : q_offset + q_len]
+        req_kv = kv[req_idx, :kv_len].unsqueeze(1) if batched_kv else kv[:kv_len]
+        _run_pack8_single_request_swa(
+            q=req_q,
+            kv=req_kv,
+            sm_scale=sm_scale,
+            sink_local=sink_local,
+            out=req_out,
+            local_heads=local_heads,
+            causal_window=causal_window,
+            kv_len=kv_len,
+        )
+        q_offset += q_len
+
+    logger.info_once(
+        "Using MATE flash_mla_sparse_fwd_pack8 for SWA-only prefill with 8 local heads."
+    )
+    return True
 
 
 def flash_mla_sparse_fwd(
@@ -433,24 +964,18 @@ def flash_mla_sparse_fwd(
     attn_sink: torch.Tensor | None = None,
     topk_length: torch.Tensor | None = None,
     out: torch.Tensor | None = None,
-    allow_dsv4_tp8_mtp_direct_out: bool = False,
+    allow_sparse_direct_out: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flash_mla = _require_flashmla()
 
-    if allow_dsv4_tp8_mtp_direct_out:
-        if _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None:
-            logger.warning_once(
-                "MATE sparse direct-out is unavailable (%s); using the "
-                "public FlashMLA path.",
-                _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR,
-            )
-        elif not _MATE_SPARSE_DIRECT_OUT_ABI_SUPPORTED:
-            logger.warning_once(
-                "MATE sparse direct-out requires the validated 0.2.4 ABI; "
-                "using the public FlashMLA path."
-            )
+    if allow_sparse_direct_out and _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR is not None:
+        logger.warning_once(
+            "MATE sparse direct-out is unavailable (%s); using the "
+            "public FlashMLA path.",
+            _MATE_SPARSE_DIRECT_OUT_IMPORT_ERROR,
+        )
 
-    can_use_direct_out = _can_use_dsv4_tp8_sparse_direct_out(
+    can_use_direct_out = _can_use_sparse_direct_out(
         q,
         kv,
         indices,
@@ -458,7 +983,7 @@ def flash_mla_sparse_fwd(
         topk_length,
         out,
         d_v,
-        allow_dsv4_tp8_mtp_direct_out,
+        allow_sparse_direct_out,
     )
     if can_use_direct_out:
         assert topk_length is not None
@@ -490,37 +1015,99 @@ def flash_mla_sparse_fwd(
     return result, max_logits, lse
 
 
+_DECODE_OUT_STATE = threading.local()
+_DECODE_ALLOC_HOOK_LOCK = threading.Lock()
+_DECODE_ALLOC_ACTIVE_COUNT = 0
+_DECODE_ALLOC_HOOK_TARGET: Any = None
+_ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS: Callable[..., Any] | None = None
+
+
+def _acquire_decode_alloc_hook() -> bool:
+    """Install a ref-counted thread-local wrapper on MATE's decode allocator."""
+    global _DECODE_ALLOC_ACTIVE_COUNT
+    global _DECODE_ALLOC_HOOK_TARGET
+    global _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+    if _mate_decode_common is None:
+        return False
+    with _DECODE_ALLOC_HOOK_LOCK:
+        target = _mate_decode_common
+        current = getattr(target, "allocate_scheduled_decode_outputs", None)
+        if current is None:
+            return False
+        if not getattr(current, "_musa_thread_local_hook", False):
+            orig = current
+
+            def _thread_local_allocate(*args, **kwargs):
+                outputs = orig(*args, **kwargs)
+                wanted = getattr(_DECODE_OUT_STATE, "pending", None)
+                if wanted is not None and len(outputs) == 4:
+                    glse, out_partial, own, lse = outputs
+                    if (own.shape, own.dtype, own.device) == (
+                        wanted.shape,
+                        wanted.dtype,
+                        wanted.device,
+                    ):
+                        _DECODE_OUT_STATE.pending = None
+                        return glse, out_partial, wanted, lse
+                return outputs
+
+            _thread_local_allocate._musa_thread_local_hook = True  # type: ignore[attr-defined]
+            _thread_local_allocate._musa_orig_allocate = orig  # type: ignore[attr-defined]
+            target.allocate_scheduled_decode_outputs = _thread_local_allocate
+            _DECODE_ALLOC_HOOK_TARGET = target
+            _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = orig
+            _DECODE_ALLOC_ACTIVE_COUNT = 1
+            return True
+
+        _DECODE_ALLOC_ACTIVE_COUNT += 1
+        return True
+
+
+def _release_decode_alloc_hook() -> None:
+    """Restore the unwrapped allocator once all active contexts have exited."""
+    global _DECODE_ALLOC_ACTIVE_COUNT
+    global _DECODE_ALLOC_HOOK_TARGET
+    global _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+    with _DECODE_ALLOC_HOOK_LOCK:
+        if _DECODE_ALLOC_ACTIVE_COUNT > 0:
+            _DECODE_ALLOC_ACTIVE_COUNT -= 1
+        if (
+            _DECODE_ALLOC_ACTIVE_COUNT == 0
+            and _DECODE_ALLOC_HOOK_TARGET is not None
+            and _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS is not None
+        ):
+            current = getattr(
+                _DECODE_ALLOC_HOOK_TARGET, "allocate_scheduled_decode_outputs", None
+            )
+            if getattr(current, "_musa_thread_local_hook", False):
+                _DECODE_ALLOC_HOOK_TARGET.allocate_scheduled_decode_outputs = (
+                    _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS
+                )
+            _DECODE_ALLOC_HOOK_TARGET = None
+            _ORIG_ALLOCATE_SCHEDULED_DECODE_OUTPUTS = None
+
+
 @contextlib.contextmanager
 def _decode_writes_into(
     out: torch.Tensor | None, *inputs: torch.Tensor | None
 ) -> Iterator[None]:
     """MATE's scheduled sparse decode writes its output into ``out`` instead of a
     buffer of its own when that buffer would have the same shape, dtype and device."""
-    allocate = getattr(_mate_decode_common, "allocate_scheduled_decode_outputs", None)
-    if (
-        out is None
-        or allocate is None
-        or not out.is_contiguous()
-        or _out_overlaps_inputs(out, *inputs)
-    ):
-        yield
-        return
-    pending = [out]
-
-    def allocate_into_out(*args, **kwargs):
-        outputs = allocate(*args, **kwargs)
-        if pending and len(outputs) == 4:
-            glse, out_partial, own, lse = outputs
-            own_layout = (own.shape, own.dtype, own.device)
-            if own_layout == (out.shape, out.dtype, out.device):
-                return glse, out_partial, pending.pop(), lse
-        return outputs
-
-    _mate_decode_common.allocate_scheduled_decode_outputs = allocate_into_out
+    # An inner decode must mask the outer buffer even without a usable output.
+    previous = getattr(_DECODE_OUT_STATE, "pending", None)
+    acquired = (
+        out is not None
+        and out.is_contiguous()
+        and not _out_overlaps_inputs(out, *inputs)
+        and _acquire_decode_alloc_hook()
+    )
+    _DECODE_OUT_STATE.pending = out if acquired else None
     try:
         yield
     finally:
-        _mate_decode_common.allocate_scheduled_decode_outputs = allocate
+        _DECODE_OUT_STATE.pending = previous
+        if acquired:
+            _release_decode_alloc_hook()
 
 
 def flash_mla_with_kvcache(

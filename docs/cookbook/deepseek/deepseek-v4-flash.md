@@ -10,9 +10,8 @@ an MTP-off profile for deployments that do not use speculative decoding.
 > Start with **MTP4** when decode latency is the priority, especially at small
 > batches.
 
-This MTP4 profile carries forward the v0.24 tuning. The v0.28.0-dev branch
-still requires verification-semantics and serving-health validation on the
-target image before this candidate is promoted to a production recommendation.
+Revalidate verification semantics and serving health on your target deployment
+before promoting a candidate profile to production.
 
 ## At a glance
 
@@ -32,12 +31,19 @@ target image before this candidate is promoted to a production recommendation.
 
 ## Prerequisites
 
-- vLLM-MUSA v0.28.0-dev.
 - Eight S5000 GPUs available to the server process.
 - The checkpoint mounted at `/models/DeepSeek-V4-Flash-Base`, or an
   equivalent path substituted in the command.
 - Both launch profiles use the `/models` mount and the same served model name,
   `DeepSeek-V4-Flash-Base`, so the verification request can be reused.
+
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`deepseek-ai/DeepSeek-V4-Flash`](https://modelscope.cn/models/deepseek-ai/DeepSeek-V4-Flash) (ModelScope) @ 4e9bb2457e147f6ebfe2a46f3df047dc9869e224 |
+| Hardware | 8x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
 
 ## Launching the server
 
@@ -46,10 +52,6 @@ target image before this candidate is promoted to a production recommendation.
 This profile uses a fixed four-token MTP draft.
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export SAFETENSORS_FAST_GPU=1
-export PYTHONUNBUFFERED=1
 export VLLM_USE_DEEP_GEMM=1
 export VLLM_USE_DEEP_GEMM_E8M0=0
 export VLLM_DEEP_GEMM_WARMUP=skip
@@ -84,9 +86,6 @@ memory on some 8x S5000 deployments. Reduce `max-num-seqs` and the graph
 capture ceiling together, then revalidate before production use.
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export SAFETENSORS_FAST_GPU=1
 export VLLM_USE_DEEP_GEMM=1
 export VLLM_USE_DEEP_GEMM_E8M0=0
 export VLLM_DEEP_GEMM_WARMUP=skip

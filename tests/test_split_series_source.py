@@ -3,7 +3,6 @@
 
 from pathlib import Path
 
-
 SERIES = Path(__file__).resolve().parents[1] / "vllm_musa/patches/series"
 
 
@@ -20,8 +19,8 @@ def _read_patch(path: Path) -> str:
 
 def test_modelopt_fp8_uses_musa_capability_floor() -> None:
     patch_path = (
-        Path(__file__).parent.parent
-        / "vllm_musa/patches/series/0091-MUSA-allow-ModelOpt-FP8-on-MUSA-capability.patch"
+        SERIES
+        / "01-components/vllm/model_executor/layers/quantization/modelopt.py.patch"
     )
     section = _patch_section(
         patch_path.read_text(),
@@ -35,7 +34,7 @@ def test_modelopt_fp8_uses_musa_capability_floor() -> None:
 def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
     series = _patch_section(
         _read_patch(
-            SERIES / "0075-MUSA-allow-Gemma-RMSNorm-residual-donation.patch"
+            SERIES / "01-components/vllm/model_executor/layers/layernorm.py.patch"
         ),
         "vllm/model_executor/layers/layernorm.py",
     )
@@ -45,16 +44,12 @@ def test_gemma_norm_series_patch_uses_generic_inplace_ir_contract() -> None:
 
 
 def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
-    base = _read_patch(
-        SERIES / "0076-MUSA-add-gated-QKV-RMSNorm-MRoPE-IR.patch"
-    )
+    base = _read_patch(SERIES / "01-components/vllm/ir/ops/gated_qkv.py.patch")
     op = _patch_section(base, "vllm/ir/ops/gated_qkv.py")
     caller = _read_patch(
-        SERIES / "0104-MUSA-fuse-Qwen3.5-QK-mRoPE-cache-update.patch"
+        SERIES / "02-models/vllm/model_executor/models/qwen3_next.py.patch"
     )
-    section = _patch_section(
-        caller, "vllm/model_executor/models/qwen3_next.py"
-    )
+    section = _patch_section(caller, "vllm/model_executor/models/qwen3_next.py")
 
     assert '@register_op(activations=["packed_qkv"])' in op
     assert "def gated_qkv_rms_norm_rope(" in op
@@ -68,9 +63,7 @@ def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
 
 def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
     series = _patch_section(
-        _read_patch(
-            SERIES / "0035-MUSA-support-full-graph-drafts-and-pinned-metadata.patch"
-        ),
+        _read_patch(SERIES / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"),
         "vllm/v1/worker/gpu_model_runner.py",
     )
 
@@ -86,7 +79,9 @@ def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
     )
     assert "current_platform.is_musa()" in series
     assert "copy_to_gpu(num_sampled_total)" in series
-    musa_branch = series.split("MUSA-3406: copy through", 1)[1].split("else:", 1)[0]
+    musa_branch = series.split("copy through persistent pinned CPU buffers", 1)[
+        1
+    ].split("else:", 1)[0]
     assert "torch.from_numpy(cu_num_draft_tokens).to" not in musa_branch
     assert "torch.from_numpy(cu_num_sampled_tokens).to" not in musa_branch
     assert "torch.from_numpy(logits_indices).to" not in musa_branch
@@ -97,19 +92,23 @@ def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
 def test_deepseek_v4_materialized_indexer_series_patch_present() -> None:
     series = _patch_section(
         _read_patch(
-            SERIES / "0013-MUSA-vllm.model_executor.layers.sparse_attn_indexer.patch"
+            SERIES
+            / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
         ),
         "vllm/model_executor/layers/sparse_attn_indexer.py",
     )
+    oot_indexer = (
+        Path(__file__).resolve().parents[1] / "vllm_musa/kernels/sparse_attn_indexer.py"
+    ).read_text(encoding="utf-8")
 
+    assert "_musa_fill_exact_sparse_indexer_indices(" in series
     assert "VLLM_MUSA_DEEPSEEK_V4_INDEXER_TOPK_PREFILL" not in series
-    assert "return True" in series
-    assert "width = 640" in series
-    assert "chunk_rows = 512" in series
-    assert "sorted=materialized_topk_sorted" in series
-    assert "materialized_direct_topk" in series
-    assert "direct_local" in series
-    assert "deepseek_v4_indexer_rerank_prefill" in series
-    assert "Paged-MQA logits use absolute prefix coordinates" in series
-    assert "context_lens = row_ends.reshape(rows, 1).contiguous()" in series
-    assert "_musa_try_fill_prefill_topk_from_materialized_logits" in series
+    assert "VLLM_MUSA_DEEPSEEK_V4_INDEXER_TOPK_PREFILL" not in oot_indexer
+    assert "return True" in oot_indexer
+    assert "chunk_rows = 512" in oot_indexer
+    assert "ExactIndexerMaterializationMode.DEEPSEEK_V4" in oot_indexer
+    assert "_musa_select_indexer_topk_windows(" in oot_indexer
+    assert "deepseek_v4_indexer_rerank_prefill" not in oot_indexer
+    assert "Paged-MQA logits use absolute prefix coordinates" in oot_indexer
+    assert "context_lens = row_ends.reshape(rows, 1).contiguous()" in oot_indexer
+    assert "_musa_try_fill_prefill_topk_from_materialized_logits" in oot_indexer

@@ -65,8 +65,7 @@ def matches_qwen3_next_80b_gdn_layer(
 ) -> bool:
     """Match the V2 runner and the interleaved Next-80B projection."""
     return (
-        vllm_config.use_v2_model_runner
-        and vllm_config.kv_transfer_config is None
+        vllm_config.kv_transfer_config is None
         and not vllm_config.cache_config.enable_prefix_caching
         and gqa_interleaved_layout
         and layer.num_k_heads == 16
@@ -80,7 +79,10 @@ def matches_qwen3_next_80b_gdn_layout(
     layer, qkv, a, b, out, conv_state, ssm_state, indices, *, num_tokens: int
 ) -> bool:
     """Match TP-local decode tensors before the convolution writes its state."""
-    slots = _QWEN3_NEXT_80B_MAX_SEQS + 1  # V2 reserves the null block.
+    # Both views address the same physical pages, not max_num_seqs + 1 slots.
+    if ssm_state.ndim != 4 or conv_state.ndim != 3:
+        return False
+    slots = ssm_state.shape[0]
     channels = _QWEN3_NEXT_80B_CONV_DIM // _QWEN3_NEXT_80B_TP
     width = _QWEN3_NEXT_80B_CONV_WIDTH
     heads = _QWEN3_NEXT_80B_V_HEADS // _QWEN3_NEXT_80B_TP
@@ -92,9 +94,10 @@ def matches_qwen3_next_80b_gdn_layout(
         and indices.shape == (num_tokens,)
         and conv_state.shape == (slots, channels, width - 1)
         and conv.weight.shape == (channels, 1, width)
+        and conv.weight.stride(-1) == 1
         and conv.bias is None
         and ssm_state.shape == (slots, heads, head_dim, head_dim)
-        and ssm_state.is_contiguous()
+        and slots >= num_tokens
         and layer.A_log.shape == layer.dt_bias.shape == (heads,)
         and layer.A_log.is_contiguous()
         and layer.dt_bias.is_contiguous()
@@ -103,6 +106,7 @@ def matches_qwen3_next_80b_gdn_layout(
         and a.shape == b.shape == (num_tokens, heads)
         and a.is_contiguous()
         and b.is_contiguous()
+        and out.ndim == 3
         and out.shape[1:] == (heads, head_dim)
         and out.shape[0] >= num_tokens
         and out.is_contiguous()
@@ -123,8 +127,11 @@ def matches_qwen35_moe_bf16_prefill_layer(
     *,
     min_tokens: int,
 ) -> bool:
-    """Match the layer-bound Qwen3.5/3.6-35B-A3B prefill signature.
+    """Match the layer-bound Qwen3.5/3.6-35B-A3B TP4 BF16 prefill signature.
 
+    With shared expert folding (enabled by default on Qwen3.5/3.6 MoE), TP4
+    local weights have ``E=257`` and ``top_k=9``; without folding they have
+    ``E=256`` and ``top_k=8``.  Both share the same local ``N/K/V`` dimensions.
     The caller is the generic fused-MoE custom-op boundary, so tensor and
     layout checks remain here rather than attempting to recover model config
     from global runtime state on every token.
@@ -134,20 +141,25 @@ def matches_qwen35_moe_bf16_prefill_layer(
         return str(value).lower().removeprefix("torch.")
 
     try:
+        folded = global_num_experts == 257
+        unfolded = global_num_experts == 256
+        expected_experts = 257 if folded else 256
+        expected_top_k = 9 if folded else 8
         return (
-            global_num_experts == 256
+            (folded or unfolded)
             and hidden_states.ndim == 2
             and dtype_name(hidden_states.dtype) == "bfloat16"
             and dtype_name(w1.dtype) == "bfloat16"
             and dtype_name(w2.dtype) == "bfloat16"
             and hidden_states.shape[0] >= min_tokens
             and hidden_states.shape[1] == 2048
-            and tuple(w1.shape) == (256, 256, 2048)
-            and tuple(w2.shape) == (256, 2048, 128)
+            and tuple(w1.shape) == (expected_experts, 256, 2048)
+            and tuple(w2.shape) == (expected_experts, 2048, 128)
             and topk_weights.ndim == 2
             and topk_ids.ndim == 2
             and topk_weights.shape == topk_ids.shape
-            and topk_ids.shape[1] == 8
+            and topk_ids.shape[0] == hidden_states.shape[0]
+            and topk_ids.shape[1] == expected_top_k
         )
     except (AttributeError, IndexError, TypeError, ValueError):
         return False
@@ -320,24 +332,6 @@ def _qwen35_gdn_prefill_preferred(
     )
 
 
-def _qwen35_moe_prefill_preferred(
-    model: ModelSignature,
-    execution: ExecutionSignature,
-) -> bool:
-    return (
-        model.family is ModelFamily.QWEN35_36
-        and model.has_routed_experts is True
-        and model.dtype == "bfloat16"
-        and model.hidden_size == 2048
-        and model.num_experts == 256
-        and model.num_experts_per_tok == 8
-        and model.moe_intermediate_size == 512
-        and execution.has_parallel_config
-        and execution.tensor_parallel_size == 4
-        and execution.pipeline_parallel_size == 1
-    )
-
-
 def _qwen3_next_80b_gdn_decode_supported(
     model: ModelSignature,
     execution: ExecutionSignature,
@@ -380,7 +374,8 @@ def resolve_qwen_contract(
     if _qwen3_next_80b_gdn_decode_supported(model, execution):
         features = frozenset({OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE})
         prefer_decode = (
-            execution.cudagraph_mode == "piecewise"
+            execution.v2_model_runner
+            and execution.cudagraph_mode == "piecewise"
             and not execution.batch_invariant_enabled
         )
         return MusaOptimizationContract(
@@ -429,8 +424,7 @@ def resolve_qwen_contract(
 
     model = replace(model, family=family, role=role)
     preferred: set[OptimizationFeature] = set()
-    if _has_architecture(model, QWEN_V2_SAMPLING_ARCHITECTURES):
-        preferred.add(OptimizationFeature.QWEN_V2_SAMPLING)
+    has_v2_sampling = _has_architecture(model, QWEN_V2_SAMPLING_ARCHITECTURES)
     if (
         _has_architecture(model, QWEN_LEGACY_SAMPLING_ARCHITECTURES)
         and not execution.has_speculative_config
@@ -455,8 +449,6 @@ def resolve_qwen_contract(
         preferred.add(OptimizationFeature.QWEN3_DENSE_FP8_POST_GRAD_FUSIONS)
     if _qwen35_gdn_prefill_preferred(model, execution):
         preferred.add(OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL)
-    if _qwen35_moe_prefill_preferred(model, execution):
-        preferred.add(OptimizationFeature.QWEN35_MOE_BF16_PREFILL)
     if model.family is ModelFamily.QWEN35_36:
         # The FP8 fold is safe once the quant method observes a route that has
         # already been extended by the fused routed+shared gate. The quant
@@ -467,7 +459,7 @@ def resolve_qwen_contract(
             preferred.add(OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK)
 
     if model.vocab_size in (151936, 152064, 248320):
-        if OptimizationFeature.QWEN_V2_SAMPLING in preferred:
+        if has_v2_sampling:
             preferred.update(
                 {
                     OptimizationFeature.QWEN_V2_GUMBEL,
@@ -477,12 +469,7 @@ def resolve_qwen_contract(
                 }
             )
         if OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred:
-            preferred.update(
-                {
-                    OptimizationFeature.QWEN_LEGACY_GUMBEL,
-                    OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER,
-                }
-            )
+            preferred.add(OptimizationFeature.QWEN_LEGACY_GUMBEL)
         if (
             OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred
             and execution.tensor_parallel_size == 4

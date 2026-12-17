@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/ir/ops/__init__.py
+
+Musa-Series: 01-components/vllm/ir/ops/__init__.py.patch
+---
+ vllm/ir/ops/__init__.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/ir/ops/__init__.py b/vllm/ir/ops/__init__.py
+index 13e2b7dda9..aeaf063d74 100644
+--- a/vllm/ir/ops/__init__.py
++++ b/vllm/ir/ops/__init__.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ from .activation import gelu_and_mul_sparse
++from .gated_qkv import gated_qkv_rms_norm_rope
+ from .layernorm import fused_add_rms_norm, rms_norm
+ 
+-__all__ = ["rms_norm", "fused_add_rms_norm", "gelu_and_mul_sparse"]
++__all__ = ["rms_norm", "fused_add_rms_norm", "gelu_and_mul_sparse", "gated_qkv_rms_norm_rope"]

@@ -77,5 +77,7 @@ def _select_qwen_sample_input_views(
 def install_qwen_sample_input_views() -> None:
     from vllm.v1.worker.gpu.sample.sampler import Sampler
 
+    if not hasattr(Sampler, "_musa_select_sample_input_views"):
+        Sampler._musa_select_sample_input_views = _select_qwen_sample_input_views
     if not hasattr(Sampler, "_musa_select_qwen_sample_input_views"):
         Sampler._musa_select_qwen_sample_input_views = _select_qwen_sample_input_views

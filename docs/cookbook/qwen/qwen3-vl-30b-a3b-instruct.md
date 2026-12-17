@@ -19,13 +19,17 @@ Vision-language MoE recipe for four S5000 GPUs.
 | Maximum context | 8,192 tokens |
 | Maximum sequences | 64 |
 
+## Validation
+
+| Item | Value |
+|---|---|
+| Checkpoint | [`Qwen/Qwen3-VL-30B-A3B-Instruct`](https://modelscope.cn/models/Qwen/Qwen3-VL-30B-A3B-Instruct) (ModelScope) @ 0639f696c2d063cca6c5b0c7b0dc94cb76d47cd2 |
+| Hardware | 4x S5000 |
+| Served request | 2K/1K, 3K/1K, 3.5K/1K, 4K/1K, 4K/1.5K, 500 prompts each |
+
 ## Launching the server
 
 ```bash
-export VLLM_PLUGINS=musa,musa_custom_ops
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export PYTHONUNBUFFERED=1
-export SAFETENSORS_FAST_GPU=1
 
 vllm serve /models/Qwen3-VL-30B-A3B-Instruct \
   --trust-remote-code \

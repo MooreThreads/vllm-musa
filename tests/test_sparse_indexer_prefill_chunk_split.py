@@ -3,48 +3,69 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = next(
-    (ROOT / "vllm_musa/patches/series").glob(
-        "*-MUSA-split-multi-request-indexer-prefill-chunks-per-*.patch"
-    )
+PATCH = (
+    ROOT
+    / "vllm_musa/patches/series"
+    / "01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch"
 )
 
 
-def _added_lines() -> list[str]:
-    return [
-        line[1:].strip()
-        for line in PATCH.read_text().splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
+OOT_INDEXER = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
+
+
+def _oot_lines() -> list[str]:
+    return [line.strip() for line in OOT_INDEXER.read_text().splitlines()]
 
 
 def test_patch_only_changes_the_sparse_indexer() -> None:
     text = PATCH.read_text()
     changed = {
-        line[len("+++ b/") :]
-        for line in text.splitlines()
-        if line.startswith("+++ b/")
+        line[len("+++ b/") :] for line in text.splitlines() if line.startswith("+++ b/")
     }
     assert changed == {"vllm/model_executor/layers/sparse_attn_indexer.py"}
     assert "From: musa <musa@local>" in text
 
 
 def test_refused_chunks_are_split_before_the_row_loop() -> None:
-    added = _added_lines()
-    split = added.index("sub_chunks = _musa_split_prefill_chunk_per_request(chunk)")
-    requeue = added.index("chunks[:0] = sub_chunks")
+    lines = _oot_lines()
+    split = lines.index("sub_chunks = _musa_split_prefill_chunk_per_request(chunk)")
+    requeue = lines.index("chunks[:0] = sub_chunks")
     assert split < requeue
-    assert "num_reqs=1," in added
+    assert "num_reqs=1," in lines
+
+
+@pytest.fixture
+def sparse(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    from vllm.platforms import current_platform
+    from vllm.platforms.interface import Platform
+
+    if not callable(getattr(current_platform, "is_musa", None)):
+        monkeypatch.setattr(Platform, "is_musa", lambda self: False, raising=False)
+    from vllm_musa.kernels import sparse_attn_indexer
+
+    return sparse_attn_indexer
+
+
+def test_applied_indexer_imports_oot_entry_point(sparse: ModuleType) -> None:
+    from vllm.model_executor.layers import sparse_attn_indexer
+
+    assert (
+        sparse_attn_indexer._musa_fill_exact_sparse_indexer_indices
+        is sparse._musa_fill_exact_sparse_indexer_indices
+    )
 
 
 def _chunk(seq_lens: list[int], query_lens: list[int]):
-    torch = pytest.importorskip("torch")
-    indexer = pytest.importorskip("vllm.v1.attention.backends.mla.indexer")
+    import torch
+    from vllm.v1.attention.backends.mla import indexer
 
     offsets = [0]
     for seq_len in seq_lens:
@@ -74,9 +95,53 @@ def _chunk(seq_lens: list[int], query_lens: list[int]):
     )
 
 
-def test_split_selects_the_same_rows_as_the_whole_chunk() -> None:
-    torch = pytest.importorskip("torch")
-    sparse = pytest.importorskip("vllm.model_executor.layers.sparse_attn_indexer")
+@pytest.mark.parametrize(
+    "raises", [False, True], ids=["short-logits", "provider-error"]
+)
+def test_rejected_contiguous_tile_retries_whole_chunk_paged(
+    sparse, monkeypatch, raises
+):
+    import torch
+    from vllm import _custom_ops
+
+    chunk = _chunk([64], [8])
+    chunk.contiguous_tile_rows = 4
+    second_tile = RuntimeError("unsupported shape") if raises else torch.empty(4, 63)
+    contiguous = Mock(side_effect=[torch.ones(4, 64), second_tile])
+    paged = Mock(return_value=torch.full((8, 64), 2))
+    provider = SimpleNamespace(
+        fp8_mqa_logits=contiguous,
+        fp8_paged_mqa_logits=paged,
+        get_paged_mqa_logits_metadata=Mock(),
+    )
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(deep_gemm=provider))
+    monkeypatch.setitem(sys.modules, "mate.deep_gemm", provider)
+    monkeypatch.setattr(_custom_ops, "cp_gather_indexer_k_quant_cache", Mock())
+    monkeypatch.setattr(sparse, "get_tp_group", lambda: SimpleNamespace(world_size=1))
+    monkeypatch.setattr(sparse, "get_forward_context", SimpleNamespace)
+    monkeypatch.setattr(
+        sparse,
+        "_musa_select_indexer_topk",
+        lambda logits, ends, output, *_: output.copy_(logits[:, :1]),
+    )
+    output = torch.full((8, 1), -1, dtype=torch.int32)
+    assert sparse._musa_try_fill_prefill_topk_from_materialized_logits(
+        torch.empty(8, 32, 128),
+        torch.empty(1, 64, 132, dtype=torch.uint8),
+        torch.empty(8, 32),
+        chunk,
+        output,
+        1,
+        sparse.ExactIndexerMaterializationMode.STANDARD,
+        topk_backend="deep_select",
+    )
+    assert contiguous.call_count == 2
+    paged.assert_called_once()
+    assert (output == 2).all()
+
+
+def test_split_selects_the_same_rows_as_the_whole_chunk(sparse: ModuleType) -> None:
+    import torch
 
     chunk = _chunk(seq_lens=[37, 50, 23], query_lens=[5, 7, 4])
     sub_chunks = sparse._musa_split_prefill_chunk_per_request(chunk)
@@ -126,9 +191,7 @@ def test_split_selects_the_same_rows_as_the_whole_chunk() -> None:
     assert torch.equal(whole, split)
 
 
-def test_split_declines_single_and_keyless_requests() -> None:
-    sparse = pytest.importorskip("vllm.model_executor.layers.sparse_attn_indexer")
-
+def test_split_declines_single_and_keyless_requests(sparse: ModuleType) -> None:
     assert sparse._musa_split_prefill_chunk_per_request(_chunk([37], [5])) is None
     keyless = _chunk(seq_lens=[37, 0, 9], query_lens=[5, 2, 3])
     assert sparse._musa_split_prefill_chunk_per_request(keyless) is None
