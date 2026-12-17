@@ -489,15 +489,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
 
         device = weight.device
         x = torch.zeros((1, dim), dtype=weight.dtype, device=device)
-        conv_state = torch.zeros(
-            (1, dim, 3), dtype=weight.dtype, device=device
-        )
-        cache_indices = torch.zeros(
-            (1,), dtype=torch.int32, device=device
-        )
-        query_start_loc = torch.tensor(
-            [0, 1], dtype=torch.int32, device=device
-        )
+        conv_state = torch.zeros((1, dim, 3), dtype=weight.dtype, device=device)
+        cache_indices = torch.zeros((1,), dtype=torch.int32, device=device)
+        query_start_loc = torch.tensor([0, 1], dtype=torch.int32, device=device)
         has_initial = torch.ones((1,), dtype=torch.bool, device=device)
         try:
             # Compile both runtime variants used by real prefill metadata.

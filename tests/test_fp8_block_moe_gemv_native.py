@@ -73,12 +73,12 @@ def test_native_gate_enables_block_128_and_dispatch() -> None:
     assert "native_block.fp8_block_moe_gemv_native(" in impl
     fused_moe = FUSED_MOE.read_text(encoding="utf-8")
     assert "VLLM_MUSA_FP8_BLOCK_SCALED_MOE_GEMV_NATIVE" not in fused_moe
-    assert "VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS" not in fused_moe
+    assert "VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS" in fused_moe
     native_gate = _function(FUSED_MOE, "_native_fp8_block_scaled_moe_gemv_supported")
     for marker in (
         "block_shape[0] != block_shape[1]",
         "block_shape[0] not in _FP8_BLOCK_SCALED_MOE_GEMV_BLOCK_SIZES",
-        "(hidden_size, inter, block) not in _FP8_BLOCK_MOE_GEMV_NATIVE_SHAPES",
+        "matches_qwen4_fp8_block_moe_gemv_shape(",
         "num_tokens <= 0",
         "hidden_size % block != 0",
         "inter % block != 0",
@@ -96,10 +96,10 @@ def test_native_block_moe_measured_tiles_and_thresholds_are_pinned() -> None:
     assert "def fp8_block_moe_gemv_measured(" in gemv
     assert "def fp8_block_moe_gemv_fuse_swiglu(" in gemv
     fused_moe = FUSED_MOE.read_text(encoding="utf-8")
-    assert "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS = 5" in fused_moe
+    assert "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS = _env_int(" in fused_moe
+    assert '"VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 5' in fused_moe
     assert (
-        "_FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS = {32: 32, 64: 12, 128: 16}"
-        in fused_moe
+        "_FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS = {32: 32, 64: 12, 128: 16}" in fused_moe
     )
     assert "fp8_block_moe_gemv_fuse_swiglu(" in _function(
         FUSED_MOE, "_musa_fp8_block_moe_gemv"
@@ -155,9 +155,7 @@ def _meta_tensors(shape: tuple[int, int, int, int, int], tokens: int) -> dict:
         "w1_scale": _empty(
             (experts, (2 * inter) // block, hidden // block), torch.float32
         ),
-        "w2_scale": _empty(
-            (experts, hidden // block, inter // block), torch.float32
-        ),
+        "w2_scale": _empty((experts, hidden // block, inter // block), torch.float32),
     }
 
 
@@ -174,7 +172,21 @@ def _native_supported(native, tensors: dict, block_shape) -> bool:
     )
 
 
-def _scaled_supported(fused_moe, tensors: dict, block_shape, clamp_limit=None) -> bool:
+def _qwen4_fp8_features() -> int:
+    from vllm_musa.optimization_contract import FusedMoEOptimizationFeature
+
+    return int(FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV)
+
+
+def _scaled_supported(
+    fused_moe,
+    tensors: dict,
+    block_shape,
+    clamp_limit=None,
+    musa_optimization_features: int | None = None,
+) -> bool:
+    if musa_optimization_features is None:
+        musa_optimization_features = _qwen4_fp8_features()
     return fused_moe._native_fp8_block_scaled_moe_gemv_supported(
         tensors["hidden_states"],
         tensors["w1"],
@@ -185,6 +197,7 @@ def _scaled_supported(fused_moe, tensors: dict, block_shape, clamp_limit=None) -
         tensors["w2_scale"],
         block_shape,
         clamp_limit,
+        musa_optimization_features,
     )
 
 
@@ -208,15 +221,14 @@ def _can_use(fused_moe, tensors: dict, block_shape, **overrides) -> bool:
         "w1_bias": None,
         "w2_bias": None,
         "gemm1_clamp_limit": None,
+        "musa_optimization_features": _qwen4_fp8_features(),
     }
     kwargs.update(overrides)
     return fused_moe._can_use_musa_fp8_block_moe_gemv(**kwargs)
 
 
 def _set_native_gates(monkeypatch, fused_moe) -> None:
-    monkeypatch.setattr(
-        fused_moe, "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", DEFAULT_MAX_TOKENS
-    )
+    monkeypatch.setattr(fused_moe, "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", DEFAULT_MAX_TOKENS)
     monkeypatch.setattr(
         fused_moe,
         "_FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS",
@@ -248,6 +260,42 @@ def test_native_gate_matches_actual_shapes_across_token_counts(monkeypatch) -> N
             assert result is (tokens <= max_tokens), (name, tokens, max_tokens)
 
 
+def test_legacy_fp8_block_gemv_max_tokens_override_remains(monkeypatch) -> None:
+    fused_moe = _import_fused_moe()
+    _set_native_gates(monkeypatch, fused_moe)
+    monkeypatch.setattr(fused_moe, "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 0)
+    tensors = _meta_tensors(ACTUAL_SHAPES["qwen38_tp8"], 1)
+    block_shape = [128, 128]
+    assert not _can_use(
+        fused_moe,
+        tensors,
+        block_shape,
+        musa_optimization_features=0,
+    )
+    monkeypatch.setattr(fused_moe, "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 1)
+    assert _can_use(
+        fused_moe,
+        tensors,
+        block_shape,
+        musa_optimization_features=0,
+    )
+
+
+def test_native_scaled_gate_requires_qwen_contract_feature(monkeypatch) -> None:
+    fused_moe = _import_fused_moe()
+    _set_native_gates(monkeypatch, fused_moe)
+    for name in ("qwen4_tp1", "qwen38_tp8"):
+        tensors = _meta_tensors(ACTUAL_SHAPES[name], 1)
+        block_shape = [128, 128]
+        assert not _scaled_supported(
+            fused_moe,
+            tensors,
+            block_shape,
+            musa_optimization_features=0,
+        ), name
+        assert _scaled_supported(fused_moe, tensors, block_shape), name
+
+
 def test_native_gate_unsupported_shape_keeps_measured_triton_fallback(
     monkeypatch,
 ) -> None:
@@ -276,9 +324,7 @@ def test_native_gate_unsupported_shape_keeps_measured_triton_fallback(
     shape16 = (16, 128, 64, 4, 16)
     for tokens in TOKENS:
         tensors = _meta_tensors(shape16, tokens)
-        assert _can_use(fused_moe, tensors, [16, 16]) is (
-            tokens <= DEFAULT_MAX_TOKENS
-        )
+        assert _can_use(fused_moe, tensors, [16, 16]) is (tokens <= DEFAULT_MAX_TOKENS)
 
 
 def test_native_gate_leaves_existing_dsv4_fallback_unchanged(monkeypatch) -> None:
@@ -492,9 +538,9 @@ def test_can_use_gate_feature_flags_fail_closed(monkeypatch) -> None:
         case_overrides = {
             key: value for key, value in override.items() if key != "block_shape"
         }
-        assert (
-            _can_use(fused_moe, base, case_block_shape, **case_overrides) is False
-        ), name
+        assert _can_use(fused_moe, base, case_block_shape, **case_overrides) is False, (
+            name
+        )
 
 
 def test_measured_tables_and_fused_swiglu_predictions() -> None:
@@ -533,9 +579,7 @@ def _block_fp8_weight(shape: tuple[int, ...], block: int):
     n, k = shape[-2:]
     blocks = weight.view(*lead, n // block, block, k // block, block)
     scale = torch.exp2(
-        torch.ceil(
-            torch.log2(blocks.abs().amax(dim=(-3, -1)).clamp_min(1e-30) / 448.0)
-        )
+        torch.ceil(torch.log2(blocks.abs().amax(dim=(-3, -1)).clamp_min(1e-30) / 448.0))
     )
     scale_view = scale.view(*lead, n // block, 1, k // block, 1)
     quant = (blocks / scale_view).clamp(-448, 448).to(torch.float8_e4m3fn)
@@ -588,19 +632,15 @@ def _native_reference(
         act = (torch.nn.functional.silu(gate) * up).to(torch.bfloat16).float()
         down = torch.bmm(deq2[safe_ids], act.unsqueeze(-1)).squeeze(-1)
         down = down.view(chunk_tokens, top_k, hidden_size)
-        down = (
-            down
-            * weights[start:end].unsqueeze(-1)
-            * valid.unsqueeze(-1).float()
-        )
+        down = down * weights[start:end].unsqueeze(-1) * valid.unsqueeze(-1).float()
         out[start:end] = down.sum(dim=1).to(hidden.dtype)
     return out
 
 
 def _random_routing(experts: int, tokens: int, topk: int, device: str = "musa"):
-    ids = torch.stack(
-        [torch.randperm(experts)[:topk] for _ in range(tokens)]
-    ).to(device=device, dtype=torch.int32)
+    ids = torch.stack([torch.randperm(experts)[:topk] for _ in range(tokens)]).to(
+        device=device, dtype=torch.int32
+    )
     weights = torch.softmax(
         torch.randn(tokens, topk, device=device, dtype=torch.float32), dim=-1
     )
@@ -667,9 +707,7 @@ def test_native_block_moe_covers_scale_blocks_and_clamp(block, clamp_limit) -> N
     w1, w1_scale = _block_fp8_weight((experts, 2 * inter, hidden), block)
     w2, w2_scale = _block_fp8_weight((experts, hidden, inter), block)
     ids, weights = _random_routing(experts, tokens, topk)
-    assert native.supported(
-        x, w1, w2, weights, ids, w1_scale, w2_scale, [block, block]
-    )
+    assert native.supported(x, w1, w2, weights, ids, w1_scale, w2_scale, [block, block])
     got = native.fp8_block_moe_gemv_native(
         x, w1, w2, weights, ids, w1_scale, w2_scale, clamp_limit
     )
@@ -694,9 +732,7 @@ def test_native_block_moe_supports_topk_bounds(topk) -> None:
     w1, w1_scale = _block_fp8_weight((experts, 2 * inter, hidden), block)
     w2, w2_scale = _block_fp8_weight((experts, hidden, inter), block)
     ids, weights = _random_routing(experts, tokens, topk)
-    assert native.supported(
-        x, w1, w2, weights, ids, w1_scale, w2_scale, [block, block]
-    )
+    assert native.supported(x, w1, w2, weights, ids, w1_scale, w2_scale, [block, block])
     got = native.fp8_block_moe_gemv_native(
         x, w1, w2, weights, ids, w1_scale, w2_scale, None
     )
@@ -723,9 +759,7 @@ def test_native_block_moe_invalid_experts_early_exit() -> None:
     ids[0, :3] = -1
     ids[1, 2:5] = experts
     ids[2, :] = -1
-    assert native.supported(
-        x, w1, w2, weights, ids, w1_scale, w2_scale, [block, block]
-    )
+    assert native.supported(x, w1, w2, weights, ids, w1_scale, w2_scale, [block, block])
     got = native.fp8_block_moe_gemv_native(
         x, w1, w2, weights, ids, w1_scale, w2_scale, None
     )

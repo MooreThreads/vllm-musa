@@ -192,9 +192,7 @@ def _fold_shared_expert_weights(self, layer: RoutedExperts) -> None:
         "w13_weight": torch.cat(
             [routed_w13, shared_w13.unsqueeze(0)], dim=0
         ).contiguous(),
-        "w2_weight": torch.cat(
-            [routed_w2, shared_w2.unsqueeze(0)], dim=0
-        ).contiguous(),
+        "w2_weight": torch.cat([routed_w2, shared_w2.unsqueeze(0)], dim=0).contiguous(),
         f"w13_{scale_name}": torch.cat(
             [routed_s13, shared_s13.unsqueeze(0)], dim=0
         ).contiguous(),
@@ -312,6 +310,9 @@ def apply(
             apply_router_weight_on_input=layer.apply_router_weight_on_input,
             expert_map=layer.expert_map,
             quant_config=self.moe_quant_config,
+            musa_optimization_features=getattr(
+                layer.moe_config, "musa_optimization_features", 0
+            ),
         )
         if not run_shared_in_quant_method:
             return routed

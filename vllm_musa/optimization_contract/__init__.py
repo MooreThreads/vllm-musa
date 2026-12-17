@@ -9,8 +9,11 @@ from .policy import (
     should_use_native_quantized_piecewise_op,
 )
 from .qwen import (
+    fused_moe_optimization_features,
+    matches_qwen4_fp8_block_moe_gemv_shape,
     matches_qwen35_moe_bf16_decode_gemv_layer,
     matches_qwen35_moe_bf16_prefill_layer,
+    qwen4_deepgemm_prefill_min_tokens,
 )
 from .resolver import (
     bind_optimization_contract,
@@ -19,6 +22,7 @@ from .resolver import (
 )
 from .types import (
     ExecutionSignature,
+    FusedMoEOptimizationFeature,
     ModelFamily,
     ModelRole,
     ModelSignature,
@@ -28,6 +32,7 @@ from .types import (
 
 __all__ = [
     "ExecutionSignature",
+    "FusedMoEOptimizationFeature",
     "ModelFamily",
     "ModelRole",
     "ModelSignature",
@@ -38,8 +43,11 @@ __all__ = [
     "deepseek_v4_long_prefill_logits_budget_mb",
     "deepseek_v4_long_prefill_tp_partition_min_seq_len",
     "deepseek_v4_prefill_score_deepgemm_enabled",
+    "fused_moe_optimization_features",
     "matches_qwen35_moe_bf16_decode_gemv_layer",
     "matches_qwen35_moe_bf16_prefill_layer",
+    "matches_qwen4_fp8_block_moe_gemv_shape",
+    "qwen4_deepgemm_prefill_min_tokens",
     "prefers_optimization",
     "prefers_feature",
     "resolve_optimization_contract",

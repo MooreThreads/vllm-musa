@@ -35,9 +35,10 @@ def _installed_mate_supports_strided_kv() -> bool:
     """Whether the installed MATE can read a strided 4-D K/V cache in place."""
     try:
         from mate.qsa_kernels.core import run_qsa_core_paged_prefill
-        return "kv_page_size" in inspect.signature(
-            run_qsa_core_paged_prefill
-        ).parameters
+
+        return (
+            "kv_page_size" in inspect.signature(run_qsa_core_paged_prefill).parameters
+        )
     except Exception:
         return False
 

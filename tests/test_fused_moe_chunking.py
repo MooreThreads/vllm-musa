@@ -256,6 +256,8 @@ def _deepgemm_gate_kwargs(torch_module):
 def _qwen38_deepgemm_gate_kwargs(
     torch_module, *, folded: bool = False, tokens: int = 16384
 ):
+    from vllm_musa.optimization_contract import FusedMoEOptimizationFeature
+
     local_experts = 513 if folded else 512
     top_k = 11 if folded else 10
     return {
@@ -285,6 +287,9 @@ def _qwen38_deepgemm_gate_kwargs(
         ),
         "w2_scale": torch_module.empty(
             (local_experts, 20, 1), device="meta", dtype=torch_module.float32
+        ),
+        "musa_optimization_features": int(
+            FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
         ),
     }
 
@@ -449,6 +454,17 @@ def test_musa_deepgemm_prefill_gate_accepts_qwen38_tp8_routes():
 
     kwargs["expert_map"] = None
     kwargs["block_shape"] = [64, 64]
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+
+def test_musa_deepgemm_prefill_qwen38_requires_contract_feature() -> None:
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+    assert fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+    kwargs["musa_optimization_features"] = 0
     assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
 
 

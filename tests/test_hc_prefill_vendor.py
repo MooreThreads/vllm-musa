@@ -81,9 +81,7 @@ def test_hc_mix_prefill_parity(
             dtype=torch.bfloat16,
             device="musa",
         )
-        up_weight = torch.randn(
-            width, rank, dtype=torch.bfloat16, device="musa"
-        )
+        up_weight = torch.randn(width, rank, dtype=torch.bfloat16, device="musa")
         actual_mixed, actual_injection = hc_mix_prefill(
             x, down_weight, up_weight, rank, hc_count
         )
@@ -107,21 +105,11 @@ def test_hc_combine_prefill_parity(
     torch.manual_seed(rows + hidden_size + 1)
     width = hidden_size * hc_count
     with torch.no_grad():
-        residual = torch.randn(
-            rows, width, dtype=torch.bfloat16, device="musa"
-        )
-        block = torch.randn(
-            rows, hidden_size, dtype=torch.bfloat16, device="musa"
-        )
-        injection = torch.randn(
-            rows, hc_count, dtype=torch.bfloat16, device="musa"
-        )
-        actual = hc_combine_prefill(
-            residual, block, injection, hc_count
-        )
-        expected = _reference_combine(
-            residual, block, injection, hc_count
-        )
+        residual = torch.randn(rows, width, dtype=torch.bfloat16, device="musa")
+        block = torch.randn(rows, hidden_size, dtype=torch.bfloat16, device="musa")
+        injection = torch.randn(rows, hc_count, dtype=torch.bfloat16, device="musa")
+        actual = hc_combine_prefill(residual, block, injection, hc_count)
+        expected = _reference_combine(residual, block, injection, hc_count)
     _assert_bit_equal(actual, expected)
 
 
@@ -130,18 +118,10 @@ def test_hc_combine_prefill_unit_parity() -> None:
     width = hidden_size * hc_count
     torch.manual_seed(rows + hidden_size + 3)
     with torch.no_grad():
-        residual = torch.randn(
-            rows, width, dtype=torch.bfloat16, device="musa"
-        )
-        block = torch.randn(
-            rows, hidden_size, dtype=torch.bfloat16, device="musa"
-        )
-        actual = hc_combine_prefill(
-            residual, block, None, hc_count
-        )
-        expected = _reference_combine(
-            residual, block, None, hc_count
-        )
+        residual = torch.randn(rows, width, dtype=torch.bfloat16, device="musa")
+        block = torch.randn(rows, hidden_size, dtype=torch.bfloat16, device="musa")
+        actual = hc_combine_prefill(residual, block, None, hc_count)
+        expected = _reference_combine(residual, block, None, hc_count)
     _assert_bit_equal(actual, expected)
 
 
@@ -168,13 +148,15 @@ def test_hc_combine_prefill_rounding_boundaries() -> None:
             injection = torch.zeros(
                 (rows, hc_count), dtype=torch.bfloat16, device="musa"
             )
-            actual = hc_combine_prefill(
-                residual, block, injection, hc_count
-            )
+            actual = hc_combine_prefill(residual, block, injection, hc_count)
             expected = (
-                residual.float().unflatten(-1, (hc_count, -1))
-                + block.float().unsqueeze(-2)
-            ).flatten(-2).to(torch.bfloat16)
+                (
+                    residual.float().unflatten(-1, (hc_count, -1))
+                    + block.float().unsqueeze(-2)
+                )
+                .flatten(-2)
+                .to(torch.bfloat16)
+            )
             _assert_bit_equal(actual, expected)
 
 
@@ -189,9 +171,7 @@ def test_hc_prefill_propagates_nan_and_inf() -> None:
             dtype=torch.bfloat16,
             device="musa",
         )
-        up_weight = torch.randn(
-            width, rank, dtype=torch.bfloat16, device="musa"
-        )
+        up_weight = torch.randn(width, rank, dtype=torch.bfloat16, device="musa")
         x[0, 0] = float("nan")
         x[1, 0] = float("inf")
 
@@ -210,23 +190,13 @@ def test_hc_prefill_propagates_nan_and_inf() -> None:
             torch.isinf(actual_injection), torch.isinf(expected_injection)
         )
 
-        residual = torch.randn(
-            rows, width, dtype=torch.bfloat16, device="musa"
-        )
-        block = torch.randn(
-            rows, hidden_size, dtype=torch.bfloat16, device="musa"
-        )
-        injection = torch.randn(
-            rows, hc_count, dtype=torch.bfloat16, device="musa"
-        )
+        residual = torch.randn(rows, width, dtype=torch.bfloat16, device="musa")
+        block = torch.randn(rows, hidden_size, dtype=torch.bfloat16, device="musa")
+        injection = torch.randn(rows, hc_count, dtype=torch.bfloat16, device="musa")
         residual[0, 0] = float("nan")
         block[1, 0] = float("inf")
-        actual = hc_combine_prefill(
-            residual, block, injection, hc_count
-        )
-        expected = _reference_combine(
-            residual, block, injection, hc_count
-        )
+        actual = hc_combine_prefill(residual, block, injection, hc_count)
+        expected = _reference_combine(residual, block, injection, hc_count)
         assert torch.equal(torch.isnan(actual), torch.isnan(expected))
         assert torch.equal(torch.isinf(actual), torch.isinf(expected))
 
@@ -239,9 +209,7 @@ def test_hc_prefill_is_deterministic() -> None:
         down_weight = torch.randn(
             rank + hc_count, width, dtype=torch.bfloat16, device="musa"
         )
-        up_weight = torch.randn(
-            width, rank, dtype=torch.bfloat16, device="musa"
-        )
+        up_weight = torch.randn(width, rank, dtype=torch.bfloat16, device="musa")
         first_mixed, first_injection = hc_mix_prefill(
             x, down_weight, up_weight, rank, hc_count
         )
@@ -251,15 +219,9 @@ def test_hc_prefill_is_deterministic() -> None:
         _assert_bit_equal(first_mixed, second_mixed)
         _assert_bit_equal(first_injection, second_injection)
 
-        block = torch.randn(
-            rows, hidden_size, dtype=torch.bfloat16, device="musa"
-        )
-        first = hc_combine_prefill(
-            x, block, first_injection, hc_count
-        )
-        second = hc_combine_prefill(
-            x, block, second_injection, hc_count
-        )
+        block = torch.randn(rows, hidden_size, dtype=torch.bfloat16, device="musa")
+        first = hc_combine_prefill(x, block, first_injection, hc_count)
+        second = hc_combine_prefill(x, block, second_injection, hc_count)
         _assert_bit_equal(first, second)
 
 
@@ -302,13 +264,9 @@ def test_gated_residual_prefill_dispatch_matches_fallback(
     with torch.no_grad():
         x = torch.randn(rows, width, dtype=torch.bfloat16, device="musa")
         monkeypatch.setenv("VLLM_MUSA_HC_PREFILL", "1")
-        fast_mixed, fast_injection = GatedResidual._mix_projection(
-            residual, x
-        )
+        fast_mixed, fast_injection = GatedResidual._mix_projection(residual, x)
         monkeypatch.setenv("VLLM_MUSA_HC_PREFILL", "0")
-        fallback_mixed, fallback_injection = GatedResidual._mix_projection(
-            residual, x
-        )
+        fallback_mixed, fallback_injection = GatedResidual._mix_projection(residual, x)
     _assert_bit_equal(fast_mixed, fallback_mixed)
     _assert_bit_equal(fast_injection, fallback_injection)
 
@@ -327,12 +285,8 @@ def test_hc_prefill_guards(monkeypatch: pytest.MonkeyPatch) -> None:
             dtype=torch.bfloat16,
             device="musa",
         )
-        up_weight = torch.empty(
-            (width, rank), dtype=torch.bfloat16, device="musa"
-        )
-        assert supports_hc_mix_prefill(
-            x, down_weight, up_weight, rank, hc_count
-        )
+        up_weight = torch.empty((width, rank), dtype=torch.bfloat16, device="musa")
+        assert supports_hc_mix_prefill(x, down_weight, up_weight, rank, hc_count)
         assert not supports_hc_mix_prefill(
             x[: HC_MIX_PREFILL_MIN_ROWS - 1],
             down_weight,
@@ -361,9 +315,7 @@ def test_hc_prefill_guards(monkeypatch: pytest.MonkeyPatch) -> None:
             dtype=torch.bfloat16,
             device="musa",
         )
-        assert supports_hc_combine_prefill(
-            residual, block, injection, hc_count
-        )
+        assert supports_hc_combine_prefill(residual, block, injection, hc_count)
         assert not supports_hc_combine_prefill(
             residual[: HC_COMBINE_PREFILL_MIN_ROWS - 1],
             block[: HC_COMBINE_PREFILL_MIN_ROWS - 1],
@@ -388,10 +340,6 @@ def test_hc_prefill_guards(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
         monkeypatch.setenv("VLLM_MUSA_HC_PREFILL", "0")
-        assert not supports_hc_mix_prefill(
-            x, down_weight, up_weight, rank, hc_count
-        )
-        assert not supports_hc_combine_prefill(
-            residual, block, injection, hc_count
-        )
+        assert not supports_hc_mix_prefill(x, down_weight, up_weight, rank, hc_count)
+        assert not supports_hc_combine_prefill(residual, block, injection, hc_count)
         assert os.environ["VLLM_MUSA_HC_PREFILL"] == "0"

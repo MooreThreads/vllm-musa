@@ -19,7 +19,9 @@ def _reference(x, z, weight, eps, activation):
     wf = weight.float()
     variance = xf.pow(2).mean(dim=-1, keepdim=True)
     out = xf * torch.rsqrt(variance + eps) * wf
-    gate = torch.sigmoid(zf) if activation == "sigmoid" else torch.nn.functional.silu(zf)
+    gate = (
+        torch.sigmoid(zf) if activation == "sigmoid" else torch.nn.functional.silu(zf)
+    )
     return (out * gate).to(x.dtype)
 
 
@@ -67,7 +69,12 @@ def test_musa_rms_norm_gated_matches_reference(activation, rows):
     torch.musa.set_device(0)
     device = torch.device("musa:0")
     heads, head_dim = 24, 128
-    mixed = torch.randn(rows, 5120 + heads * head_dim, dtype=torch.bfloat16, device=device)
+    mixed = torch.randn(
+        rows,
+        5120 + heads * head_dim,
+        dtype=torch.bfloat16,
+        device=device,
+    )
     z = mixed.split([5120, heads * head_dim], dim=-1)[1].reshape(rows, heads, head_dim)
     x = torch.randn(rows, heads, head_dim, dtype=torch.bfloat16, device=device)
     weight = torch.randn(head_dim, dtype=torch.bfloat16, device=device)

@@ -321,6 +321,7 @@ def _make_musa_silu_and_mul_per_block_quant(
         from vllm.model_executor.layers.quantization.utils.quant_utils import (
             get_fp8_min_max,
         )
+
         from vllm_musa.jit_kernel.csrc.quant import per_token_group_quant_8bit
 
         fp8_min, fp8_max = get_fp8_min_max()

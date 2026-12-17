@@ -5,6 +5,7 @@ import torch
 
 def test_prefill_dispatch_returns_native_logits(monkeypatch):
     from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer
+
     from vllm_musa.jit_kernel.tilelang import qsa_mqa_prefill
 
     monkeypatch.setattr(qsa_indexer.current_platform, "is_musa", lambda: True)
@@ -46,6 +47,7 @@ def test_prefill_dispatch_returns_native_logits(monkeypatch):
 
 def test_decode_dispatch_keeps_topk_separate(monkeypatch):
     from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer
+
     from vllm_musa.jit_kernel.csrc import qsa_mqa_decode
 
     monkeypatch.setattr(qsa_indexer.current_platform, "is_musa", lambda: True)
