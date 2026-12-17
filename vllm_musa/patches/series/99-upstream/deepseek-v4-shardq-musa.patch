@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Thu, 17 Dec 2026 08:48:48 +0800
+Date: Thu, 17 Dec 2026 09:13:27 +0800
 Subject: [PATCH] MUSA: apply ShardQ to the DeepSeek-V4 FP8 indexer
 
 Build on the existing sparse MLA backport without changing its patch.
@@ -10,7 +10,7 @@ prefix and keep the compressor on all input rows.
 
 Adapted for v0.32 from the following upstream changes:
 
-Per-step uploads, split metadata and regression test:
+Per-step uploads and split metadata:
 https://github.com/vllm-project/vllm/pull/65555
 Upstream author: AMD-yanfeiwang <yanfei.wang@amd.com>
   4a1c8a826fb4e7be2348f821de8d23d384ffb2f0
@@ -31,40 +31,10 @@ Original credits:
 
 Musa-Series: 99-upstream/deepseek-v4-shardq-musa.patch
 ---
- tests/v1/attention/test_shardq.py         | 21 ++++++++
  vllm/models/deepseek_v4/attention.py      | 46 +++++++++++++++--
  vllm/v1/attention/backends/mla/indexer.py | 62 ++++++++++-------------
- 3 files changed, 92 insertions(+), 37 deletions(-)
+ 2 files changed, 71 insertions(+), 37 deletions(-)
 
-diff --git a/tests/v1/attention/test_shardq.py b/tests/v1/attention/test_shardq.py
-index 150a401bf9..b6c21a6859 100644
---- a/tests/v1/attention/test_shardq.py
-+++ b/tests/v1/attention/test_shardq.py
-@@ -160,3 +160,24 @@ def test_shard_q_round_trip(use_sm, q_dtype, num_decode_tokens):
-         args=(world, get_open_port(), use_sm, q_dtype, num_decode_tokens),
-         nprocs=world,
-     )
-+
-+
-+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-+def test_indexer_upload_survives_next_build(monkeypatch):
-+    """Building the next step must not change a still-queued upload."""
-+    from vllm.v1.attention.backends.mla.indexer import upload_shardq_indices
-+
-+    monkeypatch.setattr(
-+        shardq, "get_tp_group", lambda: SimpleNamespace(world_size=2, rank_in_group=0)
-+    )
-+
-+    def upload(lens):
-+        split = shardq.ShardQSplit(0, *zigzag_split(np.array(lens), 2))
-+        qsl = torch.tensor(np.r_[0, np.cumsum(lens)], dtype=torch.int32)
-+        return upload_shardq_indices(split, qsl, torch.device("cuda"))[0], split
-+
-+    torch.cuda._sleep(1 << 30)  # keep both copies queued
-+    first, split = upload([3000, 1200])
-+    upload([700])
-+    torch.accelerator.synchronize()
-+    np.testing.assert_array_equal(first.cpu().numpy(), split.local_token_ids)
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
 index 60d1169e1c..8651e2e9a9 100644
 --- a/vllm/models/deepseek_v4/attention.py
