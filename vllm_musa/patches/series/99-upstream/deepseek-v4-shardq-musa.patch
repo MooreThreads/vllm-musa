@@ -6,8 +6,7 @@ Subject: [PATCH] MUSA: apply ShardQ to the DeepSeek-V4 FP8 indexer
 Build on the existing sparse MLA backport without changing its patch.
 Upload row indices per step, project only rank-local indexer queries,
 and restore prefill top-k rows before attention. Preserve the decode
-prefix and keep the compressor on all input rows. Exclude DeepSeek-V4
-from balanced prefill row sharding on MUSA.
+prefix and keep the compressor on all input rows.
 
 Adapted for v0.32 from the following upstream changes:
 
@@ -32,9 +31,9 @@ Original credits:
 
 Musa-Series: 99-upstream/deepseek-v4-shardq-musa.patch
 ---
- vllm/models/deepseek_v4/attention.py      | 46 +++++++++++++++-
- vllm/v1/attention/backends/mla/indexer.py | 67 +++++++++++------------
- 2 files changed, 76 insertions(+), 37 deletions(-)
+ vllm/models/deepseek_v4/attention.py      | 46 +++++++++++++++--
+ vllm/v1/attention/backends/mla/indexer.py | 62 ++++++++++-------------
+ 2 files changed, 71 insertions(+), 37 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
 index 60d1169e1c..8651e2e9a9 100644
@@ -120,7 +119,7 @@ index 60d1169e1c..8651e2e9a9 100644
          self, qr: torch.Tensor, qr_scale: torch.Tensor | None = None
      ) -> torch.Tensor:
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index c79902d307..cf7ea3781e 100644
+index c79902d307..3071a69e47 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -38,19 +38,17 @@ from vllm.v1.attention.backend import (
@@ -144,19 +143,7 @@ index c79902d307..cf7ea3781e 100644
  
  logger = init_logger(__name__)
  
-@@ -259,6 +257,11 @@ def tp_prefill_row_sharding_supported(
-     tp_size: int,
- ) -> bool:
-     """Whether replicated prefill rows may be sharded across TP ranks."""
-+    if _is_musa_platform():
-+        from vllm_musa.optimization_contract.policy import allow_prefill_row_shard
-+
-+        if not allow_prefill_row_shard(vllm_config):
-+            return False
-     cudagraph_mode = vllm_config.compilation_config.cudagraph_mode or CUDAGraphMode.NONE
-     return (
-         (current_platform.is_cuda() or _is_musa_platform())
-@@ -746,6 +749,9 @@ class DeepseekV32IndexerPrefillMetadata:
+@@ -746,6 +744,9 @@ class DeepseekV32IndexerPrefillMetadata:
      # Per-TP-rank contiguous row counts, or None for the replicated path.
      row_shard_sizes: list[int] | None = None
      shardq_gather_indices: torch.Tensor | None = None
@@ -166,7 +153,7 @@ index c79902d307..cf7ea3781e 100644
  
  
  @dataclass
-@@ -1017,6 +1023,24 @@ def _use_flattening(vllm_config: VllmConfig) -> bool:
+@@ -1017,6 +1018,24 @@ def _use_flattening(vllm_config: VllmConfig) -> bool:
      )
  
  
@@ -191,7 +178,7 @@ index c79902d307..cf7ea3781e 100644
  class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
      # The indexer opts out of the shared reorder-threshold vote (see __init__),
      # so this is None; its own split uses self.decode_threshold.
-@@ -1210,15 +1234,6 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1210,15 +1229,6 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
          self.use_shardq = any(
              getattr(layers.get(name), "use_shardq", False) for name in self.layer_names
          )
@@ -207,7 +194,7 @@ index c79902d307..cf7ea3781e 100644
  
      def _dcp_localize_decode_seq_lens(
          self,
-@@ -1578,7 +1593,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1578,7 +1588,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  if self.compress_ratio > 1
                  else seq_lens_cpu
              )
@@ -216,7 +203,7 @@ index c79902d307..cf7ea3781e 100644
              if self.use_shardq and (
                  split := build_shardq_split(common_attn_metadata, self.vllm_config)
              ):
-@@ -1588,18 +1603,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1588,18 +1598,8 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  # Every rank scores every decode token in place, then its own
                  # tokens compactly, in the order the token-sharded attention
                  # reads them.
@@ -237,7 +224,7 @@ index c79902d307..cf7ea3781e 100644
                  )
                  # Chunk only these tokens, each at its position, and renumber
                  # the requests' query ranges (the decodes' stay put).
-@@ -1611,13 +1616,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1611,13 +1611,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                      + seq_lens[token_to_req]
                      - query_start_loc[token_to_req + 1]
                  )
@@ -252,7 +239,7 @@ index c79902d307..cf7ea3781e 100644
              prefill_query_lens_cpu = torch.diff(
                  query_start_loc_cpu[num_decodes : num_decodes + num_prefills + 1]
              )
-@@ -1763,10 +1762,10 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1763,10 +1757,10 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  chunks,
                  max_prefill_seq_len=max_prefill_seq_len,
                  row_shard_sizes=row_shard_sizes,

@@ -477,7 +477,7 @@ def test_indexer_build_passes_original_causal_positions(
         DeepseekV32IndexerPrefillChunkMetadata=SimpleNamespace,
         _BUILD_PREFILL_CHUNK_METADATA_KERNEL=launch,
     )
-    old_row_policy = Mock(return_value=None)
+    old_row_policy = Mock(return_value=[256] * 8)
     envs = SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1)
     build = _applied_function(
         file,
@@ -504,6 +504,7 @@ def test_indexer_build_passes_original_causal_positions(
     prefill = build(builder, 0, common).prefill
     sharded = enabled and minimum <= sum(lengths)
     assert old_row_policy.call_count == int(not sharded)
+    assert prefill.row_shard_sizes == (None if sharded else old_row_policy.return_value)
     rows = torch.arange(2048)
     if sharded:
         rows = torch.tensor(shardq.build_shardq_split(common, config).local_token_ids)
@@ -1322,33 +1323,28 @@ def _dsv4_method(name, owner="DeepseekV4Indexer", **bindings):
     )
 
 
-def test_dsv4_indexer_admission(dsv4, monkeypatch):
+@pytest.mark.parametrize(
+    "enabled,hisparse", [(False, False), (True, False), (True, True)]
+)
+def test_dsv4_indexer_admission(dsv4, monkeypatch, enabled, hisparse):
     from vllm.v1.attention.backends.mla import indexer
 
     from vllm_musa.kernels.deepseek_v4_shardq import configure_shardq
 
     monkeypatch.setattr(indexer, "_is_musa_platform", lambda: True)
     dsv4.model_config.hf_text_config = SimpleNamespace(model_type="deepseek_v4")
-    allowed = indexer.tp_prefill_row_sharding_supported
-    dsv4.attention_config.sparse_mla_shard_q = False
-    assert not allowed(dsv4, 1, False, 8)
-    dsv4.attention_config.sparse_mla_shard_q = True
-    assert not allowed(dsv4, 1, False, 8)
-    idx = SimpleNamespace(vllm_config=dsv4, k_cache=SimpleNamespace())
-    configure_shardq(idx)
-    assert idx.shardq_compact_query and idx.k_cache.gather_shardq_topk
-    dsv4.attention_config.hisparse_config = object()
-    disabled = SimpleNamespace(
+    dsv4.attention_config.sparse_mla_shard_q = enabled
+    dsv4.attention_config.hisparse_config = object() if hisparse else None
+    idx = SimpleNamespace(
         vllm_config=dsv4, k_cache=SimpleNamespace(), shardq_compact_query=False
     )
-    configure_shardq(disabled)
-    assert not disabled.shardq_compact_query
-    dsv4.model_config.hf_text_config = SimpleNamespace(
-        model_type="deepseek_mtp", architectures=["DeepSeekV4MTPModel"]
-    )
-    assert not allowed(dsv4, 1, False, 8)
-    dsv4.model_config.hf_text_config = SimpleNamespace(model_type="glm_moe_dsa")
-    assert allowed(dsv4, 1, False, 8)
+    configure_shardq(idx)
+    expected = enabled and not hisparse
+    assert idx.shardq_compact_query is expected
+    assert getattr(idx.k_cache, "use_shardq", False) is expected
+    assert getattr(idx.k_cache, "gather_shardq_topk", False) is expected
+    # Only a successful split in build() supersedes the row-shard fallback.
+    assert indexer.tp_prefill_row_sharding_supported(dsv4, 1, False, 8)
 
 
 def _dsv4_indexer(config, native=True, fp4=False):
