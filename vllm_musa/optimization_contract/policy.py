@@ -133,6 +133,14 @@ def exact_indexer_materialization_mode(
     return ExactIndexerMaterializationMode.DISABLED
 
 
+def allow_prefill_row_shard(vllm_config: Any) -> bool:
+    """Opt out of balanced row sharding only for the DeepSeek-V4 target."""
+    if vllm_config.attention_config.deepseek_v4_prefill_row_shard:
+        return True
+    text = getattr(vllm_config.model_config, "hf_text_config", None)
+    return config_attr(text, "model_type") != "deepseek_v4"
+
+
 def deepseek_v4_long_prefill_logits_budget_mb() -> int:
     """Return the validated DSV4 long-prefill logits budget in MiB."""
     return _DEEPSEEK_V4_LONG_PREFILL_LOGITS_MB

@@ -117,8 +117,6 @@ def test_sharded_deepselect_matches_replicated_by_token(decodes):
 def _check_gloo_exchange(rank, rendezvous):
     from vllm.v1.attention.ops import shardq as common
 
-    from vllm_musa.distributed.all_gatherv import _all_gatherv
-
     world = 2
     dist.init_process_group("gloo", init_method=rendezvous, rank=rank, world_size=world)
     try:
@@ -126,13 +124,6 @@ def _check_gloo_exchange(rank, rendezvous):
             world_size=world, rank_in_group=rank, device_group=dist.group.WORLD
         )
         common.get_tp_group = lambda: group
-        # The top-k view has a wider backing buffer.
-        for sizes in ([5, 5], [3, 5]):
-            rows = torch.arange(sum(sizes) * 7, dtype=torch.int32).view(-1, 7)
-            start = sum(sizes[:rank])
-            local = rows[start : start + sizes[rank], :5]
-            result = _all_gatherv(group, world, local, 0, sizes)
-            assert torch.equal(result, rows[:, :5])
         for decodes in (0, 2, 3, 4, 5, 7):
             lengths = (10, 15)
             plan, _ = _plan(lengths, decodes, rank, world)
@@ -1297,3 +1288,227 @@ def test_canonical_topk_over_stock_pp_wire(tmp_path, tp_size):
         nprocs=2 * tp_size,
         start_method="fork",
     )
+
+
+@pytest.fixture
+def dsv4():
+    from vllm.config import AttentionConfig, CUDAGraphMode
+
+    return SimpleNamespace(
+        attention_config=AttentionConfig(sparse_mla_shard_q=True),
+        parallel_config=SimpleNamespace(
+            tensor_parallel_size=8,
+            decode_context_parallel_size=1,
+            prefill_context_parallel_size=1,
+        ),
+        compilation_config=SimpleNamespace(
+            cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY
+        ),
+        scheduler_config=SimpleNamespace(max_num_seqs=1),
+        kernel_config=SimpleNamespace(enable_jit_warmup=False),
+        model_config=SimpleNamespace(max_model_len=8192),
+    )
+
+
+def _dsv4_method(name, owner="DeepseekV4Indexer", **bindings):
+    return _applied_function(
+        "models/deepseek_v4/attention.py",
+        name,
+        owner=owner,
+        current_platform=SimpleNamespace(is_musa=lambda: True),
+        **bindings,
+    )
+
+
+def test_dsv4_indexer_admission(dsv4, monkeypatch):
+    from vllm.v1.attention.backends.mla import indexer
+
+    from vllm_musa.kernels.deepseek_v4_shardq import configure_shardq
+
+    monkeypatch.setattr(indexer, "_is_musa_platform", lambda: True)
+    dsv4.model_config.hf_text_config = SimpleNamespace(model_type="deepseek_v4")
+    allowed = indexer.tp_prefill_row_sharding_supported
+    assert allowed(dsv4, 1, False, 8)
+    dsv4.attention_config.deepseek_v4_prefill_row_shard = False
+    assert not allowed(dsv4, 1, False, 8)
+    idx = SimpleNamespace(vllm_config=dsv4, k_cache=SimpleNamespace())
+    configure_shardq(idx)
+    assert idx.shardq_compact_query and idx.k_cache.gather_shardq_topk
+    dsv4.attention_config.hisparse_config = object()
+    disabled = SimpleNamespace(
+        vllm_config=dsv4, k_cache=SimpleNamespace(), shardq_compact_query=False
+    )
+    configure_shardq(disabled)
+    assert not disabled.shardq_compact_query
+    dsv4.model_config.hf_text_config.model_type = "glm_moe_dsa"
+    assert allowed(dsv4, 1, False, 8)
+
+
+def _dsv4_indexer(config, native=True, fp4=False):
+    from vllm_musa import optimization_contract as contract
+
+    model = SimpleNamespace(
+        index_topk=512, index_n_heads=2, index_head_dim=128, qk_rope_head_dim=64
+    )
+    init = _dsv4_method(
+        "__init__",
+        super=Mock(),
+        torch=Mock(),
+        logger=Mock(),
+        MXFP4_BLOCK_SIZE=32,
+        dsa_indexer_uses_fp4=lambda _: fp4,
+        get_max_prefill_buffer_size=lambda _: 8192,
+        ReplicatedLinear=Mock(),
+        DeepseekV4IndexerCache=SimpleNamespace,
+        DeepseekCompressor=Mock(),
+        SparseAttnIndexer=Mock(),
+    )
+    idx = SimpleNamespace()
+    with (
+        patch.object(contract, "resolve_optimization_contract") as resolve,
+        patch.object(contract.policy, "exact_indexer_materialization_mode"),
+    ):
+        resolve.return_value.prefers.return_value = native
+        init(idx, config, model, 4096, 1536, None, object(), None, compress_ratio=4)
+    return idx
+
+
+@pytest.mark.parametrize("native,fp4", [(True, False), (False, False), (True, True)])
+def test_dsv4_constructor_wires_only_native_fp8(dsv4, native, fp4):
+    assert _dsv4_indexer(dsv4, native, fp4).shardq_compact_query is (native and not fp4)
+
+
+def test_dsv4_shardq_compacts_only_index_query(monkeypatch):
+    from typing import Any, cast
+
+    from vllm.config import CUDAGraphMode as Mode
+
+    rows = torch.tensor([0, 2, 5])
+    meta = SimpleNamespace(
+        prefill=SimpleNamespace(shardq_gather_indices=rows), decode=None
+    )
+    ctx = SimpleNamespace(attn_metadata={"k": meta}, cudagraph_runtime_mode=Mode.NONE)
+    select = _dsv4_method(
+        "_shardq_query_rows",
+        torch=torch,
+        CUDAGraphMode=Mode,
+        Any=Any,
+        cast=cast,
+        get_forward_context=lambda: ctx,
+    )
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    idx = SimpleNamespace(
+        k_cache=SimpleNamespace(prefix="k"), shardq_compact_query=True
+    )
+    assert select(idx) is rows
+    ctx.cudagraph_runtime_mode = Mode.FULL
+    assert select(idx) is None
+
+
+def test_dsv4_exchange_skips_unsharded_steps_and_profiles_workspace(dsv4, monkeypatch):
+    from vllm_musa.kernels import deepseek_v4_shardq as impl
+
+    idx = SimpleNamespace(
+        vllm_config=dsv4,
+        k_cache=SimpleNamespace(prefix="k", gather_shardq_topk=True),
+        topk_indices_buffer=torch.empty(4096, 512, device="meta"),
+        topk_tokens=512,
+    )
+    ctx = SimpleNamespace(attn_metadata={"k": SimpleNamespace(prefill=None)})
+    monkeypatch.setattr(impl, "get_forward_context", lambda: ctx)
+    with patch.object(torch.Tensor, "new_empty") as allocate:
+        impl.exchange_shardq_topk(idx)
+        allocate.assert_not_called()
+        ctx.attn_metadata = None
+        impl.exchange_shardq_topk(idx)
+        allocate.assert_called_once_with((4096, 512))
+
+
+def test_dsv4_exchange_restores_ragged_topk_across_layers(monkeypatch):
+    import numpy as np
+    from vllm.v1.attention.ops.shardq import ShardQSplit
+
+    from vllm_musa.kernels import deepseek_v4_shardq as impl
+
+    split = ShardQSplit(1, np.array([0, 2, 1]), np.array([2, 1]))
+    prefill = SimpleNamespace(shardq_split=split, shardq_rows=None)
+    ctx = SimpleNamespace(attn_metadata={"k": SimpleNamespace(prefill=prefill)})
+    buf = torch.full((4, 3), -1, dtype=torch.int32)
+    idx = SimpleNamespace(
+        k_cache=SimpleNamespace(prefix="k", gather_shardq_topk=True),
+        topk_indices_buffer=buf,
+        topk_tokens=2,
+        indexer_op=Mock(),
+    )
+
+    def gather(local, dim, sizes):
+        assert local.is_contiguous() and dim == 0 and sizes == [2, 1]
+        return torch.cat((local, other))
+
+    group = SimpleNamespace(rank_in_group=0, all_gatherv=gather)
+    monkeypatch.setattr(impl, "get_tp_group", lambda: group)
+    monkeypatch.setattr(impl, "get_forward_context", lambda: ctx)
+    run = _dsv4_method("_sparse_indexer_and_attn", "DeepseekV4Attention")
+    seen = []
+    model = SimpleNamespace(
+        indexer=idx, forward_mqa=lambda *args: seen.append(buf.clone())
+    )
+    for layer in range(2):
+        buf[1:3, :2] = torch.tensor([[0, 1], [4, 5]]) + layer
+        other = torch.tensor([[2, 3]], dtype=buf.dtype) + layer
+        run(model, None, object(), None, object(), None, None, None, None)
+        assert torch.equal(seen[layer][1:, :2], torch.arange(6).view(3, 2) + layer)
+        assert (buf[0] == -1).all() and (buf[:, 2] == -1).all()
+
+
+@pytest.mark.parametrize(
+    "keys,sharded,rows", [(65536, False, 4), (65537, False, 2), (65537, True, 4)]
+)
+def test_dsv4_long_prefill_does_not_repartition_shardq(
+    keys, sharded, rows, monkeypatch
+):
+    from vllm_musa.kernels import sparse_attn_indexer as ops
+
+    chunk = SimpleNamespace(
+        num_reqs=1,
+        total_seq_lens=keys,
+        block_table=torch.arange(1025).view(1, -1),
+        cu_seqlen_ks=torch.zeros(4, dtype=torch.int32),
+        cu_seqlen_ke=torch.arange(keys - 3, keys + 1),
+    )
+    plan = Mock(side_effect=StopIteration)
+    monkeypatch.setattr(
+        ops, "get_tp_group", lambda: SimpleNamespace(world_size=2, rank_in_group=0)
+    )
+    monkeypatch.setattr(
+        ops, "_musa_sparse_indexer_materialized_prefill_chunk_rows", plan
+    )
+    mode = ops.ExactIndexerMaterializationMode.DEEPSEEK_V4
+    materialize = ops._musa_try_fill_prefill_topk_from_materialized_logits
+    q, kv, w = torch.empty(4, 2, 128), torch.empty(1025, 64, 1), torch.empty(4, 2)
+    out = torch.empty(4, 2, dtype=torch.int32)
+    with pytest.raises(StopIteration):
+        materialize(q, kv, w, chunk, out, 2, mode, row_sharded=sharded)
+    plan.assert_called_once_with(rows, keys, mode=mode)
+
+
+@pytest.mark.parametrize("limit", [4096, 8192])
+@pytest.mark.parametrize("capture", [False, True])
+def test_indexer_native_limit_checks_capacity_before_live_lengths(
+    limit, capture, monkeypatch
+):
+    from vllm_musa.kernels import sparse_attn_indexer as ops
+
+    monkeypatch.setattr(
+        ops, "_musa_sparse_indexer_is_current_stream_capturing", lambda: capture
+    )
+    fits = ops._musa_decode_seq_len_fits_native_contract
+    cache = torch.empty(1, 64)
+    decode = SimpleNamespace(
+        block_table=torch.empty(1, limit // 64 + 1), seq_lens=torch.tensor([1])
+    )
+    if capture:
+        decode.seq_lens = Mock(reshape=Mock(side_effect=AssertionError("host sync")))
+    assert not fits(decode, cache, limit)
+    decode.block_table = decode.block_table[:, :-1]
+    assert fits(decode, cache, limit)

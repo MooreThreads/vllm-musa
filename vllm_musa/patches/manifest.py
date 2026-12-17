@@ -485,12 +485,6 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
-        "vllm_musa/distributed/all_gatherv.py",
-        None,
-        "MUSA gather for equal and uneven per-rank row counts",
-    ),
-    (
-        "5",
         "vllm_musa/distributed/device_communicators/musa_jit_custom_all_reduce.py",
         None,
         "new MUSA JIT custom allreduce communicator",
