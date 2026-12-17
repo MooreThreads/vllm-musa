@@ -485,6 +485,12 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
+        "vllm_musa/distributed/all_gatherv.py",
+        None,
+        "MUSA gather for equal and uneven per-rank row counts",
+    ),
+    (
+        "5",
         "vllm_musa/distributed/device_communicators/musa_jit_custom_all_reduce.py",
         None,
         "new MUSA JIT custom allreduce communicator",
@@ -566,6 +572,12 @@ _SHADOW_MODULES = [
         "vllm_musa/model_executor/layers/rotary_embedding/base.py",
         "vllm/model_executor/layers/rotary_embedding/base.py",
         "OOT subclass/register seam",
+    ),
+    (
+        "5",
+        "vllm_musa/kernels/deepseek_v4_shardq.py",
+        None,
+        "DeepSeek-V4 FP8 indexer ShardQ selection and prefill top-k restoration",
     ),
     (
         "5",

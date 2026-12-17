@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **187 patches** (+ **5 upstream entries** in `99-upstream/`)
+Currently **187 patches** (+ **6 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -25,12 +25,10 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
 - `02-models/` (46 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (5 entries): three verbatim vLLM backports, one combined
-  ShardQ patch adapted from vLLM #63956, #65555 and #70007 with MUSA hooks,
-  and `index-cache-dsv4.patch`, a MUSA-context port of open upstream PR
-  #51209; its recorded blob anchors are refreshed for the combined ShardQ
-  patch. Review the two MUSA-context patches when updating the vLLM pin
-  rather than dropping them when a source PR lands.
+- `99-upstream/` (6 entries): five existing backports and ports, followed by
+  `deepseek-v4-shardq-musa.patch`. This MUSA adaptation applies after
+  `sparse-mla-shardq.patch` and `index-cache-dsv4.patch` so those entries
+  remain independent. Review the adaptation when either prerequisite changes.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
@@ -231,5 +229,6 @@ commits directly), then verify with
 | `99-upstream/pp-shared-indexer-topk.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pp-shared-indexer-topk.patch`) |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
-| `99-upstream/sparse-mla-shardq.patch` | `99-upstream` | Combined ShardQ patch: partial v0.32 backports of [vLLM #63956](https://github.com/vllm-project/vllm/pull/63956), [vLLM #65555](https://github.com/vllm-project/vllm/pull/65555) and [vLLM #70007](https://github.com/vllm-project/vllm/pull/70007), plus MUSA native FP8 indexer enablement and prefill top-k restore before attention. Share the MLA exchange, stage per-step index uploads, and project only the rank's indexer queries while compressing all tokens. No ROCm operators or MXFP4 planner. |
+| `99-upstream/sparse-mla-shardq.patch` | `99-upstream` | Partial v0.32 backport of vLLM #63956: public MLA exchange, positions-aware scorer metadata and FlashMLA row/head handling |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation; DBO/ubatching falls back to the full indexer |
+| `99-upstream/deepseek-v4-shardq-musa.patch` | `99-upstream` | MUSA follow-up to the ShardQ backport: upload indices per step ([vLLM #65555](https://github.com/vllm-project/vllm/pull/65555)), select rank-local DeepSeek-V4 indexer queries ([vLLM #70007](https://github.com/vllm-project/vllm/pull/70007)), and restore prefill top-k rows before attention. |
