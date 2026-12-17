@@ -7,6 +7,7 @@ on:
       - '.claude/**'
       - '.dockerignore'
       - '.gitignore'
+      - '.github/dependabot.yml'
       - '.github/workflows/patch-series.yml'
       - 'AGENTS.md'
       - 'CLAUDE.md'
@@ -25,6 +26,7 @@ on:
       - 'setup.py'
       - 'third_party/PINS'
       - 'tools/musa_sync.py'
+      - 'tools/run_applied_tests.py'
       - 'tools/patch_metadata.py'
       - 'tools/patch_validate.py'
       - 'vllm_musa/**'
@@ -40,6 +42,7 @@ on:
       - '.claude/**'
       - '.dockerignore'
       - '.gitignore'
+      - '.github/dependabot.yml'
       - '.github/workflows/patch-series.yml'
       - 'AGENTS.md'
       - 'CLAUDE.md'
@@ -58,6 +61,7 @@ on:
       - 'setup.py'
       - 'third_party/PINS'
       - 'tools/musa_sync.py'
+      - 'tools/run_applied_tests.py'
       - 'tools/patch_metadata.py'
       - 'tools/patch_validate.py'
       - 'vllm_musa/**'
@@ -80,6 +84,17 @@ jobs:
           python-version: '3.12'
       - name: Install offline test runner
         run: python -m pip install 'pytest>=8,<9' 'ruff==0.15.1' build packaging 'transformers==5.19.0'
+      - name: Check public MUSA wheels at the default image build index
+        shell: bash
+        run: |
+          # Extract the literal default from the build script.
+          # shellcheck disable=SC2016
+          index=$(sed -n 's/^PYPI_INDEX_URL="${PYPI_INDEX_URL:-\(.*\)}"$/\1/p' docker/build_image.sh)
+          test -n "$index"
+          mapfile -t pins < <(sed -nE '/^(torchada|mthreads-ml-py)==/ {s/[[:space:]]*#.*$//; p;}' requirements/common.txt)
+          test "${#pins[@]}" -eq 2
+          python -m pip --isolated download --no-cache-dir --no-deps --only-binary=:all: \
+            --index-url "$index" --dest "$RUNNER_TEMP/public-musa-wheels" "${pins[@]}"
       - name: Build and verify the source distribution without Git
         run: python -m pytest -q tests/test_packaging_sources.py -k sdist
       - name: Test metadata, manifest, and lineage
@@ -93,7 +108,10 @@ jobs:
           python tools/musa_sync.py report --metadata
           python tools/musa_sync.py check-series
       - name: Check the optimization contract
-        run: python -m pytest -q tests/test_deepseek_v4_optimization_contract.py tests/test_deepseek_v41_optimization_contract.py
+        run: >-
+          python -m pytest -q tests/test_deepseek_v4_optimization_contract.py
+          tests/test_deepseek_v41_optimization_contract.py
+          tests/test_glm_optimization_contract.py
 
       - name: Check patch contracts in runtime test modules
         run: |
@@ -152,6 +170,7 @@ jobs:
       - name: Check applied-tree source, sparse-indexer, and mHC contracts
         run: |
           python -m pytest -q tests/test_*source.py \
+            tests/test_deepseek_v4_long_prefill_indexer_patch.py \
             tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
             tests/test_deep_select_musa.py tests/test_glm53_prefill_deepselect.py \
             tests/test_glm_optimization_contract.py tests/test_mhc_delayed_fusion.py \
@@ -165,9 +184,45 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu \
             -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
-            numpy psutil pyzmq urllib3 msgspec regex pydantic
+            numpy psutil pyzmq urllib3 msgspec regex pydantic cbor2 \
+            aiohttp cachetools cloudpickle einops fastapi llguidance \
+            openai opentelemetry-api oss-harmony partial-json-parser \
+            pillow prometheus-client py-cpuinfo pybase64 requests \
+            starlette uvloop xgrammar
           python -m pytest -q tests/test_dsv41_swa_optimizations.py \
+            tests/test_flashmla_sparse_direct_out.py \
             tests/test_paged_mqa_schedule.py \
+            tests/test_sparse_indexer_prefill_chunk_split.py \
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
-            tests/test_deepseek_ocr_tokenizer_registry.py
+            tests/test_deepseek_ocr_tokenizer_registry.py \
+            tests/test_w4afp8_quantization.py
+      - name: Test ShardQ mixed batches and Gloo exchange on CPU
+        env:
+          PYTHONPATH: third_party/vllm
+          SHARDQ_OFFLINE_CPU: '1'
+        run: python -m pytest -v -rs tests/test_sparse_mla_shardq.py
+      - name: Check platform, RoPE and attention regressions on CPU
+        env:
+          PYTHONPATH: third_party/vllm
+        run: |
+          python -m pip install -c third_party/vllm/requirements/test/cpu.txt cbor2
+          python -m pytest -q tests/test_platform_physical_capability.py \
+            tests/test_p0_p1_scan_bugfixes.py
+      - name: Check DeepSeek-V4 IndexCache selection on CPU
+        env:
+          PYTHONPATH: third_party/vllm:.
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
+            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
+          python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
+            -r third_party/vllm/requirements/common.txt
+          python tools/run_applied_tests.py -q \
+            tests/test_deepseek_v4_index_cache_selection.py
+      - name: Test ShardQ output layout with the Triton CPU interpreter
+        env:
+          PYTHONPATH: third_party/vllm
+          TRITON_INTERPRET: '1'
+        run: |
+          python -m pip install -c third_party/vllm/requirements/test/cpu.txt triton
+          python -m pytest -q tests/test_shardq_layout.py

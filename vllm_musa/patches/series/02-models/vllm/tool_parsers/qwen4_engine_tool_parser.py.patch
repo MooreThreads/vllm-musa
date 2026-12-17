@@ -3,7 +3,7 @@ From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt vllm/tool_parsers/qwen4_engine_tool_parser.py
 
-Musa-Series: 01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
+Musa-Series: 02-models/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
 ---
  vllm/tool_parsers/qwen4_engine_tool_parser.py | 8 ++++++++
  1 file changed, 8 insertions(+)

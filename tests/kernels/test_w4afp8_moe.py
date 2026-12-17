@@ -4,7 +4,7 @@ import contextlib
 
 import pytest
 
-from vllm_musa.kernels import w4afp8_policy as policy
+from vllm_musa.kernels import packed_fp8_policy as policy
 
 with contextlib.suppress(ModuleNotFoundError):
     __import__("torchada")
@@ -44,7 +44,8 @@ def _reference_group_sizes(routes, experts, hidden_k, intermediate_k):
 
 def test_ep8_reference_scale_granularity():
     assert _reference_group_sizes(64 * 6, 48, 512, 256) == (None, 128)
-    assert _reference_group_sizes(65 * 6, 48, 512, 256) == (None, None)
+    assert _reference_group_sizes(128 * 6, 48, 512, 256) == (None, 128)
+    assert _reference_group_sizes(129 * 6, 48, 512, 256) == (None, None)
 
 
 def _reference(
@@ -193,7 +194,7 @@ def _make_case(tokens, routing):
 @pytest.mark.parametrize("routing", ["local", "mapped", "all_remote", "hot_expert"])
 @requires_musa
 def test_mate_s4fp8_moe_matches_dynamic_quantized_reference(tokens, routing):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(tokens, routing)
     actual = w4afp8_moe(*arguments, device_map, swiglu_limit=10.0)
@@ -202,7 +203,7 @@ def test_mate_s4fp8_moe_matches_dynamic_quantized_reference(tokens, routing):
 
 @requires_musa
 def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(1, "hot_expert")
     arguments[-1] = arguments[-1].repeat(1, 3)
@@ -219,7 +220,7 @@ def test_small_masked_capacity_handles_all_six_routes_in_one_expert():
 def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
 
-    from vllm_musa.kernels import w4afp8_moe as kernel
+    from vllm_musa.kernels import packed_fp8_moe as kernel
 
     arguments, device_map, expected = _make_case(tokens, routing)
     device = arguments[0].device
@@ -246,7 +247,7 @@ def test_masked_moe_ignores_nan_poisoned_padding(tokens, routing, monkeypatch):
 @pytest.mark.parametrize("tokens", [2, 17, 65, 257])
 @requires_musa
 def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(tokens, "mapped")
     arguments[0] = arguments[0].T.contiguous().T
@@ -261,7 +262,7 @@ def test_mate_s4fp8_moe_accepts_noncontiguous_hidden_states(tokens):
 @pytest.mark.parametrize("tokens", [1, 8, 16, 17, 65, 257])
 @requires_musa
 def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
-    from vllm_musa.kernels.w4afp8_moe import w4afp8_moe
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
 
     arguments, device_map, expected = _make_case(tokens, "mapped")
     for _ in range(3):
@@ -290,12 +291,12 @@ def test_mate_s4fp8_graph_replay_resets_routing_metadata(tokens):
             torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.008)
 
 
-@pytest.mark.parametrize("tokens", [1, 32, 64, 65])
+@pytest.mark.parametrize("tokens", [1, 32, 64, 65, 128, 129, 1024])
 @requires_musa
 def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     from vllm.v1.worker.workspace import WorkspaceManager
 
-    from vllm_musa.kernels import w4afp8_moe as kernel
+    from vllm_musa.kernels import packed_fp8_moe as kernel
 
     generator = torch.Generator().manual_seed(2048 + tokens)
     experts, hidden, intermediate, topk = 48, 512, 256, 6
@@ -345,6 +346,89 @@ def test_ep8_expert_count_boundary_and_workspace_reuse(tokens, monkeypatch):
     second = kernel.w4afp8_moe(*arguments, swiglu_limit=10.0)
     torch.testing.assert_close(first.cpu(), expected, rtol=0.04, atol=0.008)
     torch.testing.assert_close(second.cpu(), expected, rtol=0.04, atol=0.008)
+
+
+@pytest.mark.parametrize("routing", ["mapped", "all_remote", "hot_expert"])
+@requires_musa
+def test_dsv41_ep8_m256_prefill_and_zero_dummy_expert0(routing):
+    from vllm_musa.kernels.packed_fp8_moe import w4afp8_moe
+
+    generator = torch.Generator().manual_seed(4096)
+    tokens, experts, total_experts, hidden, intermediate, topk = (
+        1024,
+        48,
+        384,
+        5120,
+        2304,
+        6,
+    )
+    states = (torch.randn(tokens, hidden, generator=generator) * 0.1).to(torch.bfloat16)
+    gateup = torch.randint(
+        -8,
+        8,
+        (experts, 2 * intermediate, hidden),
+        generator=generator,
+        dtype=torch.int8,
+    )
+    down = torch.randint(
+        -8,
+        8,
+        (experts, hidden, intermediate),
+        generator=generator,
+        dtype=torch.int8,
+    )
+    gateup_scale = (
+        torch.rand(experts, 2 * intermediate, hidden // 128, generator=generator) * 0.01
+        + 0.002
+    ).to(torch.bfloat16)
+    down_scale = (
+        torch.rand(experts, hidden, intermediate // 128, generator=generator) * 0.01
+        + 0.002
+    ).to(torch.bfloat16)
+    # Local rank owns global experts [48, 96).
+    expert_map = torch.full((total_experts,), -1, dtype=torch.int32)
+    expert_map[48:96] = torch.arange(experts, dtype=torch.int32)
+    ids = (
+        torch.arange(tokens * topk, dtype=torch.int32).reshape(tokens, topk) * 37
+    ) % total_experts
+    if routing == "all_remote":
+        ids = ids % 48
+    elif routing == "hot_expert":
+        ids = (
+            torch.arange(topk, dtype=torch.int32).unsqueeze(0).expand(tokens, topk) + 48
+        )
+    weights = torch.softmax(torch.randn(tokens, topk, generator=generator), dim=-1)
+    expected = _reference(
+        states, gateup, down, gateup_scale, down_scale, weights, ids, expert_map
+    )
+    actual = w4afp8_moe(
+        states.to("musa"),
+        _pack_int4(gateup).to("musa"),
+        _pack_int4(down).to("musa"),
+        gateup_scale.to("musa"),
+        down_scale.to("musa"),
+        weights.to("musa"),
+        ids.to("musa"),
+        expert_map.to("musa"),
+        swiglu_limit=10.0,
+    )
+    if routing == "hot_expert":
+        baseline_m128 = w4afp8_moe(
+            states.to("musa"),
+            _pack_int4(gateup).to("musa"),
+            _pack_int4(down).to("musa"),
+            gateup_scale.to("musa"),
+            down_scale.to("musa"),
+            weights.to("musa"),
+            ids.to("musa"),
+            expert_map.to("musa"),
+            swiglu_limit=10.0,
+            ragged_alignment=128,
+        )
+        torch.testing.assert_close(actual.cpu(), baseline_m128.cpu(), rtol=0, atol=0)
+    # 6-expert BF16 accumulation at K=5120/2304 reaches 0.0117 max abs diff vs CPU
+    # FP32-summed reference (identical on M128 and M256; p99.99 = 0.0068).
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0.04, atol=0.012)
 
 
 if __name__ == "__main__":

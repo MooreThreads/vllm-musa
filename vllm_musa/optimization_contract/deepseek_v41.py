@@ -12,6 +12,7 @@ from .types import (
 )
 
 _DEEPSEEK_V41_ARCHITECTURES = ("DeepseekV41ForCausalLM",)
+_DEEPSEEK_V41_MODEL_TYPES = frozenset({"deepseek_v41", "deepseek_v41_text"})
 _DEEPSEEK_V41_QUANTIZATION = frozenset({"fp8", "deepseek_v4_fp8"})
 _DEEPSEEK_V41_W4AFP8_QUANTIZATION = "w4afp8"
 
@@ -20,8 +21,8 @@ def _claims(model: ModelSignature) -> bool:
     architectures = model.outer_architectures or model.architectures
     return (
         "DeepseekV41ForCausalLM" in architectures
-        or model.model_type == "deepseek_v41"
-        or model.outer_model_type == "deepseek_v41"
+        or model.model_type in _DEEPSEEK_V41_MODEL_TYPES
+        or model.outer_model_type in _DEEPSEEK_V41_MODEL_TYPES
     )
 
 
@@ -29,8 +30,8 @@ def _has_complete_identity(model: ModelSignature) -> bool:
     architectures = model.outer_architectures or model.architectures
     return (
         architectures == _DEEPSEEK_V41_ARCHITECTURES
-        and model.model_type == "deepseek_v41"
-        and model.outer_model_type == "deepseek_v41"
+        and model.model_type in _DEEPSEEK_V41_MODEL_TYPES
+        and model.outer_model_type in _DEEPSEEK_V41_MODEL_TYPES
     )
 
 
@@ -104,7 +105,7 @@ def _matches_shared_expert_fold_execution(execution: ExecutionSignature) -> bool
     )
 
 
-def _matches_w4afp8_overlap_execution(execution: ExecutionSignature) -> bool:
+def _matches_packed_expert_overlap_execution(execution: ExecutionSignature) -> bool:
     return (
         _matches_dense_block128_execution(execution)
         and execution.enable_expert_parallel
@@ -126,6 +127,18 @@ def resolve_deepseek_v41_contract(
     flash_fp8 = _has_complete_identity(model) and _matches_flash_fp8_shape(model)
     w4afp8 = _has_complete_identity(model) and _matches_w4afp8_shape(model)
 
+    mxfp4 = (
+        _has_complete_identity(model)
+        and _matches_flash_shape(model)
+        and model.quantization in _DEEPSEEK_V41_QUANTIZATION
+        and model.expert_dtype == "fp4"
+    )
+
+    if flash_fp8 or w4afp8 or mxfp4:
+        supported.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+        if execution.decode_context_parallel_size == 1 and not execution.enable_dbo:
+            preferred.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
+
     if flash_fp8:
         # The folded shared expert rides the small-M FP8 MoE kernel after the
         # native expert block is refined to the 32x32 TP8 shard shape. DSpark
@@ -145,20 +158,23 @@ def resolve_deepseek_v41_contract(
         if _matches_shared_expert_fold_execution(execution):
             preferred.add(OptimizationFeature.DEEPSEEK_V41_SHARED_EXPERT_FOLD)
 
-    if w4afp8:
-        supported.update(
-            {
-                OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128,
-                OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP,
-            }
+    if w4afp8 or mxfp4:
+        overlap = (
+            OptimizationFeature.DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP
+            if mxfp4
+            else OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP
         )
-        if _matches_w4afp8_overlap_execution(execution):
+        supported.update({OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128, overlap})
+        if _matches_packed_expert_overlap_execution(execution):
             preferred.update(
-                {
-                    OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128,
-                    OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP,
-                }
+                {OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128, overlap}
             )
+        elif (
+            mxfp4
+            and _matches_dense_block128_execution(execution)
+            and not execution.enable_expert_parallel
+        ):
+            preferred.add(OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128)
 
     pcp = execution.prefill_context_parallel_size
     tp = execution.tensor_parallel_size
@@ -171,11 +187,13 @@ def resolve_deepseek_v41_contract(
         and not execution.enable_expert_parallel
     ):
         profile = f"deepseek_v4.1.tp{tp}_pcp{pcp}_flash{suffix}"
-    elif w4afp8 and _matches_w4afp8_overlap_execution(execution):
-        if pcp == 1:
-            profile = f"deepseek_v4.1.tp8_ep8_w4afp8{suffix}"
-        else:
-            profile = f"deepseek_v4.1.tp{tp}_pcp{pcp}_ep8_w4afp8{suffix}"
+    elif (mxfp4 or w4afp8) and (
+        OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128 in preferred
+    ):
+        experts = "mxfp4" if mxfp4 else "w4afp8"
+        layout = f"tp{tp}" if pcp == 1 else f"tp{tp}_pcp{pcp}"
+        ep = "_ep8" if execution.enable_expert_parallel else ""
+        profile = f"deepseek_v4.1.{layout}{ep}_{experts}{suffix}"
     else:
         profile = "deepseek_v4.1.unvalidated"
     return MusaOptimizationContract(

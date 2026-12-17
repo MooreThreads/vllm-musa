@@ -102,6 +102,16 @@ docker exec vllm-musa-mooncake python -c \
 is mapped to `MC_TE_FILTERS` before the upstream connector is constructed;
 when both variables are present, the official `MC_TE_FILTERS` value wins.
 
+`MC_SLICE_SIZE` controls how much payload one transfer slice carries. Mooncake
+defaults to 64 KiB, which is fine for short prompts but caps long-context KV
+hand-off: each request posts one descriptor per layer, so a 21.9k-token
+Qwen3-8B request (3.2 GB of KV) degenerates into tens of thousands of 64 KiB
+slices and the submit watermark becomes the bottleneck. vLLM-MUSA sets the
+default to 1 MiB when the variable is unset, which moves that same hand-off
+from 151 ms (21 GB/s) to 70 ms (46 GB/s, ~92% of a 400G rail) on two S5000
+nodes. Only the sending side needs the larger slice, and below ~1.4 GB of KV
+the two settings are equivalent. Export `MC_SLICE_SIZE` to force a value.
+
 By default, the example leaves the normal compiled serving path enabled and
 limits each server to 16 concurrent sequences. Set `VLLM_ENFORCE_EAGER=1` for a
 functional diagnostic that isolates Mooncake from compilation. Logs are written

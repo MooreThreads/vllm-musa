@@ -180,9 +180,13 @@ def register_out_of_tree() -> None:
     # Must run before any Mooncake worker is constructed.  Keep this helper
     # stdlib-only so it does not pull in torch or replace upstream connector
     # objects during plugin discovery.
-    from .distributed.mooncake_compat import configure_legacy_device_filter
+    from .distributed.mooncake_compat import (
+        configure_legacy_device_filter,
+        configure_transfer_slice_size,
+    )
 
     configure_legacy_device_filter()
+    configure_transfer_slice_size()
     _register_patches()
     _register_ops()
     _register_modules()

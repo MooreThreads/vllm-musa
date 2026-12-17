@@ -8,6 +8,7 @@ Registers the sparse-MLA backend so the MLA selector can pick it for DSA
 `flash_mla` library.
 """
 
+from dataclasses import dataclass
 from os import getenv
 
 import torch
@@ -17,12 +18,14 @@ import torch
 # those names in the core sparse module to the MUSA `flash_mla` equivalents so
 # the sparse metadata builder and impl execute on MUSA.
 import vllm.v1.attention.backends.mla.flashmla_sparse as _core_sparse
+from vllm.config import get_current_vllm_config
 from vllm.config.cache import CacheDType
 from vllm.logger import init_logger
 from vllm.platforms.interface import DeviceCapability
 from vllm.v1.attention.backends.mla.flashmla_sparse import FlashMLASparseBackend
 from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
 
+from vllm_musa.optimization_contract import OptimizationFeature
 from vllm_musa.v1.attention.ops.flashmla import FlashMLASchedMeta as _musa_sched_meta
 from vllm_musa.v1.attention.ops.flashmla import (
     flash_mla_sparse_fwd as _musa_flash_mla_sparse_fwd,
@@ -162,11 +165,15 @@ _HOOKS_INSTALLED = False
 
 
 def install_hooks() -> None:
-    """Rebind core sparse FlashMLA ops to MUSA ``flash_mla`` equivalents
-    (idempotent)."""
+    """Install the MUSA sparse FlashMLA and ShardQ output operations."""
     global _HOOKS_INSTALLED
     if _HOOKS_INSTALLED:
         return
+    from vllm.model_executor.layers.attention import mla_attention
+
+    from vllm_musa.v1.attention.ops.shardq import unshard_out
+
+    mla_attention.unshard_out = unshard_out
     _core_sparse.get_mla_metadata = _musa_get_mla_metadata
     _core_sparse.flash_mla_sparse_fwd = _musa_backend_sparse_fwd
     _core_sparse.flash_mla_with_kvcache = _musa_mla_kvcache
@@ -176,6 +183,14 @@ def install_hooks() -> None:
 
 @register_backend(AttentionBackendEnum.FLASHMLA_SPARSE)
 class MUSAFlashMLASparseBackend(FlashMLASparseBackend):
+    @staticmethod
+    def get_builder_cls() -> type["MUSAFlashMLASparseMetadataBuilder"]:
+        return MUSAFlashMLASparseMetadataBuilder
+
+    @staticmethod
+    def get_impl_cls() -> type["MUSAFlashMLASparseImpl"]:
+        return MUSAFlashMLASparseImpl
+
     @classmethod
     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
         return capability.major == 3 and is_flashmla_sparse_supported()[0]
@@ -194,3 +209,97 @@ class MUSAFlashMLASparseBackend(FlashMLASparseBackend):
         device_capability: DeviceCapability,
     ) -> str | None:
         return is_flashmla_sparse_supported()[1]
+
+
+@dataclass(kw_only=True)
+class MUSAFlashMLASparseMetadata(_core_sparse.FlashMLASparseMetadata):
+    pp_topk_rows: torch.Tensor | None = None
+    head_major_output: bool = False
+
+
+class MUSAFlashMLASparseMetadataBuilder(_core_sparse.FlashMLASparseMetadataBuilder):
+    metadata_cls = MUSAFlashMLASparseMetadata
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        layers = self.vllm_config.compilation_config.static_forward_context
+        self.head_major_output = (
+            self.use_shardq
+            and self.vllm_config.attention_config.sparse_mla_head_major_output
+        )
+        self.reads_full_topk = self.use_shardq and any(
+            getattr(layers[name].impl, "reads_full_topk", False)
+            for name in self.layer_names
+        )
+
+    def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
+        metadata = super().build(common_prefix_len, common_attn_metadata, fast_build)
+        plan = metadata.shardq
+        if plan is not None:
+            plan.attn_metadata.head_major_output = self.head_major_output
+            if self.reads_full_topk:
+                plan.attn_metadata.pp_topk_rows = (
+                    plan.local_token_ids + plan.num_decode_tokens
+                )
+        return metadata
+
+
+class MUSAFlashMLASparseImpl(_core_sparse.FlashMLASparseImpl):
+    reads_full_topk = False
+
+    def __init__(self, *args, **kwargs):
+        from vllm.distributed import get_tensor_model_parallel_world_size
+
+        super().__init__(*args, **kwargs)
+        config = get_current_vllm_config().attention_config
+        contract = self._musa_optimization_contract
+        self.pack_mla_weights = config.sparse_mla_pack_weights and contract.prefers(
+            OptimizationFeature.SPARSE_MLA_PACK_WEIGHTS
+        )
+        self.direct_v_up = config.sparse_mla_direct_v_up and contract.prefers(
+            OptimizationFeature.SPARSE_MLA_DIRECT_V_UP
+        )
+        self.pack_decode_query = (
+            config.sparse_mla_pack_decode_query
+            and contract.prefers(OptimizationFeature.SPARSE_MLA_PACK_DECODE_QUERY)
+            and self.kv_cache_dtype == "fp8_ds_mla"
+            and self.qk_rope_head_dim > 0
+        )
+        self.use_shardq = (
+            self.use_shardq
+            and self.kv_cache_dtype == "fp8_ds_mla"
+            and self.num_heads * get_tensor_model_parallel_world_size() <= 128
+            and self.q_head_size == 576
+        )
+
+    def forward_mqa(self, q, kv_c_and_k_pe_cache, attn_metadata, layer):
+        if (
+            self.pack_decode_query
+            and isinstance(q, tuple)
+            and not attn_metadata.num_prefills
+        ):
+            from vllm_musa.v1.attention.ops.pack_sparse_query import pack_query
+
+            nope, rope = q
+            heads = nope.size(1)
+            # DCP needs LSE in the original head layout.
+            padded = (
+                heads
+                if self.need_to_return_lse_for_decode
+                else self.fp8_decode_padded_heads
+            )
+            q = pack_query(nope, rope, padded)
+            out, lse = super().forward_mqa(q, kv_c_and_k_pe_cache, attn_metadata, layer)
+            return out[:, :heads], lse
+        return super().forward_mqa(q, kv_c_and_k_pe_cache, attn_metadata, layer)
+
+    def _forward_fp8_kv_mixed_batch(
+        self, q, kv_c_and_k_pe_cache, topk_indices, attn_metadata, kernel_metadata=None
+    ):
+        if self.reads_full_topk and attn_metadata.pp_topk_rows is not None:
+            topk_indices = self.topk_indices_buffer.index_select(
+                0, attn_metadata.pp_topk_rows
+            )
+        return super()._forward_fp8_kv_mixed_batch(
+            q, kv_c_and_k_pe_cache, topk_indices, attn_metadata, kernel_metadata
+        )

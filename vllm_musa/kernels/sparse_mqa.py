@@ -59,7 +59,7 @@ def _candidate_block_scores_kernel(
     stride_start,
     stride_end,
     stride_score,
-    WIDTH: tl.constexpr,
+    width,
     BLOCK_SIZE: tl.constexpr,
     HAS_STARTS: tl.constexpr,
     ROW_REPEAT: tl.constexpr,
@@ -67,7 +67,7 @@ def _candidate_block_scores_kernel(
 ):
     row = tl.program_id(0)
     start = tl.load(starts + row // ROW_REPEAT * stride_start) if HAS_STARTS else 0
-    end = tl.minimum(tl.load(ends + row // ROW_REPEAT * stride_end), WIDTH)
+    end = tl.minimum(tl.load(ends + row // ROW_REPEAT * stride_end), width)
     count = tl.cdiv(tl.maximum(end - start, 0), BLOCK_SIZE)
     if tl.program_id(1) == 0:
         tl.store(counts + row, count)
@@ -134,7 +134,7 @@ def _store_candidate_blocks_kernel(
     stride_column,
     stride_output_row,
     stride_output_col,
-    WIDTH: tl.constexpr,
+    width,
     TOPK: tl.constexpr,
     TILE: tl.constexpr,
 ):
@@ -142,7 +142,7 @@ def _store_candidate_blocks_kernel(
     row = tl.program_id(0)
     slots = tl.arange(0, TILE)
     column = tl.load(columns + row * stride_column + slots, slots < TOPK, other=-1)
-    valid = (slots < TOPK) & (column >= 0) & (column < WIDTH)
+    valid = (slots < TOPK) & (column >= 0) & (column < width)
     value = tl.load(scores + row * stride_score + column, valid, other=-float("inf"))
     selected = tl.where(valid & (value != -float("inf")), column, 2147483647).to(
         tl.int32
@@ -281,7 +281,7 @@ def _paged_candidate_mqa_kernel(
     HAS_REQUESTS: tl.constexpr,
     NUM_PAGES: tl.constexpr,
     TABLE_WIDTH: tl.constexpr,
-    WIDTH: tl.constexpr,
+    width,
     CACHE_BLOCK: tl.constexpr,
     CANDIDATE_BLOCK: tl.constexpr,
     NUM_CANDIDATES: tl.constexpr,
@@ -293,9 +293,9 @@ def _paged_candidate_mqa_kernel(
     row = tl.program_id(0)
     length = tl.load(lengths + row * stride_length)
     if SPARSE and FUSE_BOUNDS:
-        visible_width = WIDTH
+        visible_width = width
         if IDENTITY_WHEN_FULL:
-            visible_width = tl.minimum(length, WIDTH)
+            visible_width = tl.minimum(length, width)
             if tl.program_id(1) == 0:
                 tl.store(ends + row * stride_end, visible_width)
         elif tl.program_id(1) == 0:
@@ -311,14 +311,14 @@ def _paged_candidate_mqa_kernel(
                 tl.max(tl.where(valid, slots + 1, 0), 0) * CANDIDATE_BLOCK,
             )
     else:
-        visible_width = tl.minimum(tl.load(ends + row * stride_end), WIDTH)
+        visible_width = tl.minimum(tl.load(ends + row * stride_end), width)
     if tl.program_id(1) * TILE >= visible_width:
         return
     cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
     if SPARSE:
         block = tl.load(
             candidates + row * NUM_CANDIDATES + cols // CANDIDATE_BLOCK,
-            cols < WIDTH,
+            cols < width,
             other=-1,
         )
         token = tl.where(
@@ -326,7 +326,7 @@ def _paged_candidate_mqa_kernel(
         )
     else:
         token = cols
-    valid = (cols < WIDTH) & (token >= 0) & (token < length)
+    valid = (cols < width) & (token >= 0) & (token < length)
     valid = valid & (token // CACHE_BLOCK < TABLE_WIDTH)
     result = tl.full((TILE,), -float("inf"), tl.float32)
     if tl.sum(valid.to(tl.int32), 0) > 0:
@@ -364,7 +364,7 @@ def _paged_candidate_mqa_kernel(
         weight = tl.load(weights + row * stride_weight + heads * stride_weight_head)
         result = tl.sum(tl.maximum(score, 0.0) * weight[None, :], 1) * scales
         result = tl.where(valid, result, -float("inf"))
-    tl.store(logits + row * stride_logits + cols, result, cols < WIDTH)
+    tl.store(logits + row * stride_logits + cols, result, cols < width)
 
 
 @triton.jit
@@ -393,7 +393,7 @@ def _paged_grouped_mqa_kernel(
     TABLE_IS_EXPANDED: tl.constexpr,
     NUM_PAGES: tl.constexpr,
     TABLE_WIDTH: tl.constexpr,
-    WIDTH: tl.constexpr,
+    width,
     CACHE_BLOCK: tl.constexpr,
     NUM_HEADS: tl.constexpr,
     HEAD_DIM: tl.constexpr,
@@ -408,7 +408,7 @@ def _paged_grouped_mqa_kernel(
             cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
             for row in range(tl.maximum(group_end - row_offset, 0), rows):
                 tl.store(
-                    logits + row * stride_logits_row + cols, -float("inf"), cols < WIDTH
+                    logits + row * stride_logits_row + cols, -float("inf"), cols < width
                 )
     else:
         group_start = req * REQUEST_REPEAT
@@ -421,7 +421,7 @@ def _paged_grouped_mqa_kernel(
     max_len = tl.zeros((), dtype=tl.int32)
     for row in range(first, stop):
         max_len = tl.maximum(max_len, tl.load(lengths + row * stride_length))
-    max_len = tl.minimum(max_len, WIDTH)
+    max_len = tl.minimum(max_len, width)
     if tl.program_id(1) * TILE >= max_len:
         return
     cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
@@ -472,7 +472,7 @@ def _paged_grouped_mqa_kernel(
                 score = tl.sum(keys.to(tl.float32) * q[None, :].to(tl.float32), 1)
                 result += tl.maximum(score, 0.0) * w
         result = tl.where(row_valid, result * scales, -float("inf"))
-        tl.store(logits + row * stride_logits_row + cols, result, cols < WIDTH)
+        tl.store(logits + row * stride_logits_row + cols, result, cols < width)
 
 
 @triton.jit
@@ -484,7 +484,7 @@ def _remap_candidate_topk_kernel(
     stride_column,
     stride_output,
     stride_logits,
-    WIDTH: tl.constexpr,
+    width,
     NUM_CANDIDATES: tl.constexpr,
     CANDIDATE_BLOCK: tl.constexpr,
     TOPK: tl.constexpr,
@@ -494,7 +494,7 @@ def _remap_candidate_topk_kernel(
     row = tl.program_id(0)
     slots = tl.arange(0, TILE)
     column = tl.load(columns + row * stride_column + slots, slots < TOPK, other=-1)
-    valid = (slots < TOPK) & (column >= 0) & (column < WIDTH)
+    valid = (slots < TOPK) & (column >= 0) & (column < width)
     if SPARSE:
         block = tl.load(
             candidates + row * NUM_CANDIDATES + column // CANDIDATE_BLOCK,
@@ -528,6 +528,35 @@ def _sparse_width(num_candidates: int, block_size: int, dense_width: int) -> int
     return width if width < dense_width else 0
 
 
+def _resolve_prefill_paged_mqa_schedules(
+    device: object,
+    paged_mqa_schedules: dict[tuple[object, ...], torch.Tensor] | None,
+) -> tuple[dict[tuple[object, ...], torch.Tensor] | None, int]:
+    stream = 0
+    device_type = getattr(device, "type", device)
+    if device_type == "musa" and hasattr(torch, "musa"):
+        stream = int(torch.musa.current_stream(device).musa_stream)
+    if paged_mqa_schedules is None:
+        return None, stream
+    try:
+        from vllm.config.compilation import CUDAGraphMode
+        from vllm.forward_context import (
+            get_forward_context,
+            is_forward_context_available,
+        )
+    except Exception:
+        return paged_mqa_schedules, stream
+    if not is_forward_context_available():
+        return paged_mqa_schedules, stream
+    context = get_forward_context()
+    if getattr(context, "cudagraph_runtime_mode", None) not in (
+        None,
+        CUDAGraphMode.NONE,
+    ):
+        return None, stream
+    return paged_mqa_schedules, stream
+
+
 def _try_deepgemm_dense_logits(
     query: torch.Tensor,
     cache: torch.Tensor,
@@ -539,12 +568,18 @@ def _try_deepgemm_dense_logits(
     request_repeat: int,
     request_row_offset: int,
     schedule_metadata: torch.Tensor | None,
+    *,
+    paged_mqa_schedules: dict[tuple[object, ...], torch.Tensor] | None = None,
+    schedule_row_base: int = 0,
 ) -> torch.Tensor | None:
     rows = query.shape[0]
     if width <= 0 or rows <= 0 or cache.shape[1] != 64:
         return None
     if requests is not None:
-        if block_table.shape[0] != 1 or request_repeat != 1:
+        if block_table.ndim != 2 or block_table.shape[0] <= 0 or request_repeat != 1:
+            return None
+        width = min(width, int(block_table.shape[1]) * 64)
+        if width <= 0:
             return None
         device_module = torch.get_device_module(query.device)
         is_capturing = getattr(device_module, "is_current_stream_capturing", None)
@@ -565,6 +600,7 @@ def _try_deepgemm_dense_logits(
             return None
         needed_pages = max(1, triton.cdiv(width, 64))
         paged_table = block_table[:, :needed_pages].contiguous()
+        single_request_table = paged_table.shape[0] == 1
         get_mps = getattr(
             provider, "get_num_mps", getattr(provider, "get_num_sms", None)
         )
@@ -572,19 +608,52 @@ def _try_deepgemm_dense_logits(
             num_mps = int(get_mps()) if get_mps is not None else 0
         except Exception:
             num_mps = 0
+        schedules, stream = _resolve_prefill_paged_mqa_schedules(
+            query.device,
+            paged_mqa_schedules,
+        )
+        row_base = schedule_row_base + request_row_offset
+        data_ptr = getattr(block_table, "data_ptr", None)
+        table_ptr = int(data_ptr()) if callable(data_ptr) else id(block_table)
+        table_key = (table_ptr, int(block_table.shape[0]))
         out = _allocate_mqa_logits(query, rows, width)
         chunk_rows = 512
         try:
             for start in range(0, rows, chunk_rows):
                 stop = min(start + chunk_rows, rows)
                 sub_rows = stop - start
-                ctx = (
-                    lengths[start:stop]
-                    .reshape(sub_rows, 1)
-                    .to(torch.int32)
-                    .contiguous()
-                )
-                meta = get_meta(ctx, 64, num_mps)
+                sub_lens = lengths[start:stop]
+                clamp_fn = getattr(sub_lens, "clamp", None)
+                if callable(clamp_fn):
+                    sub_lens = clamp_fn(min=0, max=width)
+                ctx = sub_lens.reshape(sub_rows, 1).to(torch.int32).contiguous()
+                meta = None
+                if schedules is not None:
+                    tile_key = (
+                        table_key,
+                        row_base + start,
+                        row_base + stop,
+                        width,
+                        64,
+                        num_mps,
+                        stream,
+                    )
+                    meta = schedules.get(tile_key)
+                if meta is None:
+                    meta = get_meta(ctx, 64, num_mps)
+                    if schedules is not None:
+                        schedules[tile_key] = meta
+                if single_request_table:
+                    sub_table = paged_table.expand(sub_rows, -1).contiguous()
+                else:
+                    sub_reqs = requests[start:stop]
+                    clamp_reqs = getattr(sub_reqs, "clamp", None)
+                    if callable(clamp_reqs):
+                        sub_reqs = clamp_reqs(min=0, max=paged_table.shape[0] - 1)
+                    long_dtype = getattr(torch, "long", torch.int64)
+                    sub_table = paged_table.index_select(
+                        0, sub_reqs.to(long_dtype)
+                    ).contiguous()
                 sub_q = (
                     query[start:stop]
                     .reshape(sub_rows, 1, *query.shape[1:])
@@ -595,7 +664,7 @@ def _try_deepgemm_dense_logits(
                     cache.unsqueeze(-2),
                     weights[start:stop].contiguous(),
                     ctx,
-                    paged_table.expand(sub_rows, -1).contiguous(),
+                    sub_table,
                     meta,
                     width,
                     False,
@@ -746,7 +815,7 @@ def try_grouped_decode_logits(
         TABLE_IS_EXPANDED=block_table.shape[0] == total_rows,
         NUM_PAGES=cache.shape[0],
         TABLE_WIDTH=block_table.shape[1],
-        WIDTH=width,
+        width=width,
         CACHE_BLOCK=cache.shape[1],
         NUM_HEADS=query.shape[1],
         HEAD_DIM=query.shape[2],
@@ -776,6 +845,8 @@ def _score_and_select_rows(
     schedule_metadata: torch.Tensor | None = None,
     per_req_decode_lens: torch.Tensor | None = None,
     total_rows: int | None = None,
+    paged_mqa_schedules: dict[tuple[object, ...], torch.Tensor] | None = None,
+    schedule_row_base: int = 0,
 ) -> None:
     from vllm.model_executor.kernels.attention.dsa.candidate_blocks import (
         apply_candidate_mask,
@@ -830,6 +901,8 @@ def _score_and_select_rows(
             request_repeat,
             request_row_offset,
             schedule_metadata,
+            paged_mqa_schedules=paged_mqa_schedules,
+            schedule_row_base=schedule_row_base,
         )
         if logits is None and requests is None:
             logits = try_grouped_decode_logits(
@@ -944,6 +1017,8 @@ def _score_and_select(
     *,
     schedule_metadata: torch.Tensor | None = None,
     per_req_decode_lens: torch.Tensor | None = None,
+    paged_mqa_schedules: dict[tuple[object, ...], torch.Tensor] | None = None,
+    schedule_row_base: int = 0,
 ) -> None:
     sparse_width = _sparse_width(candidates.shape[1], candidate_block_size, dense_width)
     width = sparse_width if not candidate_write and sparse_width > 0 else dense_width
@@ -971,6 +1046,8 @@ def _score_and_select(
             schedule_metadata=schedule_metadata if single_tile else None,
             per_req_decode_lens=per_req_decode_lens,
             total_rows=query.shape[0],
+            paged_mqa_schedules=paged_mqa_schedules,
+            schedule_row_base=schedule_row_base,
         )
 
 
@@ -1043,6 +1120,15 @@ def try_candidate_indexer(
                 cumulative[1:], row_ks.contiguous(), right=True
             ).to(torch.int32)
             lengths = (row_ke - row_ks).contiguous()
+            paged_mqa_schedules = getattr(chunk, "paged_mqa_schedules", None)
+            prefill_kwargs = (
+                {
+                    "paged_mqa_schedules": paged_mqa_schedules,
+                    "schedule_row_base": int(start),
+                }
+                if paged_mqa_schedules is not None
+                else {}
+            )
             _score_and_select(
                 query[start:stop],
                 cache,
@@ -1060,6 +1146,7 @@ def try_candidate_indexer(
                 candidate_write,
                 candidates_sorted_unique=True,
                 topk_backend=topk_backend,
+                **prefill_kwargs,
             )
         if row_shard is not None and metadata.prefill.chunks:
             if candidate_write:

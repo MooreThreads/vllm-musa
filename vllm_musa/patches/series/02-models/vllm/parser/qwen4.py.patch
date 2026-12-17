@@ -3,7 +3,7 @@ From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt vllm/parser/qwen4.py
 
-Musa-Series: 01-components/vllm/parser/qwen4.py.patch
+Musa-Series: 02-models/vllm/parser/qwen4.py.patch
 ---
  vllm/parser/qwen4.py | 70 ++++++++++++++++++++++++++++++++++++++++++++
  1 file changed, 70 insertions(+)

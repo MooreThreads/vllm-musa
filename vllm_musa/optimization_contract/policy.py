@@ -10,6 +10,7 @@ consumer.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -151,11 +152,12 @@ def deepseek_v4_prefill_score_deepgemm_enabled() -> bool:
 def deepseek_v41_indexer_context_threshold(vllm_config: Any) -> int:
     """Return the V2 cutoff, or zero to retain unspecialized candidate routing."""
     config = vllm_config.model_config.hf_text_config
+    spec = vllm_config.speculative_config
     if (
-        getattr(config, "model_type", None) != "deepseek_v41"
+        getattr(config, "model_type", None) not in ("deepseek_v41", "deepseek_v41_text")
+        or getattr(config, "candidate_source_layer_id", -1) < 0
         or getattr(config, "candidate_topk_blocks", 0) <= 0
-        or vllm_config.speculative_config is not None
-        or not vllm_config.use_v2_model_runner
+        or (spec is not None and getattr(spec, "method", None) != "dspark")
         or vllm_config.parallel_config.use_ubatching
         or vllm_config.parallel_config.data_parallel_size != 1
     ):
@@ -166,6 +168,56 @@ def deepseek_v41_indexer_context_threshold(vllm_config: Any) -> int:
 def prefers_feature(vllm_config: Any, feature: OptimizationFeature) -> bool:
     """Return whether a config's frozen contract prefers ``feature``."""
     return resolve_optimization_contract(vllm_config).prefers(feature)
+
+
+def select_masked_fp8_quant(moe_config: Any, default: Callable) -> Callable:
+    """Bind the DeepEP LL activation quantizer once per expert layer."""
+    if not moe_config.use_deepep_ll_kernels:
+        return default
+
+    from vllm.config import get_current_vllm_config_or_none
+
+    config = get_current_vllm_config_or_none()
+    if (
+        config is not None
+        and config.kernel_config.enable_moe_masked_fp8_row_split
+        and prefers_feature(config, OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
+    ):
+        from vllm_musa.model_executor.layers.fused_moe.masked_quant import (
+            row_split_masked_silu_mul_quant,
+        )
+
+        return row_split_masked_silu_mul_quant
+    return default
+
+
+def use_packed_routes(moe_config: Any) -> bool:
+    if moe_config.per_expert_gemm_token_threshold is None:
+        return False
+
+    from vllm.config import get_current_vllm_config
+
+    config = get_current_vllm_config()
+    return config.kernel_config.enable_moe_packed_routes and prefers_feature(
+        config, OptimizationFeature.MOE_PACKED_ROUTES
+    )
+
+
+def per_expert_fp8_gemm_token_threshold() -> int | None:
+    from vllm.compilation.backends import model_tag
+    from vllm.config import get_current_vllm_config_or_none
+    from vllm.platforms import current_platform
+
+    config = get_current_vllm_config_or_none()
+    if (
+        config is not None
+        and config.kernel_config.enable_moe_per_expert_gemm
+        and model_tag == "backbone"
+        and prefers_feature(config, OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
+        and current_platform.is_device_capability(31)
+    ):
+        return config.kernel_config.moe_per_expert_gemm_token_threshold
+    return None
 
 
 def deepseek_v4_mtp_car_graph_guard_enabled(vllm_config: Any) -> bool:

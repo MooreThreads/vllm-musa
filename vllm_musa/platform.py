@@ -236,6 +236,7 @@ class MUSAPlatformBase(Platform):
         for ext_name in (
             "vllm._C_stable_libtorch",
             "vllm._moe_C",
+            "vllm._deepselect_C",
             "vllm_musa._C",
         ):
             try:
@@ -922,6 +923,22 @@ class MUSAPlatformBase(Platform):
 # Note that MTML is not affected by `MUSA_VISIBLE_DEVICES`,
 # all the related functions work on real physical device ids.
 # the major benefit of using MTML is that it will not initialize MUSA
+def _capability_from_device_name(name: str | bytes | None) -> DeviceCapability | None:
+    """Infer MUSA compute capability from an MTML device name without MUSA init."""
+    if name is None:
+        return None
+    if isinstance(name, bytes):
+        name = name.decode("utf-8", errors="ignore")
+    normalized = name.upper().replace("-", " ").replace("_", " ")
+    if "S5000" in normalized:
+        return DeviceCapability(major=3, minor=1)
+    if "S4000" in normalized:
+        return DeviceCapability(major=2, minor=2)
+    if "S80" in normalized:
+        return DeviceCapability(major=2, minor=1)
+    return None
+
+
 class MtmlMUSAPlatform(MUSAPlatformBase):
     @classmethod
     @cache
@@ -931,7 +948,9 @@ class MtmlMUSAPlatform(MUSAPlatformBase):
             physical_device_id = cls.device_id_to_physical_device_id(device_id)
             handle = pynvml.nvmlDeviceGetHandleByIndex(physical_device_id)
             major, minor = pynvml.nvmlDeviceGetCudaComputeCapability(handle)
-            return DeviceCapability(major=major, minor=minor)
+            if major > 0:
+                return DeviceCapability(major=major, minor=minor)
+            return _capability_from_device_name(pynvml.nvmlDeviceGetName(handle))
         except (RuntimeError, pynvml.NVMLError):
             return None
 

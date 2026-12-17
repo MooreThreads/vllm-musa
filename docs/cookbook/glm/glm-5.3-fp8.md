@@ -25,6 +25,55 @@ different; see the GLM-5.2 section below.
 | CUDAGraph mode | `FULL_DECODE_ONLY` |
 | Capture sizes | 1, 2, 4, 8 |
 
+## ShardQ for long FP8 KV prefill
+
+On compatible GLM-5 DSA layers, ShardQ assigns prefill query rows to TP ranks.
+The indexer normally scores only its local rows; attention exchanges Q and
+output within the TP group. When a sharing group crosses a pipeline boundary,
+the sending stage gathers each owner's Top-K rows into original token order.
+Replicated rows, including decode, use TP rank zero's ordering. The ordinary
+PP sender partitions this identical table across TP ranks. For a ShardQ step,
+the exporter pads the row count to a TP multiple so each rank sends whole
+rows and the group transfers one padded table in total. The receiver drops
+the trailing padding when it copies the step's input rows, then reads
+its own prefill rows by token ID; decode rows remain head-sharded.
+
+The launch examples below use `auto` KV and do not demonstrate ShardQ. To try
+ShardQ, pass `--kv-cache-dtype fp8` on both stages. Eligible prefill steps use
+ShardQ by default; no enable flag is needed. To compare with ShardQ off, keep
+FP8 KV and the other settings unchanged and add
+`--attention-config '{"sparse_mla_shard_q": false}'` to both stage commands.
+If a command already has `--attention-config`, merge the key into its existing
+JSON object. DeepSelect and prefill schedule reuse keep their own settings.
+
+To compare only ShardQ output layout, keep ShardQ enabled and pass
+`--attention-config '{"sparse_mla_head_major_output": false}'` on both stages.
+
+Eligible ShardQ prefills split the Q/KV A projection across TP ranks by
+default. To disable only this split, pass
+`--attention-config '{"sparse_mla_qkv_a_row_split": false}'` on both stages.
+With compilation mode `NONE`, only pure ShardQ prefill
+steps with 4096–16384 rows divisible by the TP size qualify. This includes
+target-model prefill with MTP and `FULL_DECODE_ONLY`.
+
+The tested layout is TP8 with FP8 KV. ShardQ requires TP greater than one,
+PCP1/DCP1, and the FP8 mixed-batch kernel (fewer than 32 query heads per TP
+rank). Full mixed-batch capture is excluded. Enabling DBO does not disable
+ShardQ, but this combination has not been validated on MUSA. Speculative decoding
+does not disqualify the target model; MTP draft layers do not use ShardQ.
+HiSparse uses a separate prefill path that is not yet adapted.
+Steps below the minimum (1024 prefill rows by default) or without a context
+longer than `index_topk` do not use ShardQ.
+
+Contiguous FP8 indexer scoring can run without ShardQ. Adaptive tiling
+requires a ShardQ plan and at least one eligible request on the local rank.
+Both default on for eligible GLM prefill steps.
+To compare against paged scoring, add
+`--attention-config '{"sparse_indexer_contiguous_prefill": false}'`.
+To disable only adaptive tiling, use
+`--attention-config '{"sparse_indexer_adaptive_prefill_tiling": false}'`.
+Keep the same top-k backend and MATE settings in both runs.
+
 ## Prerequisites
 
 - The checkpoint mounted at `/models/zai-org/GLM-5.3` on both nodes.
@@ -201,6 +250,47 @@ The recorded GLM-5.2 graph smoke used this native-template path and returned
 clean answer content with zero reasoning tokens. The GLM-5.3 workaround is
 needed because its original template does not read `enable_thinking`, as
 documented in [vLLM issue #54744](https://github.com/vllm-project/vllm/issues/54744#issuecomment-5506461377).
+
+## Sparse MLA FP8 layouts
+
+GLM-5.2 and GLM-5.3 FP8 pack K/V projection weights at load time and write
+the V projection directly to a matching output buffer by default. Query packing
+requires FP8 KV and a decode-only batch; the `auto` KV examples above do not
+exercise it.
+
+To compare against the original paths, add the following to the stage being
+tested. Keep only the keys you want to disable and merge them into any existing
+`--attention-config` object. ShardQ and prefill schedule reuse are independent.
+
+```bash
+--attention-config '{"sparse_mla_pack_weights":false,"sparse_mla_direct_v_up":false,"sparse_mla_pack_decode_query":false}'
+```
+
+## Large-M FP8 grouped MoE
+
+On MP31, GLM-5 DSA models (including GLM-5.2 and GLM-5.3) use MATE's
+per-expert GEMM for both routed projections when a block-FP8 DeepGEMM step
+processes more than 512 input rows by default. To tune the cutoff, pass e.g.
+`--kernel-config '{"moe_per_expert_gemm_token_threshold": 1024}'`: 1024 rows
+use the original path, 1025 use per-expert GEMM. Zero allows every nonempty
+eligible step. Draft layers and unsupported models keep the original path.
+To disable it regardless of row count, pass `--kernel-config '{"enable_moe_per_expert_gemm": false}'`.
+
+With EP enabled and expert load balancing disabled, eligible per-expert steps
+pack local routes by default. To compare just the permutation, keep the threshold
+unchanged and pass `--kernel-config '{"enable_moe_packed_routes": false}'`.
+If `--kernel-config` is already set, merge the key into the existing JSON
+object to preserve the tuned threshold.
+
+With expert parallelism the per-expert path quantizes through the last
+aligned expert row, including padding between experts.
+
+## DeepEP low-latency FP8 quantization
+
+GLM-5.2 and GLM-5.3 FP8 use row splitting by default when batched DeepGEMM
+runs with DeepEP low latency. To disable only row splitting, pass
+`--kernel-config '{"enable_moe_masked_fp8_row_split":false}'`. Merge this key
+into any existing `--kernel-config` object. It does not change per-expert GEMM.
 
 ## Verification
 

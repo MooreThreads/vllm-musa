@@ -6,7 +6,6 @@ Subject: [PATCH] Add GPU no-repeat n-gram logits processor (#57540)
 Signed-off-by: jasonlee <lijiaxiang@neoway.com>
 Co-authored-by: OpenAI Codex <codex@openai.com>
 Co-authored-by: Codex <codex@openai.com>
-(cherry picked from commit b1dcae362bba63cf718173600f730c435d48ed71)
 (cherry picked from commit f81df53c577e16da6c04669476b8014fdb155130)
 
 Musa-Series: 99-upstream/no-repeat-ngram-logits-processor.patch

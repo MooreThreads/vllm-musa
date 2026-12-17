@@ -67,7 +67,7 @@ def test_builder_respects_schedule_default_and_contract(requested, supported):
 def test_provider_builds_metadata_but_always_scores(
     enabled, rows, limit, mode, name, builds
 ):
-    source = ROOT / "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+    source = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
     node = next(
         item
         for item in ast.walk(ast.parse(source.read_text()))
@@ -87,7 +87,7 @@ def test_provider_builds_metadata_but_always_scores(
         total_seq_lens=limit,
         _MUSA_INDEXER_LOGITS_DTYPE="bf16-sentinel",
         materialized_chunk_rows=512,
-        paged_block_size=64,
+        block_size=64,
         work_context_lens=tensor,
         work_q=tensor,
         work_weights=tensor,
@@ -164,7 +164,7 @@ def test_split_requests_share_parent_schedule_cache():
         num_reqs=2,
         paged_mqa_schedules={},
     )
-    source = ROOT / "third_party/vllm/vllm/model_executor/layers/sparse_attn_indexer.py"
+    source = ROOT / "vllm_musa/kernels/sparse_attn_indexer.py"
     split = next(
         n
         for n in ast.parse(source.read_text()).body

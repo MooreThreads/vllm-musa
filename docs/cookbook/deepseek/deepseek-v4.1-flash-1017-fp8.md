@@ -97,6 +97,25 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --speculative-config '{"method":"dspark","num_speculative_tokens":4,"draft_sample_method":"greedy","enable_adaptive_verification":false}'
 ```
 
+## 1M long-context overrides
+
+To run 1M (`1,048,576`) context testing on a single 8x S5000 (80 GiB) node,
+start from the **DSpark Fixed-4** command above (keeping all shared flags
+unchanged), enable expandable allocator segments, and apply only the parameter
+differences below:
+
+```bash
+export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
+```
+
+| Parameter | Default (135K) | 1M override | Notes |
+|---|---|---|---|
+| `--max-model-len` | `135168` | `1048576` | Full 1M context window |
+| `--max-num-seqs` | `16` | `1` | Single-sequence 1M budget (clamps the sparse-prefill workspace to 1 slice) |
+| `--max-num-batched-tokens` | `8192` | `4096` | Bounded chunked-prefill batch size within 80 GiB |
+| `--gpu-memory-utilization 0.935` | `0.935` | Replace with `--kv-cache-memory 2415919104` | Explicitly reserves 2.25 GiB FP8 KV cache (~1.19M tokens) while leaving >2 GiB runtime activation headroom |
+| `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":5,"cudagraph_capture_sizes":[4,5],"cudagraph_copy_inputs":false}'` | Captures only the single-request Fixed-4 decode graphs (`[4, 5]` tokens) |
+
 ## Verify the endpoint
 
 ```bash

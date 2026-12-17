@@ -18,6 +18,10 @@ RUNNER = ROOT / "third_party/vllm/vllm/model_executor/layers/fused_moe/runner"
 
 @pytest.fixture
 def eligibility(monkeypatch):
+    mxname = "vllm_musa.model_executor.layers.quantization.mxfp4"
+    native = ModuleType(mxname)
+    native.MusaMxfp4MoEMethod = type("MusaMxfp4MoEMethod", (), {})
+    monkeypatch.setitem(sys.modules, mxname, native)
     name = "vllm_musa.model_executor.layers.quantization.w4afp8"
     quantization = ModuleType(name)
     quantization.MusaW4AFp8MoEMethod = type("MusaW4AFp8MoEMethod", (), {})
@@ -25,6 +29,7 @@ def eligibility(monkeypatch):
     optimization = ModuleType("vllm_musa.optimization_contract")
     optimization.OptimizationFeature = SimpleNamespace(
         DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP=object(),
+        DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP=object(),
         GLM5_SHARED_EXPERT_OVERLAP=object(),
     )
     optimization.prefers_feature = lambda config, feature: getattr(
@@ -284,3 +289,16 @@ def test_eligibility_is_resolved_only_during_runner_initialization():
         )
     ]
     assert owners == ["__init__"]
+
+
+def test_mxfp4_overlap_uses_its_own_feature(eligibility):
+    module, config, _ = eligibility
+    optimization = sys.modules["vllm_musa.optimization_contract"]
+    mxfp4 = sys.modules["vllm_musa.model_executor.layers.quantization.mxfp4"]
+    prefers = Mock(return_value=True)
+    optimization.prefers_feature = prefers
+    assert module.can_overlap_shared_experts(config, mxfp4.MusaMxfp4MoEMethod())
+    prefers.assert_called_once_with(
+        config,
+        optimization.OptimizationFeature.DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP,
+    )

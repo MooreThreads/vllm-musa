@@ -8,7 +8,7 @@ from bisect import bisect_left, bisect_right
 from functools import cache
 from math import prod
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -23,7 +23,7 @@ class _FakeTensor:
     def __init__(
         self,
         shape: tuple[int, ...],
-        dtype: str,
+        dtype: str = "int32",
         *,
         strides: tuple[int, ...] | None = None,
         values: tuple[int, ...] | None = None,
@@ -77,18 +77,30 @@ class _FakeTensor:
         if isinstance(index, tuple):
             # A leading-rows/columns view keeps the row stride of its base.
             rows, columns = index
-            assert self.ndim == 2 and self._values is None
+            assert self.ndim == 2
             r_start, r_stop, r_step = rows.indices(self.shape[0])
             c_start, c_stop, c_step = columns.indices(self.shape[1])
-            assert (r_start, r_step, c_start, c_step) == (0, 1, 0, 1)
+            assert (r_step, c_step) == (1, 1)
+            values = (
+                None
+                if self._values is None
+                else tuple(
+                    self._values[r * self.shape[1] + c]
+                    for r in range(r_start, r_stop)
+                    for c in range(c_start, c_stop)
+                )
+            )
             view = _FakeTensor(
-                (r_stop, c_stop),
+                (r_stop - r_start, c_stop - c_start),
                 self.dtype,
                 strides=self._strides,
+                values=values,
                 device=self.device,
             )
             view.base = self.base
-            view._offset = self._offset
+            view._offset = (
+                self._offset + r_start * self._strides[0] + c_start * self._strides[1]
+            )
             return view
         if not isinstance(index, slice):
             raise TypeError("host tensor fixture supports leading-axis slices only")
@@ -145,8 +157,26 @@ class _FakeTensor:
         return view
 
     def tolist(self) -> list:
-        assert self.ndim == 1 and self._values is not None
-        return list(self._values)
+        assert self._values is not None
+        if self.ndim == 1:
+            return list(self._values)
+        assert self.ndim == 2
+        cols = self.shape[1]
+        return [
+            list(self._values[r * cols : (r + 1) * cols]) for r in range(self.shape[0])
+        ]
+
+    def clamp(self, *, min: int | None = None, max: int | None = None) -> _FakeTensor:
+        assert self._values is not None
+        clamped = [
+            min
+            if min is not None and value < min
+            else (max if max is not None and value > max else value)
+            for value in self._values
+        ]
+        return _FakeTensor(
+            self.shape, self.dtype, values=tuple(clamped), device=self.device
+        )
 
     def fill_(self, value: int) -> _FakeTensor:
         self.filled_value = value
@@ -159,11 +189,12 @@ class _FakeTensor:
 
     def __sub__(self, other: _FakeTensor) -> _FakeTensor:
         assert self.shape == other.shape and self.device == other.device
+        assert self._values is not None and other._values is not None
         return _FakeTensor(
             self.shape,
             self.dtype,
             values=tuple(
-                left - right for left, right in zip(self.tolist(), other.tolist())
+                left - right for left, right in zip(self._values, other._values)
             ),
             device=self.device,
         )
@@ -187,6 +218,26 @@ class _FakeTensor:
             cur if size == -1 else size for cur, size in zip(self.shape, sizes)
         )
         return _FakeTensor(resolved, self.dtype, device=self.device)
+
+    def index_select(self, dim: int, index: _FakeTensor) -> _FakeTensor:
+        assert dim == 0 and index.ndim == 1
+        rows = index.tolist()
+        if self._values is None:
+            return _FakeTensor(
+                (len(rows), *self.shape[1:]), self.dtype, device=self.device
+            )
+        row_width = prod(self.shape[1:])
+        values = tuple(
+            value
+            for row in rows
+            for value in self._values[row * row_width : (row + 1) * row_width]
+        )
+        return _FakeTensor(
+            (len(rows), *self.shape[1:]),
+            self.dtype,
+            values=values,
+            device=self.device,
+        )
 
 
 def _cumsum(
@@ -214,11 +265,12 @@ def _searchsorted(
     boundaries: _FakeTensor, values: _FakeTensor, *, right: bool = False
 ) -> _FakeTensor:
     assert boundaries.device == values.device
+    assert boundaries._values is not None and values._values is not None
     search = bisect_right if right else bisect_left
     return _FakeTensor(
         values.shape,
         "int64",
-        values=tuple(search(boundaries.tolist(), value) for value in values.tolist()),
+        values=tuple(search(boundaries._values, value) for value in values._values),
         device=values.device,
     )
 
@@ -227,6 +279,7 @@ def _host_functions() -> dict:
     names = {
         "_allocate_mqa_logits",
         "_sparse_width",
+        "_resolve_prefill_paged_mqa_schedules",
         "_try_deepgemm_dense_logits",
         "_fused_topk_remap_available",
         "_mate_deep_gemm",
@@ -1230,7 +1283,10 @@ def test_musa_long_prefill_row_shard_engages_via_builder() -> None:
     builder = SimpleNamespace(
         compress_ratio=1,
         reuse_prefill_schedule=False,
+        contiguous_prefill=False,
+        adaptive_tiling=False,
         use_pcp=False,
+        use_shardq=False,
         dcp_world_size=1,
         dcp_rank=0,
         tp_size=8,
@@ -1461,6 +1517,110 @@ def test_single_request_prefill_routes_dense_logits_through_mate_deepgemm(
     assert paged_mqa.call_args.kwargs["logits_dtype"] == "bf16"
     scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
     assert scoring_calls.namespace["_topk"].call_args.args[0].shape == (rows, 256)
+
+
+def test_multi_request_prefill_routes_dense_logits_and_reuses_schedule_cache(
+    scoring_calls: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    get_meta = Mock(side_effect=lambda ctx, bs, mps: _tensor((9, 2), "int32"))
+    paged_mqa = Mock(
+        side_effect=lambda q, *args, **kwargs: _tensor((q.shape[0], 192), "bf16")
+    )
+    fake_deep_gemm = SimpleNamespace(
+        __name__="mate.deep_gemm",
+        fp8_paged_mqa_logits=paged_mqa,
+        get_paged_mqa_logits_metadata=get_meta,
+        get_num_mps=lambda: 16,
+    )
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(deep_gemm=fake_deep_gemm))
+    monkeypatch.setitem(sys.modules, "mate.deep_gemm", fake_deep_gemm)
+
+    rows = 6
+    block_table = _tensor(
+        (2, 4),
+        "int32",
+        values=(10, 11, 12, 13, 20, 21, 22, 23),
+    )
+    schedules: dict[tuple[object, ...], _FakeTensor] = {}
+    scoring_calls.inputs.update(
+        query=_tensor((rows, 32, 128), "fp8"),
+        cache=_tensor((8, 64, 132), "uint8"),
+        weights=_tensor((rows, 32), "fp32"),
+        block_table=block_table,
+        requests=_tensor((rows,), "int32", values=(0, 0, 0, 1, 1, 1)),
+        lengths=_tensor((rows,), "int32", values=(16, 32, 64, 48, 96, 160)),
+        candidates=_tensor((rows, 13), "int32"),
+        output=_tensor((rows, 16), "int32"),
+        dense_width=192,
+        candidate_write=True,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=schedules,
+        schedule_row_base=12,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=schedules,
+        schedule_row_base=12,
+    )
+    assert get_meta.call_count == 1
+    assert paged_mqa.call_count == 2
+    # Stub a live forward_context (CUDAGraphMode.NONE) so pre-fix fallback caching
+    # would attach _musa_candidate_paged_mqa_schedules and reuse across calls.
+    sentinel_none = object()
+    live_context = SimpleNamespace(cudagraph_runtime_mode=sentinel_none)
+    fake_vllm = ModuleType("vllm")
+    fake_vllm_config = ModuleType("vllm.config")
+    fake_compilation = ModuleType("vllm.config.compilation")
+    fake_compilation.CUDAGraphMode = SimpleNamespace(NONE=sentinel_none)
+    fake_fwd_ctx = ModuleType("vllm.forward_context")
+    fake_fwd_ctx.is_forward_context_available = lambda: True
+    fake_fwd_ctx.get_forward_context = lambda: live_context
+    fake_vllm_config.compilation = fake_compilation
+    fake_vllm.config = fake_vllm_config
+    fake_vllm.forward_context = fake_fwd_ctx
+    monkeypatch.setitem(sys.modules, "vllm", fake_vllm)
+    monkeypatch.setitem(sys.modules, "vllm.config", fake_vllm_config)
+    monkeypatch.setitem(sys.modules, "vllm.config.compilation", fake_compilation)
+    monkeypatch.setitem(sys.modules, "vllm.forward_context", fake_fwd_ctx)
+    # When paged_mqa_schedules is None (reuse disabled), rebuild every call.
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=None,
+        schedule_row_base=12,
+    )
+    scoring_calls.namespace["_score_and_select_rows"](
+        **scoring_calls.inputs,
+        paged_mqa_schedules=None,
+        schedule_row_base=12,
+    )
+    assert not hasattr(live_context, "_musa_candidate_paged_mqa_schedules")
+    assert get_meta.call_count == 3
+    assert paged_mqa.call_count == 4
+    sub_table = paged_mqa.call_args.args[4]
+    assert sub_table.shape == (rows, 3)
+    assert sub_table._values == (
+        10,
+        11,
+        12,
+        10,
+        11,
+        12,
+        10,
+        11,
+        12,
+        20,
+        21,
+        22,
+        20,
+        21,
+        22,
+        20,
+        21,
+        22,
+    )
+    scoring_calls.kernels["_paged_candidate_mqa_kernel"].assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1707,6 +1867,28 @@ def test_unsupported_fused_remap_uses_unfused_topk(scoring_calls):
     fused.assert_called_once()
     scoring_calls.namespace["_topk"].assert_called_once()
     scoring_calls.kernels["_remap_candidate_topk_kernel"].assert_called_once()
+
+
+def test_candidate_triton_kernels_do_not_specialize_width_as_constexpr() -> None:
+    tree = ast.parse(MODULE.read_text())
+    kernel_names = {
+        "_candidate_block_scores_kernel",
+        "_store_candidate_blocks_kernel",
+        "_paged_candidate_mqa_kernel",
+        "_paged_grouped_mqa_kernel",
+        "_remap_candidate_topk_kernel",
+    }
+    found = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in kernel_names:
+            found.add(node.name)
+            arg_names = [arg.arg for arg in node.args.args]
+            assert "width" in arg_names, f"{node.name} must accept runtime width"
+            assert "WIDTH" not in arg_names, f"{node.name} must not specialize WIDTH"
+            for arg in node.args.args:
+                if arg.arg == "width":
+                    assert arg.annotation is None
+    assert found == kernel_names
 
 
 @pytest.fixture

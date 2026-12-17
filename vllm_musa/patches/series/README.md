@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **181 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **188 patches** (+ **5 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -13,21 +13,23 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (66 single-file patches): `csrc/` LibTorch Stable ABI and
+- `00-foundation/` (67 single-file patches): `csrc/` LibTorch Stable ABI and
   `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral V1/V2 worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (73 single-file patches): shared operator and subsystem
+- `01-components/` (75 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
-- `02-models/` (42 single-file patches): model-family adaptations mirroring
+- `02-models/` (46 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (3 PR entries): multi-file upstream vLLM cherry-picks
+- `99-upstream/` (5 PR entries): multi-file upstream vLLM cherry-picks
   predating `VLLM_COMMIT`, automatically dropped on pin bumps once present
-  upstream.
+  upstream. `index-cache-dsv4.patch` is the exception: it is a MUSA-context
+  port of an upstream PR that is still open, so it carries MUSA-side edits and
+  `upgrade-plan` reviews it instead of dropping it.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
@@ -104,6 +106,7 @@ commits directly), then verify with
 | `00-foundation/vllm/v1/worker/gpu_worker.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu_worker.py` |
 | `00-foundation/vllm/v1/worker/mamba_utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/mamba_utils.py` |
 | `00-foundation/vllm/v1/worker/utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/utils.py` |
+| `00-foundation/vllm/v1/worker/workspace.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/workspace.py` |
 | `01-components/tests/kernels/quantization/test_triton_w4a16.py.patch` | `01-components` | MUSA source adaptation for `tests/kernels/quantization/test_triton_w4a16.py` |
 | `01-components/tests/v1/sample/test_diffusion_gemma_reads.py.patch` | `01-components` | MUSA source adaptation for `tests/v1/sample/test_diffusion_gemma_reads.py` |
 | `01-components/vllm/config/attention.py.patch` | `01-components` | MUSA sparse indexer prefill schedule configuration |
@@ -119,8 +122,12 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py` |
 | `01-components/vllm/model_executor/kernels/mhc/tilelang.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/kernels/mhc/tilelang.py` |
 | `01-components/vllm/model_executor/layers/attention/attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/attention/attention.py` |
+| `01-components/vllm/model_executor/layers/attention/mla_attention.py.patch` | `01-components` | Pack sparse MLA K and V projection weights once at load time. |
 | `01-components/vllm/model_executor/layers/fused_moe/activation.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/activation.py` |
-| `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py` |
+| `01-components/vllm/model_executor/layers/fused_moe/config.py.patch` | `01-components` | Select per-expert GEMM eligibility at layer construction. |
+| `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
+| `01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch` | `01-components` | Bind the masked activation quantizer when constructing DeepEP LL experts. |
+| `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | Dispatch eligible large-M gate/up and down projections using aligned per-expert row counts. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch` | `01-components` | MUSA prefill-scale fused SiLU+FP8 group-quant dispatch for refined TP block shapes |
 | `01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/fused_moe.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/routed_experts.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/routed_experts.py` |
@@ -135,6 +142,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mamba/ops/ssd_combined.py` |
 | `01-components/vllm/model_executor/layers/mhc.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mhc.py` |
 | `01-components/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py` |
+| `01-components/vllm/model_executor/layers/mla.py.patch` | `01-components` | Split the replicated Q/KV A projection by token for eligible ShardQ prefills |
 | `01-components/vllm/model_executor/layers/quantization/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/__init__.py` |
 | `01-components/vllm/model_executor/layers/quantization/auto_awq.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/auto_awq.py` |
 | `01-components/vllm/model_executor/layers/quantization/auto_gptq.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/auto_gptq.py` |
@@ -145,13 +153,9 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/rotary_embedding/mrope.py` |
 | `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/sparse_attn_indexer.py` |
 | `01-components/vllm/parser/engine/registered_adapters.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/engine/registered_adapters.py` |
-| `01-components/vllm/parser/qwen4.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/qwen4.py` |
 | `01-components/vllm/reasoning/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/__init__.py` |
-| `01-components/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/qwen4_engine_reasoning_parser.py` |
-| `01-components/vllm/renderers/qwen4.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/qwen4.py` |
 | `01-components/vllm/renderers/registry.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/registry.py` |
 | `01-components/vllm/tool_parsers/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/tool_parsers/__init__.py` |
-| `01-components/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch` | `01-components` | MUSA source adaptation for `vllm/tool_parsers/qwen4_engine_tool_parser.py` |
 | `01-components/vllm/transformers_utils/config.py.patch` | `01-components` | MUSA source adaptation for `vllm/transformers_utils/config.py` |
 | `01-components/vllm/utils/deep_gemm.py.patch` | `01-components` | MUSA source adaptation for `vllm/utils/deep_gemm.py` |
 | `01-components/vllm/v1/attention/backends/gdn_attn.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/backends/gdn_attn.py` |
@@ -219,7 +223,13 @@ commits directly), then verify with
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/qsa.py` |
+| `02-models/vllm/parser/qwen4.py.patch` | `02-models` | MUSA source adaptation for `vllm/parser/qwen4.py` |
+| `02-models/vllm/reasoning/qwen4_engine_reasoning_parser.py.patch` | `02-models` | MUSA source adaptation for `vllm/reasoning/qwen4_engine_reasoning_parser.py` |
+| `02-models/vllm/renderers/qwen4.py.patch` | `02-models` | MUSA source adaptation for `vllm/renderers/qwen4.py` |
 | `02-models/vllm/tokenizers/registry.py.patch` | `02-models` | MUSA source adaptation for `vllm/tokenizers/registry.py` |
+| `02-models/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch` | `02-models` | MUSA source adaptation for `vllm/tool_parsers/qwen4_engine_tool_parser.py` |
 | `99-upstream/pp-shared-indexer-topk.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/pp-shared-indexer-topk.patch`) |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
+| `99-upstream/sparse-mla-shardq.patch` | `99-upstream` | Partial v0.32 backport of vLLM #63956: public MLA exchange, positions-aware scorer metadata and FlashMLA row/head handling |
+| `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation; DBO/ubatching falls back to the full indexer |

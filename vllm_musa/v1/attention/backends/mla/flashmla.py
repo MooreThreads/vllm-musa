@@ -290,12 +290,14 @@ class FlashMLAImpl(MLACommonImpl[FlashMLAMetadata]):
             dtype = torch.int32
 
             B = q.shape[0]
-            # block_table shape: [batch_size, max_num_blocks_per_seq]
-            # The number of blocks per sequence is in the second dimension
-            topk = attn_metadata.decode.block_table.shape[-1]
-            B_TOPK = 64
-            assert topk % B_TOPK == 0, f"topk ({topk}) must be divisible by {B_TOPK}"
-            end_block_idx = topk // B_TOPK
+            # MUSA dense FlashMLA uses page_block_size == 64; block_table's
+            # trailing dimension is already max_num_blocks_per_seq, while the
+            # last request's actual page count is ceil(seq_len_last / 64).
+            page_size = kv_c_and_k_pe_cache.shape[1]
+            last_seq_len = attn_metadata.decode.seq_lens[B - 1]
+            end_block_idx = torch.div(
+                last_seq_len + (page_size - 1), page_size, rounding_mode="floor"
+            ).to(dtype=dtype)
 
             # Single partition => num_sm_parts = 1
             # TileSchedulerMetaDataSize = 8, layout:
@@ -307,11 +309,10 @@ class FlashMLAImpl(MLACommonImpl[FlashMLAMetadata]):
             tile_scheduler_metadata[0, 2] = B - 1  # end_idx
             tile_scheduler_metadata[0, 3] = end_block_idx
             tile_scheduler_metadata[0, 4] = 0  # begin_n_split_idx
-            # fields [5..7] stay 0
 
-            # Non-split path ignores num_splits, but the API requires it:
-            # zeros of length B+1
-            num_splits = torch.zeros((B + 1,), dtype=dtype, device=device)
+            # MATE dense FlashMLA checks (num_splits[b + 1] - num_splits[b]) == 1
+            # for the single-split direct epilogue write.
+            num_splits = torch.arange(B + 1, dtype=dtype, device=device)
             scheduler_metadata = FlashMLASchedMeta(
                 tile_scheduler_metadata=tile_scheduler_metadata,
                 num_splits=num_splits,

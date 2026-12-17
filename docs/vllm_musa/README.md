@@ -1,103 +1,94 @@
 # vllm_musa
 
-Python package that plugs into vLLM's platform and general plugin system to enable inference on Moore Threads MUSA GPUs (MTGPU).
+Python package that plugs into vLLM's platform and general plugin system to enable high-performance inference on Moore Threads MUSA GPUs (MTGPU / S5000 `mp_31`).
 
 ## Package Entry Points
 
 | Entry Point | Function | Purpose |
 |---|---|---|
 | `vllm.platform_plugins` | `musa_platform_plugin` | Registers `MUSAPlatform` when MUSA hardware is detected |
-| `vllm.general_plugins` | `register_out_of_tree` | Idempotently registers runtime patches, OOT layers, adapters, and custom-op preloads |
+| `vllm.general_plugins` | `register_out_of_tree` | Idempotently registers runtime object patches, OOT layers, IR lowerings, adapters, and custom-op preloads |
 | `vllm.general_plugins` | `register_attn_backends` | Idempotently registers MUSA attention backend overrides |
-| Console script | `collect_env` | Prints MUSA environment info (`vllm_collect_env`) |
+| Console script | `collect_env` | Prints MUSA environment, provider, pin, and patch diagnostics (`vllm_collect_env`) |
 
-For developer guidance on adding IR providers, OOT layers, Torch custom ops, and attention backends, see [Registering vLLM Extensions on MUSA](registration.md).
+For developer guidance on adding IR providers, OOT layers, Torch custom ops, and attention backends, see [Registering vLLM Extensions on MUSA](registration.md). For the build-time patch series workflow, see [MUSA Divergence Management](../mdm-developer-guide.md).
 
 ## Module Overview
 
-### `musa.py` – Platform Definition
+### `platform.py` – Platform Definition
 
-Implements `MUSAPlatform` (out-of-tree `Platform` subclass) with two variants auto-selected at import:
+Implements `MUSAPlatform` (`MUSAPlatformBase`, an out-of-tree `Platform` subclass) with two variants auto-selected at import:
 
-- **`MtmlMUSAPlatform`** – Uses MTML (pymtml) for device queries without initializing a MUSA context.
-- **`NonMtmlMUSAPlatform`** – Falls back to `torch.cuda` APIs when MTML is unavailable.
+- **`MtmlMUSAPlatform`** – Uses MTML (`pymtml`) for device queries without initializing a MUSA context.
+- **`NonMtmlMUSAPlatform`** – Falls back to `torch.musa` / `torchada` runtime queries when MTML is unavailable.
 
-Key platform capabilities: device capability/memory queries, MtLink topology detection, attention backend selection (Triton-based by default; FlashMLA for MLA models), custom all-reduce support, and CUDA-graph/static-graph support.
+Key platform responsibilities:
+- Device capability, memory, and MtLink topology queries;
+- Preloading all AOT C++ extensions (`vllm._C`, `vllm._C_stable_libtorch`, `vllm._moe_C`, `vllm._deepselect_C`, `vllm_musa._C`) in `import_kernels()` and MUSA IR providers in `import_ir_kernels()`;
+- Attention backend selection (`MUSAFlashAttentionBackend` via MATE/`flash_attn_3`, `MUSAFlashMLABackend` and `MUSAFlashMLASparseBackend` via MATE/FlashMLA, plus Triton/Flex/Tree fallbacks);
+- Inductor + CUDAGraph / MUSA Graph compilation configuration and custom post-grad fusion passes.
 
 ### `worker.py` – MTGPU Worker
 
-`MTGPUWorker` extends vLLM's v1 `Worker` for MTGPU execution. Automatically assigned when `worker_cls == "auto"`.
+`MTGPUWorker` extends vLLM's V1 `Worker` for MTGPU execution and is selected automatically when `worker_cls == "auto"`.
 
-### `patches/` – Runtime Source Patches
+### `patches/` – Build-Time Patch Series & Runtime Object Patches (MDM)
 
-Applies targeted string replacements to upstream vLLM source files at runtime for MUSA/Triton compatibility. Each `*.patch.py` file defines a `PATCHES` list of `(old_str, new_str)` tuples targeting a specific vLLM module.
+`vllm-musa` manages upstream divergences through `vllm_musa/patches/manifest.py` and `tools/musa_sync.py`:
 
-Current patches cover:
-- Distributed communicators (all2all, custom all-reduce)
-- FP8 quantization and utilities
-- Triton unified attention, FlashMLA ops
-- Top-k/top-p sampling (Triton variant)
-- DeepGEMM utilities, profiler wrapper, GPU worker
+- **`patches/series/` (Categories 1–3, 4b)** – Ordered `git format-patch` mailbox series applied to the pinned `third_party/vllm` checkout at build time (`setup.py`), organized into four semantic tiers:
+  - `00-foundation/`: Core runtime, C++/CUDA headers, compiler/graph plumbing, and V1/V2 worker foundations;
+  - `01-components/`: Shared model-executor layers, attention/MLA metadata builders, quantization, and kernels;
+  - `02-models/`: Model-specific adaptations (DeepSeek-V4/V4.1, GLM-5, Qwen3.5/3.6/Qwen4Exp, OCR/VLM models);
+  - `99-upstream/`: Verbatim cherry-picks from upstream vLLM commits that predate `VLLM_COMMIT` in `third_party/PINS`.
+- **`patches/module-drift/` (Category 4a)** – Drift tripwire diffs against pristine upstream for modified OOT shadow modules (`flash_attn.py`, `mla/flashmla.py`, `mla/common.py`).
+- **`patches/*.patch.py` (Category 6)** – Explicit `def apply()` live-object patches invoked by `apply_object_patches()` during `register_out_of_tree()` (e.g., `torch._functorch.config`, `torch._inductor.config`, `vllm.compilation.*`, `vllm.distributed.parallel_state`, `vllm.v1.spec_decode.eagle`, `vllm._custom_ops`).
 
-### `model_executor/` – OOT Layer Implementations
+### `ir/` – MUSA IR Operator Lowerings
 
-Custom `forward_oot` implementations registered for MUSA dispatch:
+Registers MUSA-native operator implementations (`rms_norm`, `rotary_embedding`, `silu_and_mul`, etc.) into `vllm.ir` ahead of upstream fallbacks when `import_ir_kernels()` runs.
+
+### `jit_kernel/` & `kernels/` – JIT and Triton/TileLang Kernels
+
+- **`jit_kernel/`** – On-demand `mcc` / TVM-FFI and TileLang JIT kernels cached under `~/.cache/vllm_musa_jit/` (RoPE, RMSNorm, MoE glue, FA3 metadata lookup, QSA fast top-k, custom all-reduce).
+- **`kernels/`** – MUSA Triton, TileLang, and MATE adapter kernels (fine-block FP8 GEMV/GEMM, mHC pre-norm, DeepSeek-V4 RoPE+KV pack, sparse MQA dispatch).
+- `kernels/sparse_attn_indexer.py` handles sparse indexer scoring, paged MQA, and DeepSelect or radix top-k without loading model layer registrations.
+
+### `optimization_contract/` – Model & Topology Capability Contracts
+
+Resolves an immutable `MusaOptimizationContract` (`ModelSignature` + `ExecutionSignature` -> `supported_features` / `preferred_features`) once per engine/runner so model- and topology-specific fast paths fail closed outside their validated shapes.
+
+### `model_executor/` – OOT Layer & Linear Kernel Implementations
+
+Custom `forward_oot` layers and linear kernel adapters registered by `register_out_of_tree()` through layer imports and `register_model_executor_adapters()`:
 
 | Module | Functionality |
 |---|---|
-| `layers/activation.py` | Activation functions (SiluAndMul, GeluAndMul, etc.) |
-| `layers/layernorm.py` | RMSNorm / LayerNorm |
-| `layers/fused_moe/` | Fused MoE dispatch and unquantized MoE method |
-| `layers/quantization/fp8.py` | FP8 linear layer quantization |
-| `layers/quantization/utils/fp8_utils.py` | FP8 utility functions |
-| `layers/attention/mla_attention.py` | Multi-head Latent Attention (MLA) |
-| `warmup/deep_gemm_warmup.py` | DeepGEMM JIT warmup |
+| `layers/activation.py` | Activation functions (`SiluAndMul`, `SiluAndMulWithClamp`, Gelu variants) |
+| `layers/layernorm.py` | `RMSNorm` / `GemmaRMSNorm` OOT dispatch |
+| `layers/rotary_embedding/base.py` | MUSA JIT RoPE & vision rotary dispatch |
+| `layers/fused_moe/` | Shape-calibrated FP8 / BF16 FusedMoE dispatch (DeepGEMM, GEMV, upstream Triton) |
+| `layers/mamba/gdn/qwen_gdn_linear_attn.py` | Qwen3.5 Gated DeltaNet OOT layer backed by MATE |
+| `layers/quantization/` | FP8 quantization methods, input quantization, and block-scale utilities |
+| `kernels/linear/scaled_mm/` | MUSA DeepGEMM, fine-block FP8 GEMV, and `torch._scaled_mm` linear kernels |
+| `warmup/deep_gemm_warmup.py` | DeepGEMM and paged MQA metadata startup warmup |
 
 #### FP8 MoE backend dispatch
 
-On S5000, block-128 E4M3 MoE layers use a shape-keyed `auto` policy. Only
-offline-calibrated per-rank shapes select native GEMV for small token batches.
-For large eligible prefill invocations, `auto` preserves the default-on
-contiguous DeepGEMM path; intermediate and unsupported shapes use
-the established upstream fused-MoE implementation. The experimental grouped
-backend added by this dispatcher remains disabled unless both its operator and
-serving gates produce a validated threshold. The policy is also keyed by graph
-mode and active MP count, so thresholds are not reused across incompatible
-devices.
+On S5000, block-128 E4M3 MoE layers use a shape-keyed `auto` policy. Offline-calibrated per-rank shapes select native GEMV for small token batches; large eligible prefill invocations use the contiguous DeepGEMM path; intermediate and uncalibrated shapes fall back to upstream fused-MoE. `VLLM_MUSA_FUSED_MOE_DISPATCH` (`auto`, `upstream`, `gemv`, `grouped_gemm`) provides a diagnostic override without bypassing dtype, layout, EP, or graph-capture safety gates.
 
-`VLLM_MUSA_FUSED_MOE_DISPATCH` is a diagnostic force/rollback control with the
-values `auto` (default), `upstream`, `gemv`, or `grouped_gemm`. Forced modes do
-not bypass dtype, layout, expert-parallel, device, or graph-capture safety
-checks. In particular, forced GEMV during graph capture is limited to a
-calibrated capture shape and token range; outside that range it falls back to
-upstream. Production deployments should leave the override unset and use
-`auto`. An explicit `upstream` value bypasses both native GEMV and the
-default-on DeepGEMM prefill path, which makes it suitable as a diagnostic
-rollback rather than a production default.
+### `distributed/` – Collectives & KV-Transfer Connectors
 
-### `distributed/` – KV-Transfer Connector
+- **`device_communicators/musa_jit_custom_all_reduce.py`** – MUSA IPC custom all-reduce communicator and graph-capture staging arena.
+- **Mooncake KV Connector** – Uses upstream vLLM's Mooncake connector with `mooncake-transfer-engine-musa` (`MC_TE_FILTERS` for RDMA HCA selection; defaults `MC_SLICE_SIZE` to `1048576` bytes for S5000 long-context KV transfer).
 
-Uses the Mooncake connector from the pinned upstream vLLM checkout for
-disaggregated prefill/decode serving. The MUSA image installs the compatible
-`mooncake-transfer-engine-musa` package, which provides both the Transfer
-Engine (`mooncake.engine`) and the Store bindings (`mooncake.store`); no
-MUSA-specific constructor rebind is required. Use Mooncake's official
-`MC_TE_FILTERS` HCA allow-list for RDMA selection. The old
-`MOONCAKE_RDMA_DEVICES` variable is only a deprecated compatibility alias, and
-never overrides an explicitly set `MC_TE_FILTERS`.
+### `v1/` – Attention Backends, Speculative Decode & Sampling
 
-### `utils/` – Utilities
+- `v1/attention/backends/flash_attn.py` – `MUSAFlashAttentionBackend` (MATE FA3 varlen + kvcache decode/verify and the Qwen direct decode schedule).
+- `v1/attention/backends/mla/` – `MUSAFlashMLABackend` and `MUSAFlashMLASparseBackend` (MATE FlashMLA dense & sparse attention).
+- `v1/attention/backends/turboquant.py` – TurboQuant KV-cache compression backend (`turboquant_k8v4`, `turboquant_4bit_nc`, `turboquant_k3v4_nc`, `turboquant_3bit_nc`).
+- `v1/sample/` – MUSA logits-domain radix top-k/top-p masking, FlashInfer probability-domain sampling, and CPU-state uniform Gumbel fast paths.
 
-- `deep_gemm.py` – DeepGEMM integration helpers
-- `environ.py` – MUSA-specific environment variable handling
+### `_custom_ops.py` – Python Wrappers for AOT C++ Ops
 
-### `v1/` – Attention Backends & Ops
-
-- `v1/attention/backends/mla/` – FlashMLA attention backend (`MUSAFlashMLABackend`) with MLA-specific metadata and common utilities.
-- `v1/attention/backends/flash_attn.py` - FlashAttn attention backend (`MUSAFlashAttentionBackend`) with FLASH_ATTN functions.
-- `v1/attention/backends/turboquant.py` – TurboQuant KV-cache backend wrapper. The `turboquant_k8v4`, `turboquant_4bit_nc`, `turboquant_k3v4_nc`, and `turboquant_3bit_nc` presets are supported on MUSA.
-- `v1/attention/ops/flashmla.py` – Low-level FlashMLA forward ops and capability detection.
-
-### `_custom_ops.py` – Python Wrappers for C++ Ops
-
-Thin Python wrappers around the native operators registered in `csrc/` (e.g., `musa_fused_gemv_moe`, fused gemv moe variants).
+Thin Python wrappers and device/shape validators around the native operators registered in `vllm_musa._C` (`torch.ops._C_musa_ops.*`).

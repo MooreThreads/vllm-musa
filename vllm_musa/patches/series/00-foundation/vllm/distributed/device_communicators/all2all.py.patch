@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/distributed/device_communicators/all2all.py
 
 Musa-Series: 00-foundation/vllm/distributed/device_communicators/all2all.py.patch
 ---
- .../device_communicators/all2all.py            | 18 ++++++++++++++----
- 1 file changed, 14 insertions(+), 4 deletions(-)
+ .../device_communicators/all2all.py           | 26 +++++++++++++++----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/distributed/device_communicators/all2all.py b/vllm/distributed/device_communicators/all2all.py
-index 3466700c33..5ba6607f94 100644
+index 3466700c33..70ab6c06c3 100644
 --- a/vllm/distributed/device_communicators/all2all.py
 +++ b/vllm/distributed/device_communicators/all2all.py
 @@ -258,11 +258,23 @@ class DeepEPAll2AllManagerBase(All2AllManagerBase):
@@ -46,11 +46,20 @@ index 3466700c33..5ba6607f94 100644
          )
          return kwargs
  
-@@ -374,7 +385,6 @@ class DeepEPLLAll2AllManager(DeepEPAll2AllManagerBase):
+@@ -374,9 +385,14 @@ class DeepEPLLAll2AllManager(DeepEPAll2AllManagerBase):
              num_qps_per_rank=num_qps_per_rank,
              allow_nvlink_for_low_latency_mode=True,
              allow_mnnvl=envs.VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL,
 -            explicitly_destroy=True,
-             enable_shrink=self.support_fault_tolerance,
+-            enable_shrink=self.support_fault_tolerance,
          )
++        if self.support_fault_tolerance:
++            if not supports_kw(deep_ep.Buffer, "enable_shrink"):
++                raise NotImplementedError(
++                    "DeepEP low-latency fault tolerance requires a DeepEP "
++                    "Buffer with enable_shrink support."
++                )
++            kwargs["enable_shrink"] = True
          return kwargs
+ 
+     def get_handle(self, kwargs):

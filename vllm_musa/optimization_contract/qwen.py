@@ -294,24 +294,6 @@ def _qwen35_gdn_prefill_preferred(
     )
 
 
-def _qwen35_moe_prefill_preferred(
-    model: ModelSignature,
-    execution: ExecutionSignature,
-) -> bool:
-    return (
-        model.family is ModelFamily.QWEN35_36
-        and model.has_routed_experts is True
-        and model.dtype == "bfloat16"
-        and model.hidden_size == 2048
-        and model.num_experts == 256
-        and model.num_experts_per_tok == 8
-        and model.moe_intermediate_size == 512
-        and execution.has_parallel_config
-        and execution.tensor_parallel_size == 4
-        and execution.pipeline_parallel_size == 1
-    )
-
-
 def resolve_qwen_contract(
     model: ModelSignature,
     execution: ExecutionSignature,
@@ -361,8 +343,7 @@ def resolve_qwen_contract(
 
     model = replace(model, family=family, role=role)
     preferred: set[OptimizationFeature] = set()
-    if _has_architecture(model, QWEN_V2_SAMPLING_ARCHITECTURES):
-        preferred.add(OptimizationFeature.QWEN_V2_SAMPLING)
+    has_v2_sampling = _has_architecture(model, QWEN_V2_SAMPLING_ARCHITECTURES)
     if (
         _has_architecture(model, QWEN_LEGACY_SAMPLING_ARCHITECTURES)
         and not execution.has_speculative_config
@@ -387,8 +368,6 @@ def resolve_qwen_contract(
         preferred.add(OptimizationFeature.QWEN3_DENSE_FP8_POST_GRAD_FUSIONS)
     if _qwen35_gdn_prefill_preferred(model, execution):
         preferred.add(OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL)
-    if _qwen35_moe_prefill_preferred(model, execution):
-        preferred.add(OptimizationFeature.QWEN35_MOE_BF16_PREFILL)
     if model.family is ModelFamily.QWEN35_36:
         # The FP8 fold is safe once the quant method observes a route that has
         # already been extended by the fused routed+shared gate. The quant
@@ -399,7 +378,7 @@ def resolve_qwen_contract(
             preferred.add(OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK)
 
     if model.vocab_size in (151936, 152064, 248320):
-        if OptimizationFeature.QWEN_V2_SAMPLING in preferred:
+        if has_v2_sampling:
             preferred.update(
                 {
                     OptimizationFeature.QWEN_V2_GUMBEL,
@@ -409,17 +388,7 @@ def resolve_qwen_contract(
                 }
             )
         if OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred:
-            preferred.update(
-                {
-                    OptimizationFeature.QWEN_LEGACY_GUMBEL,
-                }
-            )
-            if (
-                model.family is not ModelFamily.QWEN4_EXP
-                or execution.tensor_parallel_size > 1
-            ):
-                # Qwen4-Exp has no vocabulary shard to gather at TP1.
-                preferred.add(OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER)
+            preferred.add(OptimizationFeature.QWEN_LEGACY_GUMBEL)
         if (
             OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred
             and execution.tensor_parallel_size == 4

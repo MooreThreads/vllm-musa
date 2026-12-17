@@ -21,7 +21,9 @@ from .test_deepseek_v4_optimization_contract import _flash_base_config
 
 FOLD = OptimizationFeature.DEEPSEEK_V41_SHARED_EXPERT_FOLD
 W4AFP8_OVERLAP = OptimizationFeature.DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP
+MXFP4_OVERLAP = OptimizationFeature.DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP
 BLOCK128 = OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128
+PREFILL_SCHEDULE = OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE
 CAR_GUARD = OptimizationFeature.DEEPSEEK_V4_CAR_GRAPH_INPUT_CAPTURE_GUARD
 
 
@@ -109,6 +111,12 @@ def _v41_w4afp8_config(*, expert_dtype="fp4", **overrides):
     return config
 
 
+def _v41_mxfp4_config(**overrides):
+    config = _v41_flash_config(expert_dtype="fp4", **overrides)
+    config.parallel_config.enable_expert_parallel = True
+    return config
+
+
 def test_v41_shares_glm5_exact_materialization_mode():
     config = _v41_flash_config(index_n_heads=32, index_topk=512)
     assert (
@@ -124,7 +132,7 @@ def test_v41_flash_tp8_prefers_the_shared_expert_fold() -> None:
     assert contract.model.role is ModelRole.TEXT
     assert contract.profile == "deepseek_v4.1.tp8_flash"
     assert contract.prefers(FOLD)
-    assert contract.preferred_features == {FOLD, BLOCK128}
+    assert contract.preferred_features == {FOLD, BLOCK128, PREFILL_SCHEDULE}
 
 
 @pytest.mark.parametrize("expert_dtype", ["int4", "fp4"])
@@ -135,9 +143,17 @@ def test_v41_w4afp8_ep_prefers_external_shared_expert_overlap(expert_dtype) -> N
 
     assert contract.model.family is ModelFamily.DEEPSEEK_V41
     assert contract.profile == "deepseek_v4.1.tp8_ep8_w4afp8"
-    assert contract.supported_features == {W4AFP8_OVERLAP, BLOCK128}
+    assert contract.supported_features == {
+        W4AFP8_OVERLAP,
+        BLOCK128,
+        PREFILL_SCHEDULE,
+    }
     assert contract.prefers(W4AFP8_OVERLAP)
-    assert contract.preferred_features == {W4AFP8_OVERLAP, BLOCK128}
+    assert contract.preferred_features == {
+        W4AFP8_OVERLAP,
+        BLOCK128,
+        PREFILL_SCHEDULE,
+    }
     assert not contract.prefers(FOLD)
     assert not contract.supports(CAR_GUARD)
 
@@ -297,7 +313,7 @@ def test_v41_fold_is_off_under_batch_invariance(monkeypatch) -> None:
         {"n_routed_experts": 256},
         {"num_experts_per_tok": 8},
         {"moe_intermediate_size": 2048},
-        {"expert_dtype": "fp4"},
+        {"expert_dtype": "int8"},
         {"swiglu_limit": None},
         {
             "quantization_config": {
@@ -342,7 +358,7 @@ def test_v41_stays_outside_the_deepseek_v4_family() -> None:
     contract = resolve_optimization_contract(_v41_flash_config())
 
     assert contract.model.family is not ModelFamily.DEEPSEEK_V4
-    assert contract.supported_features == {FOLD, BLOCK128}
+    assert contract.supported_features == {FOLD, BLOCK128, PREFILL_SCHEDULE}
     assert not contract.supports(CAR_GUARD)
 
 
@@ -399,3 +415,70 @@ def test_v41_w4afp8_dspark_resolves_named_profile() -> None:
     assert not contract.supports(CAR_GUARD)
     assert contract.prefers(W4AFP8_OVERLAP)
     assert contract.prefers(BLOCK128)
+    assert contract.prefers(PREFILL_SCHEDULE)
+
+
+@pytest.mark.parametrize("speculative_method", [None, "dspark"])
+@pytest.mark.parametrize("use_ep", [False, True])
+def test_native_mxfp4_dense_and_overlap(speculative_method, use_ep):
+    config = _v41_flash_config(
+        speculative_method=speculative_method, expert_dtype="fp4"
+    )
+    config.parallel_config.enable_expert_parallel = use_ep
+    contract = resolve_optimization_contract(config)
+    assert contract.prefers(BLOCK128)
+    assert contract.prefers(PREFILL_SCHEDULE)
+    assert contract.prefers(MXFP4_OVERLAP) == use_ep
+    assert not contract.prefers(W4AFP8_OVERLAP)
+    assert not contract.supports(FOLD)
+    assert "mxfp4" in contract.profile
+
+
+@pytest.mark.parametrize(
+    "factory", [_v41_flash_config, _v41_w4afp8_config, _v41_mxfp4_config]
+)
+@pytest.mark.parametrize(
+    "dcp,dbo,expected",
+    [
+        (1, False, True),
+        (2, False, False),
+        (1, True, False),
+    ],
+)
+def test_v41_prefill_schedule_contract(factory, dcp, dbo, expected) -> None:
+    config = factory()
+    config.parallel_config.decode_context_parallel_size = dcp
+    config.parallel_config.enable_dbo = dbo
+    contract = resolve_optimization_contract(config)
+    assert contract.supports(PREFILL_SCHEDULE)
+    assert contract.prefers(PREFILL_SCHEDULE) is expected
+
+
+def test_native_mxfp4_nested_multimodal_text_config_resolves_full_contract() -> None:
+    config = _v41_mxfp4_config(speculative_method="dspark")
+    outer = SimpleNamespace(
+        architectures=["DeepseekV41ForCausalLM"],
+        model_type="deepseek_v41",
+        expert_dtype="fp4",
+        quantization_config={
+            "quant_method": "fp8",
+            "weight_block_size": [32, 32],
+            "scale_fmt": "ue8m0",
+            "expert_dtype": "fp4",
+        },
+    )
+    text = config.model_config.hf_text_config
+    text.model_type = "deepseek_v41_text"
+    delattr(text, "quantization_config")
+    delattr(text, "expert_dtype")
+    config.model_config.hf_config = outer
+    config.model_config.quantization = None
+    config.quant_config = SimpleNamespace()
+
+    contract = resolve_optimization_contract(config)
+    assert contract.profile == "deepseek_v4.1.tp8_ep8_mxfp4_dspark"
+    assert contract.preferred_features == {
+        BLOCK128,
+        MXFP4_OVERLAP,
+        PREFILL_SCHEDULE,
+    }

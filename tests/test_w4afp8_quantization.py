@@ -62,7 +62,19 @@ def implementation():
             setattr(parameter, name, value)
 
     tree = ast.parse(SOURCE.read_text())
-    tree.body = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    kept_nodes = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        or (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id.startswith("_DSV41_")
+                for target in node.targets
+            )
+        )
+    ]
+    tree.body = kept_nodes
     namespace = dict(
         torch=torch,
         Parameter=torch.nn.Parameter,
@@ -317,36 +329,56 @@ def test_model_resolves_int4_despite_checkpoint_fp4_placeholder(implementation):
 
 @pytest.fixture
 def kernel_entrypoint():
-    path = ROOT / "vllm_musa/kernels/w4afp8_moe.py"
+    path = ROOT / "vllm_musa/kernels/packed_fp8_moe.py"
     tree = ast.parse(path.read_text())
     helpers = {
+        "packed_fp8_moe",
         "w4afp8_moe",
+        "mxfp4_moe",
         "_scratch_specs",
         "_masked_workspace",
         "_scratch_views",
         "_workspace_manager",
     }
+    constants = {
+        "_ATOMIC_FREE_ROUTE_THRESHOLD",
+        "_ROUTE_SCAN_MAX_EXPERTS",
+        "_ROUTE_SCAN_BLOCK",
+    }
     tree.body = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in helpers
+        if (isinstance(node, ast.FunctionDef) and node.name in helpers)
+        or (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id in constants
+                for target in node.targets
+            )
+        )
     ]
     from math import prod
 
-    from vllm_musa.kernels.w4afp8_policy import (
+    from vllm_musa.kernels.packed_fp8_policy import (
         _masked_capacity,
         _max_masked_routes,
+        _ragged_alignment,
         _use_group128,
     )
 
     namespace = {
         "torch": torch,
         "prod": prod,
-        "logger": logging.getLogger("vllm_musa.kernels.w4afp8_moe"),
+        "logger": SimpleNamespace(
+            info=logging.getLogger("vllm_musa.kernels.packed_fp8_moe").info,
+            info_once=logging.getLogger("vllm_musa.kernels.packed_fp8_moe").info,
+        ),
         "_masked_capacity": _masked_capacity,
         "_max_masked_routes": _max_masked_routes,
+        "_ragged_alignment": _ragged_alignment,
         "_use_group128": _use_group128,
         "is_workspace_manager_initialized": lambda: False,
+        "is_current_stream_capturing": lambda: False,
     }
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
     return namespace["w4afp8_moe"]
@@ -382,7 +414,7 @@ def stubbed_kernel_entrypoint(kernel_entrypoint, monkeypatch):
 
     gemm = ModuleType("mate.gemm")
     calls = []
-    gemm.GemmMixedDType = SimpleNamespace(S4FP8=object())
+    gemm.GemmMixedDType = SimpleNamespace(S4FP8=object(), FP4FP8=object())
     gemm.masked_moe_gemm_mixed_dtype = lambda *args, **kwargs: calls.append(
         (args, kwargs)
     )
@@ -406,6 +438,10 @@ def stubbed_kernel_entrypoint(kernel_entrypoint, monkeypatch):
     for name in (
         "_initialize_ragged_indices",
         "_assign_expert_rows",
+        "_route_local_ranks",
+        "_route_chunk_prefix",
+        "_route_expert_offsets",
+        "_route_finalize_slots",
         "_quantize_tokens_group128",
         "_quantize_and_scatter_small",
         "_quantize_tokens_per_row",
@@ -452,12 +488,14 @@ def test_output_allocation_is_contiguous_for_transposed_input(
         (5, 160, 1, "mutlass", 160),
         (5, 161, 1, "mubin", None),
         (96, 192, 1, "mutlass", 192),
-        (96, 193, 1, "mubin", None),
+        (96, 384, 1, "mutlass", 384),
+        (96, 385, 1, "mubin", None),
         (48, 15, 6, "mutlass", 96),
         (48, 40, 6, "mutlass", 256),
         (48, 64, 6, "mutlass", 384),
-        (48, 65, 6, "mubin", None),
-        (48, 128, 6, "mubin", None),
+        (48, 65, 6, "mutlass", 416),
+        (48, 128, 6, "mutlass", 768),
+        (48, 129, 6, "mubin", None),
         (1, 65, 2, "mubin", None),
         (4, 65, 2, "mubin", None),
     ],
@@ -566,6 +604,59 @@ def test_glue_kernels_quantize_per_token_and_launch_active_routes_only(
     assert zeros_shapes == [(tokens, topk), (experts,)]
 
 
+@pytest.mark.parametrize("experts", [48, 96])
+def test_ragged_atomic_free_routing_and_m256_prefill_alignment(
+    stubbed_kernel_entrypoint, monkeypatch, caplog, experts
+):
+    kernel_entrypoint, calls = stubbed_kernel_entrypoint
+    zeros_shapes = []
+    real_zeros = torch.zeros
+
+    def tracked_zeros(*args, **kwargs):
+        result = real_zeros(*args, **kwargs)
+        zeros_shapes.append(tuple(result.shape))
+        return result
+
+    monkeypatch.setattr(torch, "zeros", tracked_zeros)
+    tokens, topk, hidden, intermediate = 1024, 6, 5120, 2304
+    routes = tokens * topk
+    chunks = (routes + 255) // 256
+    topk_ids = real_zeros(tokens, topk, dtype=torch.int32)
+    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.packed_fp8_moe")
+    kernel_entrypoint(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        topk_ids,
+    )
+
+    launch_grids = {name: grid for name, grid, _, _ in kernel_entrypoint.launches}
+    if experts <= 64:
+        assert "_assign_expert_rows" not in launch_grids
+        assert launch_grids["_route_local_ranks"] == (experts, chunks)
+        assert launch_grids["_route_chunk_prefix"] == (experts,)
+        assert launch_grids["_route_expert_offsets"] == (1,)
+        assert launch_grids["_route_finalize_slots"] == (chunks,)
+        # Atomic-free routing eliminates torch.zeros(experts) and offsets fills.
+        assert zeros_shapes == []
+    else:
+        assert "_assign_expert_rows" in launch_grids
+    assert launch_grids["_initialize_ragged_indices"] == (
+        (((routes + experts * 255 + 255) // 256) * 256) // 256,
+    )
+    assert len(calls) == 2
+    for arguments, options in calls:
+        assert options["backend"] == "mubin"
+        assert options["alignment_m"] == 256
+        assert arguments[0][0].shape[0] % 256 == 0
+    assert any(
+        "Using M256 ragged W4AFP8 MUBIN tiles" in r.message for r in caplog.records
+    )
+
+
 def test_ragged_glue_eliminates_ones_and_zero_fills(
     stubbed_kernel_entrypoint, monkeypatch
 ):
@@ -666,7 +757,7 @@ def test_ragged_capacity_bounds_only_potentially_active_experts(
 def test_large_row_pointer_offsets_promote_indices_before_multiplication(
     kernel_name, index_name
 ):
-    tree = ast.parse((ROOT / "vllm_musa/kernels/w4afp8_moe.py").read_text())
+    tree = ast.parse((ROOT / "vllm_musa/kernels/packed_fp8_moe.py").read_text())
     kernel = next(
         node
         for node in tree.body
@@ -694,15 +785,107 @@ def test_large_row_pointer_offsets_promote_indices_before_multiplication(
     assert casts, f"{kernel_name}.{index_name} must use 64-bit pointer arithmetic"
 
 
-def test_kernel_forward_has_no_host_scalar_reads_or_weight_dequantization():
-    source = (ROOT / "vllm_musa/kernels/w4afp8_moe.py").read_text()
+def test_kernel_forward_gates_host_scalar_reads_and_avoids_weight_dequantization():
+    source = (ROOT / "vllm_musa/kernels/packed_fp8_moe.py").read_text()
     tree = ast.parse(source)
     names = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
-    assert "item" not in names
     assert "cpu" not in names
+    assert "tolist" not in names
+    assert names.count("item") == 1
+    scalar_casts = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"int", "float", "bool"}
+        and node.args
+        and isinstance(node.args[0], ast.Subscript)
+    ]
+    assert not scalar_casts
+
+    init_kernel = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_initialize_ragged_indices"
+    )
+    total_rows_arg = next(
+        arg for arg in init_kernel.args.args if arg.arg == "total_rows"
+    )
+    assert total_rows_arg.annotation is None
     assert "ragged_moe_gemm_mixed_dtype" in names
     assert "masked_moe_gemm_mixed_dtype" in names
     assert "GemmMixedDType" in names
+
+
+def test_ep_ragged_moe_trims_eager_rows_and_skips_host_sync_under_capture(
+    stubbed_kernel_entrypoint, monkeypatch
+):
+    run, calls = stubbed_kernel_entrypoint
+    experts, tokens, topk, hidden, intermediate = 4, 257, 2, 256, 256
+    expert_map = torch.tensor([0, -1, 1, -1, 2, -1, 3, -1], dtype=torch.int32)
+    weights = (
+        torch.empty(experts, 2 * intermediate, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, intermediate // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, intermediate // 128, dtype=torch.bfloat16),
+    )
+    full_rows = (((tokens * topk + experts * 127) + 127) // 128) * 128
+
+    class FakeAssignKernel:
+        def __getitem__(self, grid):
+            def _launch(*args, **kwargs):
+                run.launches.append(("_assign_expert_rows", grid, args, kwargs))
+                counts_out = args[2]
+                counts_out.zero_()
+                counts_out[0] = 150
+
+            return _launch
+
+    monkeypatch.setitem(run.__globals__, "_assign_expert_rows", FakeAssignKernel())
+
+    calls.clear()
+    run.launches.clear()
+    monkeypatch.setitem(run.__globals__, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
+    run(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        *weights,
+        torch.full((tokens, topk), 0.5),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+        expert_map,
+    )
+    launch_order = [name for name, _, _, _ in run.launches]
+    assert launch_order.index("_quantize_tokens_per_row") < launch_order.index(
+        "_initialize_ragged_indices"
+    )
+    assert len(calls) == 2
+    for arguments, _ in calls:
+        assert arguments[0][0].shape[0] == 256
+        assert arguments[0][1].shape == (256, 1)
+        assert arguments[2].shape == (256,)
+        assert arguments[3].shape[0] == 256
+
+    for capturing, compiling in ((True, False), (False, True)):
+        calls.clear()
+        run.launches.clear()
+        monkeypatch.setitem(
+            run.__globals__, "is_current_stream_capturing", lambda c=capturing: c
+        )
+        monkeypatch.setattr(torch.compiler, "is_compiling", lambda c=compiling: c)
+        run(
+            torch.empty(tokens, hidden, dtype=torch.bfloat16),
+            *weights,
+            torch.full((tokens, topk), 0.5),
+            torch.zeros(tokens, topk, dtype=torch.int32),
+            expert_map,
+        )
+        assert len(calls) == 2
+        for arguments, _ in calls:
+            assert arguments[0][0].shape[0] == full_rows
+            assert arguments[0][1].shape == (full_rows, 1)
+            assert arguments[2].shape == (full_rows,)
+            assert arguments[3].shape[0] == full_rows
 
 
 def test_ragged_profile_reserves_masked_workspace_before_lock(
@@ -741,7 +924,7 @@ def test_ragged_profile_reserves_masked_workspace_before_lock(
             torch.zeros(tokens, topk, dtype=torch.int32),
         )
 
-    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.w4afp8_moe")
+    caplog.set_level(logging.INFO, logger="vllm_musa.kernels.packed_fp8_moe")
     execute(257)
     assert calls[-1][1]["backend"] == "mubin"
     assert len(resources) == 1
@@ -756,11 +939,14 @@ def test_ragged_profile_reserves_masked_workspace_before_lock(
     assert len(set(ptrs)) == 1
     views = next(iter(resources.values()))
     nbytes = views[0].untyped_storage().nbytes()
-    records = [r for r in caplog.records if r.name == "vllm_musa.kernels.w4afp8_moe"]
+    records = [
+        r for r in caplog.records if r.name == "vllm_musa.kernels.packed_fp8_moe"
+    ]
     assert len(records) == 1
     assert records[0].args == (
         nbytes,
         nbytes / (1 << 20),
+        "W4AFP8",
         torch.device("cpu"),
         4,
         128,
@@ -794,3 +980,114 @@ def test_masked_workspace_handles_large_topk_exceeding_128(
     )
     assert calls[-1][1]["backend"] == "mutlass"
     assert calls[-1][0][0][0].shape == (experts, 128, intermediate)
+
+
+def test_large_ragged_prefill_uses_atomic_free_routing_and_policy_owned_m256(
+    implementation,
+    stubbed_kernel_entrypoint,
+    monkeypatch,
+):
+    config_type, method_type = implementation
+    run, calls = stubbed_kernel_entrypoint
+    experts, tokens, topk, hidden, intermediate = 48, 1024, 6, 5120, 2304
+    routes = tokens * topk
+
+    # Non-DSV4.1 shapes stay at M128 for S4FP8 without explicit ragged_alignment.
+    run(
+        torch.empty(tokens, hidden, dtype=torch.bfloat16),
+        torch.empty(experts, 2 * 2048, hidden // 2, dtype=torch.int8),
+        torch.empty(experts, hidden, 2048 // 2, dtype=torch.int8),
+        torch.ones(experts, 2 * 2048, hidden // 128, dtype=torch.bfloat16),
+        torch.ones(experts, hidden, 2048 // 128, dtype=torch.bfloat16),
+        torch.full((tokens, topk), 1.0 / topk),
+        torch.zeros(tokens, topk, dtype=torch.int32),
+    )
+    chunks = (routes + 255) // 256
+    launch_grids = {name: grid for name, grid, _, _ in run.launches}
+    assert launch_grids["_route_local_ranks"] == (experts, chunks)
+    assert launch_grids["_route_chunk_prefix"] == (experts,)
+    assert launch_grids["_route_expert_offsets"] == (1,)
+    assert launch_grids["_route_finalize_slots"] == (chunks,)
+    assert "_assign_expert_rows" not in launch_grids
+    assert [options["alignment_m"] for _, options in calls] == [128, 128]
+
+    # MusaW4AFp8MoEMethod delegates ragged_alignment=None so packed_fp8_policy
+    # owns the M256 schedule from 1,024 tokens upward across DSV4.1 EP widths.
+    received_kwargs: list[dict] = []
+
+    def spy_w4afp8_moe(*args, **kwargs):
+        received_kwargs.append(dict(kwargs))
+        return run(*args, **kwargs)
+
+    for ep_experts in (48, 96):
+        calls.clear()
+        received_kwargs.clear()
+        fake_module = ModuleType("vllm_musa.kernels.packed_fp8_moe")
+        fake_module.w4afp8_moe = spy_w4afp8_moe
+        monkeypatch.setitem(
+            sys.modules, "vllm_musa.kernels.packed_fp8_moe", fake_module
+        )
+        method = method_type(config_type(), SimpleNamespace(swiglu_limit=10.0))
+        layer = SimpleNamespace(
+            apply_router_weight_on_input=False,
+            w13_weight=torch.empty(
+                ep_experts, 2 * intermediate, hidden // 2, dtype=torch.int8
+            ),
+            w2_weight=torch.empty(
+                ep_experts, hidden, intermediate // 2, dtype=torch.int8
+            ),
+            w13_weight_scale_inv=torch.ones(
+                ep_experts, 2 * intermediate, hidden // 128, dtype=torch.bfloat16
+            ),
+            w2_weight_scale_inv=torch.ones(
+                ep_experts, hidden, intermediate // 128, dtype=torch.bfloat16
+            ),
+            expert_map=None,
+        )
+        method.apply(
+            layer,
+            torch.empty(tokens, hidden, dtype=torch.bfloat16),
+            torch.full((tokens, topk), 1.0 / topk),
+            torch.zeros(tokens, topk, dtype=torch.int32),
+        )
+        assert received_kwargs[-1].get("ragged_alignment") is None
+        assert [options["alignment_m"] for _, options in calls] == [256, 256]
+
+    calls.clear()
+    received_kwargs.clear()
+    method.apply(
+        layer,
+        torch.empty(1023, hidden, dtype=torch.bfloat16),
+        torch.full((1023, topk), 1.0 / topk),
+        torch.zeros(1023, topk, dtype=torch.int32),
+    )
+    assert received_kwargs[-1].get("ragged_alignment") is None
+    assert [options["alignment_m"] for _, options in calls] == [128, 128]
+
+
+def test_mxfp4_validation_errors_name_active_variant(kernel_entrypoint):
+    mxfp4_run = kernel_entrypoint.__globals__["mxfp4_moe"]
+    with pytest.raises(ValueError, match=r"^MXFP4 expects hidden states"):
+        mxfp4_run(
+            torch.empty(2, 4, 32, dtype=torch.bfloat16),
+            torch.empty(2, 64, 16, dtype=torch.int8),
+            torch.empty(2, 32, 16, dtype=torch.int8),
+            torch.ones(2, 64, 1, dtype=torch.uint8),
+            torch.ones(2, 64, dtype=torch.float32),
+            torch.ones(2, 32, 1, dtype=torch.uint8),
+            torch.ones(2, 32, dtype=torch.float32),
+            torch.ones(2, 1),
+            torch.zeros(2, 1, dtype=torch.int32),
+        )
+    with pytest.raises(ValueError, match=r"^MUSA MXFP4 currently requires BF16"):
+        mxfp4_run(
+            torch.empty(2, 32, dtype=torch.float16),
+            torch.empty(2, 64, 16, dtype=torch.int8),
+            torch.empty(2, 32, 16, dtype=torch.int8),
+            torch.ones(2, 64, 1, dtype=torch.uint8),
+            torch.ones(2, 64, dtype=torch.float32),
+            torch.ones(2, 32, 1, dtype=torch.uint8),
+            torch.ones(2, 32, dtype=torch.float32),
+            torch.ones(2, 1),
+            torch.zeros(2, 1, dtype=torch.int32),
+        )

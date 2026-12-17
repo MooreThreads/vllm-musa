@@ -194,7 +194,12 @@ def test_platform_import_kernels_covers_all_musa_aot_extensions() -> None:
     start = source.index("    def import_kernels(cls) -> None:")
     end = source.index("    @classmethod", start + 10)
     body = source[start:end]
-    for ext in ("vllm._C_stable_libtorch", "vllm._moe_C", "vllm_musa._C"):
+    for ext in (
+        "vllm._C_stable_libtorch",
+        "vllm._moe_C",
+        "vllm._deepselect_C",
+        "vllm_musa._C",
+    ):
         assert f'"{ext}"' in body
 
 
@@ -366,6 +371,13 @@ assert "rms_norm" not in IrOp.registry or "musa" not in IrOp.registry["rms_norm"
 load_general_plugins()
 vllm_musa.register_out_of_tree()
 vllm_musa.register_attn_backends()
+
+from vllm.model_executor.layers.attention import mla_attention
+from vllm.v1.attention.ops import shardq
+from vllm_musa.v1.attention.ops.shardq import unshard_out
+
+assert mla_attention.unshard_out is unshard_out
+assert shardq.unshard_out is not unshard_out
 
 assert (
     AttentionBackendEnum.FLASH_ATTN.get_path()
