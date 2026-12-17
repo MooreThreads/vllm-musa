@@ -270,7 +270,6 @@ def test_ir_fused_add_rmsnorm_dispatch_uses_compile_range_not_shape_hint() -> No
 
 def test_ir_fused_add_rmsnorm_single_provider_covers_standard_rmsnorm() -> None:
     from vllm import ir
-
     from vllm_musa.ir.layernorm import _select_musa_fused_add_rms_norm_impl
 
     device = torch.device("musa")

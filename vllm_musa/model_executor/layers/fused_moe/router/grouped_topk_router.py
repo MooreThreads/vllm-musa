@@ -1,13 +1,14 @@
 import math
 
 import torch
-from vllm import envs as vllm_envs
 from vllm.model_executor.layers.fused_moe.router.grouped_topk_router import (
     fused_topk,
     fused_topk_bias,
 )
 from vllm.model_executor.utils import maybe_disable_graph_partition
 from vllm.platforms import current_platform
+
+from vllm import envs as vllm_envs
 
 try:
     from mate import moe_fused_gate as mate_moe_fused_gate
