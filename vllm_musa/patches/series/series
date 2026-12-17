@@ -88,6 +88,7 @@
 01-components/vllm/model_executor/layers/attention/attention.py.patch
 01-components/vllm/model_executor/layers/attention/mla_attention.py.patch
 01-components/vllm/model_executor/layers/fused_moe/activation.py.patch
+01-components/vllm/model_executor/layers/fused_moe/all2all_utils.py.patch
 01-components/vllm/model_executor/layers/fused_moe/config.py.patch
 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch
 01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch
