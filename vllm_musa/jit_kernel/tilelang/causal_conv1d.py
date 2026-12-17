@@ -979,8 +979,6 @@ def _causal_conv1d_prefill_width4_body_kernel(
 _causal_conv1d_prefill_width4_body_kernel.mode = "lazy"
 
 
-
-
 @functools.lru_cache(maxsize=64)
 @tilelang.jit(
     out_idx=[],
@@ -1046,10 +1044,7 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
             tid = T.get_thread_binding()
             lane16 = tid % 16
             subwarp = tid // 16
-            col = (
-                (dim_block * (threads // 16) + subwarp) * 128
-                + lane16 * 8
-            )
+            col = (dim_block * (threads // 16) + subwarp) * 128 + lane16 * 8
 
             seq_start = T.alloc_var("int32")
             seq_end = T.alloc_var("int32")
@@ -1058,7 +1053,6 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
             segment_len = T.alloc_var("int32")
             cache_idx = T.alloc_var("int32")
             state_base = T.alloc_var("int64")
-            x_cur = T.alloc_var("float32")
             acc = T.alloc_var("float32")
             norm2 = T.alloc_var("float32")
             inv_norm = T.alloc_var("float32")
@@ -1112,9 +1106,7 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                             )
                             h2[i] = T.Cast(
                                 "float32",
-                                conv_states[
-                                    state_base + 2 * state_stride_token
-                                ],
+                                conv_states[state_base + 2 * state_stride_token],
                             )
 
                     # The state update is independent of the fused output and
@@ -1127,23 +1119,13 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                             )
                             if seq_len >= 3:
                                 conv_states[state_base] = x[
-                                    (seq_start + seq_len - 3) * x_stride_token
-                                    + col
-                                    + i
+                                    (seq_start + seq_len - 3) * x_stride_token + col + i
                                 ]
-                                conv_states[
-                                    state_base + state_stride_token
-                                ] = x[
-                                    (seq_start + seq_len - 2) * x_stride_token
-                                    + col
-                                    + i
+                                conv_states[state_base + state_stride_token] = x[
+                                    (seq_start + seq_len - 2) * x_stride_token + col + i
                                 ]
-                                conv_states[
-                                    state_base + 2 * state_stride_token
-                                ] = x[
-                                    (seq_start + seq_len - 1) * x_stride_token
-                                    + col
-                                    + i
+                                conv_states[state_base + 2 * state_stride_token] = x[
+                                    (seq_start + seq_len - 1) * x_stride_token + col + i
                                 ]
                             elif seq_len == 2:
                                 if load_init:
@@ -1152,14 +1134,10 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                                     ]
                                 else:
                                     conv_states[state_base] = T.Cast(dtype, 0.0)
-                                conv_states[
-                                    state_base + state_stride_token
-                                ] = x[
+                                conv_states[state_base + state_stride_token] = x[
                                     seq_start * x_stride_token + col + i
                                 ]
-                                conv_states[
-                                    state_base + 2 * state_stride_token
-                                ] = x[
+                                conv_states[state_base + 2 * state_stride_token] = x[
                                     (seq_start + 1) * x_stride_token + col + i
                                 ]
                             else:
@@ -1168,24 +1146,19 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                                         conv_states[state_base] = conv_states[
                                             state_base + state_stride_token
                                         ]
-                                        conv_states[
-                                            state_base + state_stride_token
-                                        ] = conv_states[
-                                            state_base
-                                            + 2 * state_stride_token
-                                        ]
-                                    else:
-                                        conv_states[state_base] = T.Cast(
-                                            dtype, 0.0
+                                        conv_states[state_base + state_stride_token] = (
+                                            conv_states[
+                                                state_base + 2 * state_stride_token
+                                            ]
                                         )
-                                        conv_states[
-                                            state_base + state_stride_token
-                                        ] = T.Cast(dtype, 0.0)
-                                    conv_states[
-                                        state_base + 2 * state_stride_token
-                                    ] = x[
-                                        seq_start * x_stride_token + col + i
-                                    ]
+                                    else:
+                                        conv_states[state_base] = T.Cast(dtype, 0.0)
+                                        conv_states[state_base + state_stride_token] = (
+                                            T.Cast(dtype, 0.0)
+                                        )
+                                    conv_states[state_base + 2 * state_stride_token] = (
+                                        x[seq_start * x_stride_token + col + i]
+                                    )
                 else:
                     # Every non-first block starts at a 16-token boundary, so
                     # the previous three input tokens always exist inside this
@@ -1194,8 +1167,7 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                         h0[i] = T.Cast(
                             "float32",
                             x[
-                                (seq_start + token_offset - 3)
-                                * x_stride_token
+                                (seq_start + token_offset - 3) * x_stride_token
                                 + col
                                 + i
                             ],
@@ -1203,8 +1175,7 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                         h1[i] = T.Cast(
                             "float32",
                             x[
-                                (seq_start + token_offset - 2)
-                                * x_stride_token
+                                (seq_start + token_offset - 2) * x_stride_token
                                 + col
                                 + i
                             ],
@@ -1212,39 +1183,22 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                         h2[i] = T.Cast(
                             "float32",
                             x[
-                                (seq_start + token_offset - 1)
-                                * x_stride_token
+                                (seq_start + token_offset - 1) * x_stride_token
                                 + col
                                 + i
                             ],
                         )
 
                 for i in T.unroll(8):
-                    w0[i] = T.Cast(
-                        "float32", weight[(col + i) * w_stride_dim]
-                    )
-                    w1[i] = T.Cast(
-                        "float32", weight[(col + i) * w_stride_dim + 1]
-                    )
-                    w2[i] = T.Cast(
-                        "float32", weight[(col + i) * w_stride_dim + 2]
-                    )
-                    w3[i] = T.Cast(
-                        "float32", weight[(col + i) * w_stride_dim + 3]
-                    )
+                    w0[i] = T.Cast("float32", weight[(col + i) * w_stride_dim])
+                    w1[i] = T.Cast("float32", weight[(col + i) * w_stride_dim + 1])
+                    w2[i] = T.Cast("float32", weight[(col + i) * w_stride_dim + 2])
+                    w3[i] = T.Cast("float32", weight[(col + i) * w_stride_dim + 3])
                     if has_bias:
                         bv[i] = T.Cast("float32", bias[col + i])
 
                 for token_i in T.serial(block_t):
                     if token_i < segment_len:
-                        x_cur = T.Cast(
-                            "float32",
-                            x[
-                                (seq_start + token_offset + token_i)
-                                * x_stride_token
-                                + col
-                            ],
-                        )
                         norm2 = 0.0
                         for i in T.unroll(8):
                             xf = T.Cast(
@@ -1267,9 +1221,7 @@ def _causal_conv1d_prefill_width4_qk_l2norm_kernel(
                                 acc = acc / (1.0 + T.exp2(-acc * _LOG2E))
                             # Match the existing conv output dtype boundary
                             # before the separate L2Norm kernel would read it.
-                            vals[i] = T.Cast(
-                                "float32", T.Cast(dtype, acc)
-                            )
+                            vals[i] = T.Cast("float32", T.Cast(dtype, acc))
                             if col < qk_dim:
                                 norm2 += vals[i] * vals[i]
                             h0[i] = h1[i]

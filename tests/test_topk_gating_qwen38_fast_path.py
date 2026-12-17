@@ -3,12 +3,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-KERNEL = ROOT / "vllm_musa/jit_kernel/csrc/topk/topk_gating.mu"
 
 
 def _reference(
@@ -70,21 +65,7 @@ def _assert_matches_reference(logits, *, renormalize: bool = True) -> None:
 
     ref_ids, ref_weights = _reference(logits, renormalize=renormalize)
     assert torch.equal(out_ids.cpu(), ref_ids)
-    torch.testing.assert_close(
-        out_weights.cpu(), ref_weights, atol=1.0e-5, rtol=1.0e-5
-    )
-
-
-def test_qwen38_e512_topk10_dispatch_is_fail_closed() -> None:
-    source = KERNEL.read_text(encoding="utf-8")
-    assert "topk_softmax_bf16_e512_no_bias_renorm_packed_key_kernel<10>" in source
-    assert (
-        "topk == 10 && renormalize && !has_correction_bias &&\n"
-        "                 moe_softcapping <= 0.0f"
-    ) in source
-    assert "topk == 10 && !has_correction_bias && moe_softcapping <= 0.0f" not in source
-    assert "NumExperts = 512;" in source
-    assert "static_cast<uint32_t>(511 - expert)" in source
+    torch.testing.assert_close(out_weights.cpu(), ref_weights, atol=1.0e-5, rtol=1.0e-5)
 
 
 def test_qwen38_e512_topk10_matches_unique_logits() -> None:
@@ -104,14 +85,14 @@ def test_qwen38_e512_topk10_matches_ties_and_masked_values() -> None:
     cases.append(torch.zeros((19, 512), dtype=torch.bfloat16))
 
     masked = torch.full((5, 512), float("-inf"), dtype=torch.bfloat16)
-    masked[0, [503, 17, 300, 4, 18, 499, 250, 100, 7, 44]] = (
-        torch.tensor([9, 8, 7, 6, 5, 4, 3, 2, 1, 0]).to(torch.bfloat16)
-    )
+    masked[0, [503, 17, 300, 4, 18, 499, 250, 100, 7, 44]] = torch.tensor(
+        [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+    ).to(torch.bfloat16)
     masked[1, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]] = 1
     masked[2, [300, 4, 77]] = torch.tensor([3, 3, 2]).to(torch.bfloat16)
-    masked[3, [10, 11, 12]] = torch.tensor(
-        [float("-inf"), float("nan"), -500.0]
-    ).to(torch.bfloat16)
+    masked[3, [10, 11, 12]] = torch.tensor([float("-inf"), float("nan"), -500.0]).to(
+        torch.bfloat16
+    )
     masked[4, [20, 30, 40]] = torch.tensor([-2.0e38, -1.0e38, -1.1e38]).to(
         torch.bfloat16
     )

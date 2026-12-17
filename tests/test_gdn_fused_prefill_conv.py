@@ -14,6 +14,7 @@ pytestmark = pytest.mark.skipif(
 
 def _api():
     from mate.gdn_kernels.tilelang.gdn_l2norm import gdn_l2norm_
+
     from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
         musa_tilelang_causal_conv1d_fn,
         musa_tilelang_causal_conv1d_fn_l2norm,
@@ -101,9 +102,21 @@ def _check_case(
 @pytest.mark.parametrize(
     "dim,q_dim,seq_lens,init,inject_nonfinite",
     [
-        (8192, 2048, (33, 17, 1, 2, 3, 7, 15, 16, 31), (True, False, True, True, False, True, False, True, False), False),
+        (
+            8192,
+            2048,
+            (33, 17, 1, 2, 3, 7, 15, 16, 31),
+            (True, False, True, True, False, True, False, True, False),
+            False,
+        ),
         (2048, 512, (48, 31, 2, 16), (False, False, False, False), False),
-        (1280, 256, (48, 33, 1, 15, 16, 17), (True, False, True, False, True, True), False),
+        (
+            1280,
+            256,
+            (48, 33, 1, 15, 16, 17),
+            (True, False, True, False, True, True),
+            False,
+        ),
         (2048, 512, (35, 19), (True, True), True),
     ],
 )
@@ -132,10 +145,18 @@ def test_fused_conv_fail_closed_guards() -> None:
     qsl = torch.tensor([0, 1], dtype=torch.int32, device=device)
     cache = torch.zeros((1,), dtype=torch.int32, device=device)
 
-    assert fused_conv(x, weight, None, state, qsl, cache, qk_l2norm_dim=1024) is not None
+    assert (
+        fused_conv(x, weight, None, state, qsl, cache, qk_l2norm_dim=1024) is not None
+    )
     assert (
         fused_conv(
-            x.float(), weight.float(), None, state.float(), qsl, cache, qk_l2norm_dim=1024
+            x.float(),
+            weight.float(),
+            None,
+            state.float(),
+            qsl,
+            cache,
+            qk_l2norm_dim=1024,
         )
         is None
     )

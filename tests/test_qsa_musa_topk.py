@@ -125,9 +125,7 @@ def test_musa_fast_topk_equal_and_near_equal_scores():
     lengths = [4096, 700, 513]
     equal = torch.ones((len(lengths), columns), dtype=torch.float32, device=device)
     visible = torch.tensor(lengths, dtype=torch.int32, device=device)
-    out = torch.full(
-        (len(lengths), block_topk), -2, dtype=torch.int32, device=device
-    )
+    out = torch.full((len(lengths), block_topk), -2, dtype=torch.int32, device=device)
     workspace = torch.empty(len(lengths) * 4, dtype=torch.uint8, device=device)
 
     qsa_indexer._topk(equal, visible, block_topk * 4, 4, out, workspace)
@@ -143,9 +141,9 @@ def test_musa_fast_topk_equal_and_near_equal_scores():
     # them in one bin and the 32-bit refinement must still choose the largest
     # FP32 values.
     base_bits = torch.full((columns,), 0x3F800000, dtype=torch.int32, device=device)
-    near = (
-        base_bits + torch.arange(columns, dtype=torch.int32, device=device)
-    ).view(torch.float32)
+    near = (base_bits + torch.arange(columns, dtype=torch.int32, device=device)).view(
+        torch.float32
+    )
     logits = near.unsqueeze(0)
     visible = torch.tensor([columns], dtype=torch.int32, device=device)
     out = torch.empty((1, block_topk), dtype=torch.int32, device=device)

@@ -18,8 +18,7 @@ def _has_musa() -> bool:
     except ImportError:
         return False
     return bool(
-        getattr(torch.version, "musa", None) is not None
-        and torch.musa.is_available()
+        getattr(torch.version, "musa", None) is not None and torch.musa.is_available()
     )
 
 
@@ -31,9 +30,7 @@ def _read(rel: str) -> str:
 
 
 def test_prefill_group_quant_source_contract() -> None:
-    mu = _read(
-        "vllm_musa/jit_kernel/csrc/quant/per_token_group_quant_8bit_v2.mu"
-    )
+    mu = _read("vllm_musa/jit_kernel/csrc/quant/per_token_group_quant_8bit_v2.mu")
     assert "per_token_group_quant_8bit_bf16_fp8_small_row_kernel" in mu
     assert "per_token_group_quant_8bit_bf16_fp8_small_row_tiled_kernel" in mu
     assert "group_size == 32 || group_size == 64 || group_size == 128" in mu
@@ -64,8 +61,7 @@ def test_prefill_group_quant_source_contract() -> None:
 
     series = _read("vllm_musa/patches/series/series")
     entry = (
-        "01-components/vllm/model_executor/layers/fused_moe/experts/"
-        "triton_moe.py.patch"
+        "01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch"
     )
     assert series.splitlines().count(entry) == 1
 
@@ -172,9 +168,10 @@ def test_musa_silu_quant_wrapper_dispatch_and_fallback(
 
     fallback_calls.clear()
     calls.clear()
-    assert wrapped(
-        x, 64, torch.float8_e4m3fn, is_scale_transposed=True
-    ) == ("fallback", 64)
+    assert wrapped(x, 64, torch.float8_e4m3fn, is_scale_transposed=True) == (
+        "fallback",
+        64,
+    )
     assert calls == []
     assert fallback_calls == [64]
 
@@ -204,9 +201,7 @@ def test_musa_group_quant_parity_and_nonfinite() -> None:
             torch.randn((512, 2560), device="musa", dtype=torch.bfloat16) * 0.5
         ).contiguous()
         q_c = torch.empty((512, 2560), device="musa", dtype=torch.float8_e4m3fn)
-        s_c = torch.empty(
-            (512, 2560 // group_size), device="musa", dtype=torch.float32
-        )
+        s_c = torch.empty((512, 2560 // group_size), device="musa", dtype=torch.float32)
         q_b = torch.empty_like(q_c)
         s_b = torch.empty_like(s_c)
         per_token_group_quant_8bit(
@@ -217,15 +212,13 @@ def test_musa_group_quant_parity_and_nonfinite() -> None:
         )
         torch.musa.synchronize()
         q_mismatch = (
-            q_c.view(torch.uint8) != q_b.view(torch.uint8)
-        ).float().mean().item()
+            (q_c.view(torch.uint8) != q_b.view(torch.uint8)).float().mean().item()
+        )
         assert q_mismatch <= 1e-4
         # The fast path updates the scale with reciprocal multiplication while
         # the stable kernel divides by max_8bit; allow the resulting 1-ULP
         # float32 difference but keep FP8 bytes and dequantized values aligned.
-        assert torch.allclose(
-            s_c.cpu(), s_b.cpu(), rtol=1e-6, atol=0.0
-        )
+        assert torch.allclose(s_c.cpu(), s_b.cpu(), rtol=1e-6, atol=0.0)
         assert torch.isfinite(q_c.float()).all()
         assert torch.isfinite(s_c).all()
 
@@ -234,12 +227,8 @@ def test_musa_group_quant_parity_and_nonfinite() -> None:
         special[0, 1] = float("inf")
         special[0, 2] = float("-inf")
         special[1] = 1.0
-        qs_c = torch.empty(
-            (8, 512), device="musa", dtype=torch.float8_e4m3fn
-        )
-        ss_c = torch.empty(
-            (8, 512 // group_size), device="musa", dtype=torch.float32
-        )
+        qs_c = torch.empty((8, 512), device="musa", dtype=torch.float8_e4m3fn)
+        ss_c = torch.empty((8, 512 // group_size), device="musa", dtype=torch.float32)
         qs_b = torch.empty_like(qs_c)
         ss_b = torch.empty_like(ss_c)
         per_token_group_quant_8bit(
@@ -276,10 +265,7 @@ def test_musa_group_quant_parity_and_nonfinite() -> None:
         rows = {32: 4096, 64: 2048, 128: 2048}[group_size]
         torch.manual_seed(2000 + group_size)
         fused_x = (
-            torch.randn(
-                (rows, 2 * hidden), device="musa", dtype=torch.bfloat16
-            )
-            * 0.5
+            torch.randn((rows, 2 * hidden), device="musa", dtype=torch.bfloat16) * 0.5
         ).contiguous()
         q_f, s_f = vllm_ops.silu_and_mul_per_block_quant(
             fused_x, group_size=group_size, quant_dtype=torch.float8_e4m3fn
@@ -292,9 +278,7 @@ def test_musa_group_quant_parity_and_nonfinite() -> None:
             (deq_f - exact).abs().sum() / exact.abs().sum().clamp_min(1e-12)
         ).item()
 
-        activated = torch.empty(
-            (rows, hidden), device="musa", dtype=torch.bfloat16
-        )
+        activated = torch.empty((rows, hidden), device="musa", dtype=torch.bfloat16)
         torch.ops._C.silu_and_mul(activated, fused_x)
         q_u = torch.empty((rows, hidden), device="musa", dtype=torch.float8_e4m3fn)
         s_u = torch.empty(
@@ -342,6 +326,7 @@ def test_musa_fp8_utils_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     from vllm.model_executor.layers.quantization.utils import (
         fp8_utils as upstream_fp8_utils,
     )
+
     from vllm_musa.model_executor.layers.quantization.utils import (
         fp8_utils as musa_fp8_utils,
     )
@@ -377,10 +362,11 @@ def test_musa_group_quant_graph_capture() -> None:
     import torch
 
     vllm_musa = pytest.importorskip("vllm_musa")
-    from vllm import _custom_ops as vllm_ops
     from vllm.model_executor.layers.quantization.utils import (
         fp8_utils as upstream_fp8_utils,
     )
+
+    from vllm import _custom_ops as vllm_ops
 
     torch.musa.set_device(0)
     vllm_musa.register_out_of_tree()
@@ -413,9 +399,7 @@ def test_musa_group_quant_graph_capture() -> None:
     torch.musa.synchronize()
     graph2 = torch.musa.MUSAGraph()
     with torch.musa.graph(graph2):
-        q2, s2 = upstream_fp8_utils.per_token_group_quant_fp8(
-            y, 64, use_ue8m0=False
-        )
+        q2, s2 = upstream_fp8_utils.per_token_group_quant_fp8(y, 64, use_ue8m0=False)
     torch.musa.synchronize()
     y_new = torch.randn_like(y)
     y.copy_(y_new)

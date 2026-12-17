@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from .types import (
     ExecutionSignature,
+    FusedMoEOptimizationFeature,
     ModelFamily,
     ModelRole,
     ModelSignature,
@@ -77,6 +78,77 @@ _QWEN35_36_MODEL_TYPES = frozenset(
         "qwen3_5_moe_text",
     }
 )
+
+# These bits are passed as one scalar through the fused-MoE custom op.  The
+# symbolic model decision remains in OptimizationFeature; this mask only lets a
+# graph-static call carry the already-resolved contract into the MUSA dispatcher.
+
+# Local routed-expert shapes measured for Qwen4-Exp/Qwen3.8-Flash-Next.
+# Keep the layout facts here with the model contract instead of the generic MoE
+# dispatcher.
+_QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES = frozenset(
+    {
+        (2048, 512, 128),
+        (2560, 128, 128),
+        (2560, 160, 32),
+        (2560, 320, 64),
+    }
+)
+_QWEN4_DEEPGEMM_PREFILL_MIN_TOKENS = 16384
+
+
+def fused_moe_optimization_features(
+    contract: MusaOptimizationContract | None,
+) -> int:
+    """Return the graph-static feature mask selected by a resolved contract."""
+
+    if contract is None:
+        return 0
+    features = FusedMoEOptimizationFeature(0)
+    if contract.prefers(OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV):
+        features |= FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
+    if contract.prefers(OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL):
+        features |= FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
+    return int(features)
+
+
+def matches_qwen4_fp8_block_moe_gemv_shape(
+    *,
+    hidden_size: int,
+    intermediate_size: int,
+    block_size: int,
+    musa_optimization_features: int,
+) -> bool:
+    """Gate measured local expert shapes on the resolved Qwen4 FP8 feature."""
+
+    return bool(
+        musa_optimization_features
+        & FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
+        and (hidden_size, intermediate_size, block_size)
+        in _QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES
+    )
+
+
+def qwen4_deepgemm_prefill_min_tokens(
+    *,
+    local_experts: int,
+    w1_output_size: int,
+    hidden_size: int,
+    top_k: int,
+    block_shape: list[int] | None,
+    musa_optimization_features: int,
+) -> int | None:
+    """Return the calibrated Qwen3.8 bucket, or ``None`` when ineligible."""
+
+    if not (
+        musa_optimization_features & FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
+        and block_shape == [128, 128]
+        and w1_output_size == 256
+        and hidden_size == 2560
+        and (local_experts, top_k) in ((512, 10), (513, 11))
+    ):
+        return None
+    return _QWEN4_DEEPGEMM_PREFILL_MIN_TOKENS
 
 
 def matches_qwen35_moe_bf16_prefill_layer(
@@ -368,6 +440,17 @@ def resolve_qwen_contract(
         preferred.add(OptimizationFeature.QWEN3_DENSE_FP8_POST_GRAD_FUSIONS)
     if _qwen35_gdn_prefill_preferred(model, execution):
         preferred.add(OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL)
+    if (
+        model.family is ModelFamily.QWEN4_EXP
+        and model.dtype == "bfloat16"
+        and model.quantization == "fp8"
+    ):
+        preferred.update(
+            {
+                OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV,
+                OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL,
+            }
+        )
     if model.family is ModelFamily.QWEN35_36:
         # The FP8 fold is safe once the quant method observes a route that has
         # already been extended by the fused routed+shared gate. The quant

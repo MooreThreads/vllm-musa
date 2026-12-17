@@ -17,6 +17,7 @@ import torch.nn as nn
 from vllm.config import VllmConfig
 
 from vllm_musa.optimization_contract import (
+    ModelFamily,
     OptimizationFeature,
     resolve_optimization_contract,
 )
@@ -87,22 +88,10 @@ def qwen_shared_expert_foldable(
 
 
 def qwen4_shared_expert_fold_requested(vllm_config: VllmConfig) -> bool:
-    """Whether the loaded model is a Qwen4-Exp checkpoint that prefers folding."""
+    """Whether the resolved optimization contract selects Qwen4-Exp."""
 
-    model_config = getattr(vllm_config, "model_config", None)
-    hf_config = getattr(model_config, "hf_config", None)
-    text_config = getattr(hf_config, "text_config", None)
-    architectures = set(getattr(model_config, "architectures", ()) or ())
-    architectures.update(getattr(hf_config, "architectures", ()) or ())
-    model_types = {
-        getattr(model_config, "model_type", None),
-        getattr(hf_config, "model_type", None),
-        getattr(text_config, "model_type", None),
-    }
-    return bool(
-        architectures
-        & {"Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM"}
-        or model_types & {"qwen4_exp", "qwen4_exp_text"}
+    return (
+        resolve_optimization_contract(vllm_config).model.family is ModelFamily.QWEN4_EXP
     )
 
 

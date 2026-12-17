@@ -17,8 +17,8 @@ import functools
 import math
 
 import tilelang
-from tilelang import language as T
 import torch
+from tilelang import language as T
 
 from vllm_musa.jit_kernel.tilelang.utils import (
     MUSA_COMMON_PASS_CONFIGS,

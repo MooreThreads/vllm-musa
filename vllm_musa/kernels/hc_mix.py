@@ -7,7 +7,6 @@ use the vendor GEMMs and small TileLang epilogues, matching SGLang qzg/qwen4-opt
 at 2df3e27bf3ffe95961f35ab9eae965285ec06b92 without changing the prefill math.
 """
 
-
 import functools
 import os
 
@@ -136,14 +135,11 @@ def supports_hc_combine_prefill(
         return False
     if block_output.shape != (rows, hidden_size):
         return False
-    if injection_logits is not None:
-        if (
-            injection_logits.shape != (rows, hc_count)
-            or injection_logits.dtype != torch.bfloat16
-            or injection_logits.stride(1) != 1
-        ):
-            return False
-    return True
+    return injection_logits is None or (
+        injection_logits.shape == (rows, hc_count)
+        and injection_logits.dtype == torch.bfloat16
+        and injection_logits.stride(1) == 1
+    )
 
 
 @functools.lru_cache(maxsize=32)
@@ -168,9 +164,10 @@ def _hc_prefill_silu_kernel(
         down: T.Tensor((rows, down_width), dtype),
         out: T.Tensor((rows, lowrank), dtype),
     ):
-        with T.Kernel(
-            T.ceildiv(lowrank, bn), T.ceildiv(rows, bm), threads=threads
-        ) as (bx, by):
+        with T.Kernel(T.ceildiv(lowrank, bn), T.ceildiv(rows, bm), threads=threads) as (
+            bx,
+            by,
+        ):
             for i, j in T.Parallel(bm, bn):
                 row = by * bm + i
                 col = bx * bn + j
@@ -227,9 +224,7 @@ def _hc_prefill_mix_epilogue_kernel(
                                         * LOG2E
                                     )
                                 )
-                                * T.cast(
-                                    x[row, group * hidden_size + col], "float32"
-                                )
+                                * T.cast(x[row, group * hidden_size + col], "float32")
                                 for group in groups
                             ]
                         )
@@ -265,9 +260,7 @@ def _hc_prefill_gate_kernel(
     )
     gate = 2.0 * tl.sigmoid(injection.to(tl.float32) / HC_COUNT)
     tl.store(
-        gate_ptr
-        + row_offsets[:, None] * HC_COUNT
-        + group_offsets[None, :],
+        gate_ptr + row_offsets[:, None] * HC_COUNT + group_offsets[None, :],
         gate,
         mask,
     )
@@ -353,19 +346,11 @@ def hc_mix_prefill(
     dtype = tilelang_dtype(x.dtype)
 
     down = torch.mm(x, down_weight.t())
-    lowrank_act = torch.empty(
-        (rows, rank), dtype=x.dtype, device=x.device
-    )
-    _hc_prefill_silu_kernel(rank, down.shape[1], hc_count, dtype)(
-        down, lowrank_act
-    )
+    lowrank_act = torch.empty((rows, rank), dtype=x.dtype, device=x.device)
+    _hc_prefill_silu_kernel(rank, down.shape[1], hc_count, dtype)(down, lowrank_act)
     up = torch.mm(lowrank_act, up_weight.t())
-    mixed = torch.empty(
-        (rows, hidden_size), dtype=x.dtype, device=x.device
-    )
-    _hc_prefill_mix_epilogue_kernel(hidden_size, hc_count, dtype)(
-        up, x, mixed
-    )
+    mixed = torch.empty((rows, hidden_size), dtype=x.dtype, device=x.device)
+    _hc_prefill_mix_epilogue_kernel(hidden_size, hc_count, dtype)(up, x, mixed)
     return mixed, down[:, rank : rank + hc_count]
 
 
@@ -382,14 +367,12 @@ def hc_combine_prefill(
     out = torch.empty_like(residual)
 
     if injection_logits is None:
-        _hc_prefill_combine_apply_unit_kernel(
-            hidden_size, hc_count, dtype
-        )(residual, block_output, out)
+        _hc_prefill_combine_apply_unit_kernel(hidden_size, hc_count, dtype)(
+            residual, block_output, out
+        )
         return out
 
-    gate = torch.empty(
-        (rows, hc_count), dtype=torch.float32, device=residual.device
-    )
+    gate = torch.empty((rows, hc_count), dtype=torch.float32, device=residual.device)
     _hc_prefill_gate_kernel[(triton.cdiv(rows, _HC_PREFILL_GATE_ROWS),)](
         injection_logits,
         gate,
@@ -400,9 +383,9 @@ def hc_combine_prefill(
         BLOCK_ROWS=_HC_PREFILL_GATE_ROWS,
         num_warps=4,
     )
-    _hc_prefill_combine_apply_gated_kernel(
-        hidden_size, hc_count, dtype
-    )(gate, residual, block_output, out)
+    _hc_prefill_combine_apply_gated_kernel(hidden_size, hc_count, dtype)(
+        gate, residual, block_output, out
+    )
     return out
 
 

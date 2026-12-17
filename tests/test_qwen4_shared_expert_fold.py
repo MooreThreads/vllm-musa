@@ -44,9 +44,17 @@ def test_qwen4_fold_request_matches_outer_or_text_schema() -> None:
             text_config=SimpleNamespace(model_type="qwen4_exp_text"),
         ),
     )
-    assert qwen4_shared_expert_fold_requested(
-        SimpleNamespace(model_config=text_only)
+    assert qwen4_shared_expert_fold_requested(SimpleNamespace(model_config=text_only))
+
+    qwen4_moe = SimpleNamespace(
+        architectures=["Qwen4MoeForConditionalGeneration"],
+        hf_config=SimpleNamespace(
+            architectures=["Qwen4MoeForConditionalGeneration"],
+            model_type="qwen4_moe",
+            text_config=SimpleNamespace(model_type="qwen4_moe_text"),
+        ),
     )
+    assert qwen4_shared_expert_fold_requested(SimpleNamespace(model_config=qwen4_moe))
 
     qwen35 = SimpleNamespace(
         architectures=["Qwen3_5MoeForConditionalGeneration"],
@@ -56,9 +64,7 @@ def test_qwen4_fold_request_matches_outer_or_text_schema() -> None:
             text_config=SimpleNamespace(model_type="qwen3_5_moe_text"),
         ),
     )
-    assert not qwen4_shared_expert_fold_requested(
-        SimpleNamespace(model_config=qwen35)
-    )
+    assert not qwen4_shared_expert_fold_requested(SimpleNamespace(model_config=qwen35))
 
 
 def test_qwen_shared_expert_accepts_excluded_bf16_for_routed_block_fp8() -> None:
@@ -171,14 +177,10 @@ def test_fp8_fold_hook_appends_a_padded_shared_slot() -> None:
     torch.manual_seed(100069)
     shared = SimpleNamespace(
         gate_up_proj=SimpleNamespace(
-            weight=torch.nn.Parameter(
-                torch.randn((160, 256), dtype=torch.bfloat16)
-            )
+            weight=torch.nn.Parameter(torch.randn((160, 256), dtype=torch.bfloat16))
         ),
         down_proj=SimpleNamespace(
-            weight=torch.nn.Parameter(
-                torch.randn((256, 80), dtype=torch.bfloat16)
-            )
+            weight=torch.nn.Parameter(torch.randn((256, 80), dtype=torch.bfloat16))
         ),
     )
     routed_w13 = torch.empty((4, 256, 256), dtype=torch.float8_e4m3fn)
