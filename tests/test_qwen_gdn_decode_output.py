@@ -141,7 +141,7 @@ def test_next_80b_vk_indices_follow_block_table_and_forward(monkeypatch) -> None
     monkeypatch.setattr(gdn, "get_forward_context", lambda: context)
     tables = torch.tensor([[7, 0], [0, 5], [-1, 1]], dtype=torch.int32)
     groups = tables.unbind()
-    convert = gdn._next_80b_vk_indices
+    convert = gdn._get_next_80b_vk_indices
     first = [convert(group, 2) for group in groups]
     assert [v.tolist() for v in first] == [[7, -1], [-1, 5], [-1, 1]]
     for layer in range(3, 36):

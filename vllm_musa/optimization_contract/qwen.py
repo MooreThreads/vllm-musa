@@ -58,12 +58,17 @@ _QWEN3_NEXT_80B_CONV_DIM = 8192
 _QWEN3_NEXT_80B_CONV_WIDTH = 4
 _QWEN3_NEXT_80B_V_HEADS = 32
 _QWEN3_NEXT_80B_HEAD_DIM = 128
+_QWEN3_NEXT_80B_LOCAL_CHANNELS = _QWEN3_NEXT_80B_CONV_DIM // _QWEN3_NEXT_80B_TP
+_QWEN3_NEXT_80B_LOCAL_HEADS = _QWEN3_NEXT_80B_V_HEADS // _QWEN3_NEXT_80B_TP
 
 
 def matches_qwen3_next_80b_gdn_layer(
-    vllm_config, layer, *, gqa_interleaved_layout: bool
+    vllm_config,
+    layer,
+    *,
+    gqa_interleaved_layout: bool,
 ) -> bool:
-    """Match the V2 runner and the interleaved Next-80B projection."""
+    """Match the interleaved Next-80B projection without KV transfer or reuse."""
     return (
         vllm_config.kv_transfer_config is None
         and not vllm_config.cache_config.enable_prefix_caching
@@ -75,32 +80,68 @@ def matches_qwen3_next_80b_gdn_layer(
     )
 
 
-def matches_qwen3_next_80b_gdn_layout(
-    layer, qkv, a, b, out, conv_state, ssm_state, indices, *, num_tokens: int
+def _matches_qwen3_next_80b_gdn_state(
+    layer,
+    conv_state,
+    ssm_state,
+    *,
+    num_tokens: int,
 ) -> bool:
-    """Match TP-local decode tensors before the convolution writes its state."""
-    # Both views address the same physical pages, not max_num_seqs + 1 slots.
+    """Match the packed state views and the weights used to update them."""
     if ssm_state.ndim != 4 or conv_state.ndim != 3:
         return False
     slots = ssm_state.shape[0]
-    channels = _QWEN3_NEXT_80B_CONV_DIM // _QWEN3_NEXT_80B_TP
+    channels = _QWEN3_NEXT_80B_LOCAL_CHANNELS
     width = _QWEN3_NEXT_80B_CONV_WIDTH
-    heads = _QWEN3_NEXT_80B_V_HEADS // _QWEN3_NEXT_80B_TP
+    heads = _QWEN3_NEXT_80B_LOCAL_HEADS
     head_dim = _QWEN3_NEXT_80B_HEAD_DIM
-    device = qkv.device
     conv = layer.conv1d
+    device = ssm_state.device
     return (
-        0 < num_tokens <= _QWEN3_NEXT_80B_MAX_SEQS
-        and indices.shape == (num_tokens,)
+        slots >= num_tokens
         and conv_state.shape == (slots, channels, width - 1)
+        and ssm_state.shape == (slots, heads, head_dim, head_dim)
         and conv.weight.shape == (channels, 1, width)
         and conv.weight.stride(-1) == 1
         and conv.bias is None
-        and ssm_state.shape == (slots, heads, head_dim, head_dim)
-        and slots >= num_tokens
         and layer.A_log.shape == layer.dt_bias.shape == (heads,)
         and layer.A_log.is_contiguous()
         and layer.dt_bias.is_contiguous()
+        and conv_state.device == conv.weight.device == device
+        and layer.A_log.device == layer.dt_bias.device == device
+    )
+
+
+def matches_qwen3_next_80b_gdn_layout(
+    layer,
+    qkv,
+    a,
+    b,
+    out,
+    conv_state,
+    ssm_state,
+    indices,
+    *,
+    num_tokens: int,
+) -> bool:
+    """Match TP-local Next-80B decode tensors before convolution writes state.
+
+    Conv and recurrent state share physical pages. Their page count can
+    exceed the batch limit, and the output can include graph padding.
+    """
+    channels = _QWEN3_NEXT_80B_LOCAL_CHANNELS
+    heads = _QWEN3_NEXT_80B_LOCAL_HEADS
+    head_dim = _QWEN3_NEXT_80B_HEAD_DIM
+    device = qkv.device
+    return (
+        0 < num_tokens <= _QWEN3_NEXT_80B_MAX_SEQS
+        and indices.shape == (num_tokens,)
+        and _matches_qwen3_next_80b_gdn_state(
+            layer,
+            conv_state,
+            ssm_state,
+            num_tokens=num_tokens,
+        )
         and qkv.shape == (num_tokens, channels)
         and qkv.stride(-1) == 1
         and a.shape == b.shape == (num_tokens, heads)
@@ -110,9 +151,7 @@ def matches_qwen3_next_80b_gdn_layout(
         and out.shape[1:] == (heads, head_dim)
         and out.shape[0] >= num_tokens
         and out.is_contiguous()
-        and conv_state.device == ssm_state.device == device
-        and indices.device == conv.weight.device == device
-        and layer.A_log.device == layer.dt_bias.device == device
+        and indices.device == ssm_state.device == device
         and a.device == b.device == out.device == device
     )
 
@@ -332,10 +371,7 @@ def _qwen35_gdn_prefill_preferred(
     )
 
 
-def _qwen3_next_80b_gdn_decode_supported(
-    model: ModelSignature,
-    execution: ExecutionSignature,
-) -> bool:
+def _matches_qwen3_next_80b(model: ModelSignature) -> bool:
     if model.architectures != ("Qwen3NextForCausalLM",):
         return False
     geometry = (
@@ -352,18 +388,39 @@ def _qwen3_next_80b_gdn_decode_supported(
         and geometry == (2048, 48, 512, 10, 512)
         and model.gdn_conv_width == _QWEN3_NEXT_80B_CONV_WIDTH
         and model.gdn_conv_dim == _QWEN3_NEXT_80B_CONV_DIM
-        and model.dtype == "bfloat16"
+    )
+
+
+def _qwen3_next_80b_gdn_decode_supported(
+    model: ModelSignature,
+    execution: ExecutionSignature,
+) -> bool:
+    if not _matches_qwen3_next_80b(model):
+        return False
+    parallel_sizes = (
+        execution.tensor_parallel_size,
+        execution.pipeline_parallel_size,
+        execution.data_parallel_size,
+        execution.decode_context_parallel_size,
+    )
+    return (
+        model.dtype == "bfloat16"
         and model.quantization in (None, "none")
         and not execution.has_quant_config
         and not model.enforce_eager
         and execution.has_parallel_config
-        and execution.tensor_parallel_size == _QWEN3_NEXT_80B_TP
-        and execution.pipeline_parallel_size == 1
-        and execution.data_parallel_size == 1
-        and execution.decode_context_parallel_size == 1
+        and parallel_sizes == (_QWEN3_NEXT_80B_TP, 1, 1, 1)
         and execution.max_num_seqs == _QWEN3_NEXT_80B_MAX_SEQS
         and not execution.has_speculative_config
         and not execution.is_pooling_model
+    )
+
+
+def _qwen3_next_80b_gdn_decode_preferred(execution: ExecutionSignature) -> bool:
+    return (
+        execution.v2_model_runner
+        and execution.cudagraph_mode == "piecewise"
+        and not execution.batch_invariant_enabled
     )
 
 
@@ -373,11 +430,7 @@ def resolve_qwen_contract(
 ) -> MusaOptimizationContract | None:
     if _qwen3_next_80b_gdn_decode_supported(model, execution):
         features = frozenset({OptimizationFeature.QWEN3_NEXT_80B_GDN_DECODE})
-        prefer_decode = (
-            execution.v2_model_runner
-            and execution.cudagraph_mode == "piecewise"
-            and not execution.batch_invariant_enabled
-        )
+        prefer_decode = _qwen3_next_80b_gdn_decode_preferred(execution)
         return MusaOptimizationContract(
             model=model,
             execution=execution,

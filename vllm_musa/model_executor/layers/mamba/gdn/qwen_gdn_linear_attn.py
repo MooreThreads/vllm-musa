@@ -28,11 +28,9 @@ from vllm.utils.torch_utils import (
 
 from vllm_musa.optimization_contract import (
     OptimizationFeature,
-    resolve_optimization_contract,
-)
-from vllm_musa.optimization_contract.qwen import (
     matches_qwen3_next_80b_gdn_layer,
     matches_qwen3_next_80b_gdn_layout,
+    resolve_optimization_contract,
 )
 
 logger = init_logger(__name__)
@@ -68,21 +66,26 @@ def _log_once(method_name: str, message: str, *args) -> None:
     log_method(message, *args)
 
 
-def _next_80b_vk_indices(slots: torch.Tensor, count: int) -> torch.Tensor:
+def _get_next_80b_vk_indices(
+    slots: torch.Tensor,
+    count: int,
+) -> torch.Tensor:
     """Remap V2 null slots once per block table and forward for MATE."""
-    context = get_forward_context()
-    cache = getattr(context, "_musa_next_80b_vk_indices", None)
+    forward_context = get_forward_context()
+    cache = getattr(forward_context, "_musa_next_80b_vk_indices", None)
     if cache is None:
         cache = {}
-        context._musa_next_80b_vk_indices = cache
+        forward_context._musa_next_80b_vk_indices = cache
+
     key = (id(slots), count)
-    cached = cache.get(key)
-    if cached is not None:
-        return cached[1]
-    active = slots[:count]
-    indices = active.masked_fill(active == 0, -1)
-    cache[key] = (slots, indices)  # Keep the table alive while its id is cached.
-    return indices
+    entry = cache.get(key)
+    if entry is None:
+        active = slots[:count]
+        indices = active.masked_fill(active == 0, -1)
+        # MUSA: keep the table alive so its id cannot be reused in this forward.
+        entry = (slots, indices)
+        cache[key] = entry
+    return entry[1]
 
 
 def _is_current_stream_capturing() -> bool:
@@ -178,7 +181,9 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             and not self._musa_enable_tilelang_causal_conv
             and not self.enable_packed_recurrent_decode
             and matches_qwen3_next_80b_gdn_layer(
-                vllm_config, self, gqa_interleaved_layout=gqa_interleaved_layout
+                vllm_config,
+                self,
+                gqa_interleaved_layout=gqa_interleaved_layout,
             )
         )
         compilation_config = vllm_config.compilation_config
@@ -555,16 +560,28 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         ssm_state = self_kv_cache[1]
 
         state_indices = non_spec_state_indices_tensor[:num_decode_tokens]
-        if self._musa_next_80b_decode and not (
-            attn_metadata.num_decodes == num_decode_tokens
-            and state_indices.dtype == torch.int32
-            and _mate_state_pool_zero_copy(ssm_state)
-            and ssm_state.dtype == self.A_log.dtype == torch.float32
-            and conv_state.dtype in (torch.bfloat16, torch.float32)
-            and self.dt_bias.dtype in (torch.bfloat16, torch.float32)
-            and mixed_qkv.dtype == a.dtype == b.dtype == core_attn_out.dtype
-            and mixed_qkv.dtype == torch.bfloat16
-            and matches_qwen3_next_80b_gdn_layout(
+        vk_indices = state_indices
+        if self._musa_next_80b_decode:
+            if (
+                attn_metadata.num_decodes != num_decode_tokens
+                or state_indices.dtype != torch.int32
+                or not _mate_state_pool_zero_copy(ssm_state)
+            ):
+                return False
+
+            if (
+                ssm_state.dtype != torch.float32
+                or self.A_log.dtype != torch.float32
+                or conv_state.dtype not in (torch.bfloat16, torch.float32)
+                or self.dt_bias.dtype not in (torch.bfloat16, torch.float32)
+                or mixed_qkv.dtype != torch.bfloat16
+                or a.dtype != mixed_qkv.dtype
+                or b.dtype != mixed_qkv.dtype
+                or core_attn_out.dtype != mixed_qkv.dtype
+            ):
+                return False
+
+            if not matches_qwen3_next_80b_gdn_layout(
                 self,
                 mixed_qkv,
                 a,
@@ -574,16 +591,14 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 ssm_state,
                 state_indices,
                 num_tokens=num_decode_tokens,
-            )
-        ):
-            return False
+            ):
+                return False
 
-        # The convolution skips block 0; only MATE needs negative null slots.
-        vk_indices = (
-            _next_80b_vk_indices(non_spec_state_indices_tensor, num_decode_tokens)
-            if self._musa_next_80b_decode
-            else state_indices
-        )
+            # MUSA: convolution skips block 0; only MATE needs negative null slots.
+            vk_indices = _get_next_80b_vk_indices(
+                non_spec_state_indices_tensor, num_decode_tokens
+            )
+
         conv_weights = self.conv1d.weight.view(
             self.conv1d.weight.size(0),
             self.conv1d.weight.size(2),
@@ -637,11 +652,13 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 )
                 if _mate_state_pool_zero_copy(ssm_state):
                     if self._musa_next_80b_decode:
-                        # Read the live weights even after an in-place BF16 reload.
-                        a_log, dt_bias = self.A_log, self.dt_bias
+                        # MUSA: cached FP32 copies can be stale after a BF16 reload.
+                        a_log = self.A_log
+                        dt_bias = self.dt_bias
                     else:
                         a_log = self._gdn_A_log_f32()
                         dt_bias = self._gdn_dt_bias_f32()
+
                     mate_kwargs = {
                         "q": query,
                         "k": key,
@@ -685,7 +702,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 return True
             except Exception as e:
                 if self._musa_next_80b_decode:
-                    # The kernel may already have updated the shared state in place.
+                    # MUSA: retrying could update the same state twice.
                     raise
                 _log_once(
                     "warning",
