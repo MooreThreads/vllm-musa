@@ -237,7 +237,9 @@ def test_block32_moe_policy_is_triton_only_and_leaves_other_shapes() -> None:
     assert "for shape in _DSV41_TP8_BLOCK32_SHAPES" in policy
     dispatch = _function(FUSED_MOE, "_musa_fused_experts_impl_dispatch")
     assert "or has_triton_only_calibration(" in dispatch
-    assert "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS = 5" in FUSED_MOE.read_text(encoding="utf-8")
+    fused_moe = FUSED_MOE.read_text(encoding="utf-8")
+    assert "_FP8_BLOCK_MOE_GEMV_MAX_TOKENS = _env_int(" in fused_moe
+    assert '"VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 5' in fused_moe
 
 
 def test_prefill_indexer_scores_fp8_keys_before_the_fp32_fallback() -> None:
