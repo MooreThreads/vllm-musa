@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/models/qwen3_next.py
 
 Musa-Series: 02-models/vllm/model_executor/models/qwen3_next.py.patch
 ---
- vllm/model_executor/models/qwen3_next.py | 236 ++++++++++++++++++++++--
+ vllm/model_executor/models/qwen3_next.py | 236 +++++++++++++++++++++--
  1 file changed, 223 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/model_executor/models/qwen3_next.py b/vllm/model_executor/models/qwen3_next.py
 index ee5c05d0a4..bca802d18c 100644
 --- a/vllm/model_executor/models/qwen3_next.py
 +++ b/vllm/model_executor/models/qwen3_next.py
-@@ -9,6 +9,8 @@
+@@ -9,6 +9,8 @@ import torch
  from torch import nn
  from transformers import Qwen3NextConfig
  
@@ -21,7 +21,7 @@ index ee5c05d0a4..bca802d18c 100644
  from vllm.compilation.decorators import support_torch_compile
  from vllm.config import CacheConfig, ModelConfig, VllmConfig
  from vllm.distributed import (
-@@ -105,20 +107,16 @@
+@@ -105,20 +107,16 @@ def _should_replicate_misaligned_shared_expert(
  ) -> bool:
      if intermediate_size <= 0 or group_size is None:
          return False
@@ -42,7 +42,7 @@ index ee5c05d0a4..bca802d18c 100644
      raise ValueError(
          "The Quark OCP MX shared expert cannot be tensor-parallelized: "
          f"intermediate size {intermediate_size} with TP size {tp_size} "
-@@ -128,6 +126,17 @@
+@@ -128,6 +126,17 @@ def _should_replicate_misaligned_shared_expert(
      )
  
  
@@ -60,7 +60,7 @@ index ee5c05d0a4..bca802d18c 100644
  class Qwen3NextSparseMoeBlock(nn.Module):
      def __init__(
          self,
-@@ -220,9 +229,43 @@
+@@ -220,9 +229,43 @@ class Qwen3NextSparseMoeBlock(nn.Module):
                  prefix=f"{prefix}.shared_expert",
              )
  
@@ -105,7 +105,7 @@ index ee5c05d0a4..bca802d18c 100644
              ),
              gate=self.gate,
              num_experts=self.n_routed_experts,
-@@ -240,10 +283,17 @@
+@@ -240,10 +283,17 @@ class Qwen3NextSparseMoeBlock(nn.Module):
              fuse_shared_experts=self.is_fused_shared_expert_enabled,
              shared_expert_prefix=f"{prefix}.shared_expert",
              shared_expert_gate=self.shared_expert_gate
@@ -124,7 +124,7 @@ index ee5c05d0a4..bca802d18c 100644
      def forward(
          self,
          hidden_states: torch.Tensor,
-@@ -277,6 +327,23 @@
+@@ -277,6 +327,23 @@ class Qwen3NextSparseMoeBlock(nn.Module):
          return final_hidden_states.view(orig_shape)
  
  
@@ -148,7 +148,7 @@ index ee5c05d0a4..bca802d18c 100644
  class Qwen3NextAttention(nn.Module):
      def __init__(
          self,
-@@ -392,13 +459,60 @@
+@@ -392,13 +459,60 @@ class Qwen3NextAttention(nn.Module):
              and supports_dtype
              and (text_only or supports_mrope)
          )
@@ -211,7 +211,7 @@ index ee5c05d0a4..bca802d18c 100644
  
          Dispatches between the fused Triton kernel and the eager
          split + QK-RMSNorm + RoPE path. ``gate`` is ``None`` when output
-@@ -431,7 +545,97 @@
+@@ -431,7 +545,97 @@ class Qwen3NextAttention(nn.Module):
                      else None
                  ),
              )
@@ -310,7 +310,7 @@ index ee5c05d0a4..bca802d18c 100644
  
          if self.attn_output_gate:
              q_gate, k, v = qkv.split(
-@@ -453,7 +657,7 @@
+@@ -453,7 +657,7 @@ class Qwen3NextAttention(nn.Module):
              -1, self.num_kv_heads * self.head_dim
          )
          q, k = self.rotary_emb(positions, q, k)
@@ -319,7 +319,7 @@ index ee5c05d0a4..bca802d18c 100644
  
      def forward(
          self,
-@@ -461,10 +665,16 @@
+@@ -461,10 +665,16 @@ class Qwen3NextAttention(nn.Module):
          hidden_states: torch.Tensor,
      ) -> torch.Tensor:
          qkv, _ = self.qkv_proj(hidden_states)

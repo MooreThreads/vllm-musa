@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/fused_moe.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch
 ---
- vllm/model_executor/layers/fused_moe/fused_moe.py | 180 +++++++++++++++++++---
+ .../layers/fused_moe/fused_moe.py             | 180 +++++++++++++++---
  1 file changed, 156 insertions(+), 24 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/fused_moe.py b/vllm/model_executor/layers/fused_moe/fused_moe.py
-index e0610c878d2c584375b4539c4fd408763cb2b97d..ba64f6ec41288cd8471983ee1f57ab04e63fb1af 100644
+index e0610c878d..ba64f6ec41 100644
 --- a/vllm/model_executor/layers/fused_moe/fused_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/fused_moe.py
 @@ -14,6 +14,7 @@ import vllm.model_executor.layers.fused_moe.modular_kernel as mk

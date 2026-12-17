@@ -1,15 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Tue, 15 Dec 2026 00:00:00 +0000
-Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/quantization/utils/fp8_utils.py
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/quantization/utils/fp8_utils.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch
 ---
- .../layers/quantization/utils/fp8_utils.py         | 69 +++++++++++++++++++++-
+ .../layers/quantization/utils/fp8_utils.py    | 69 ++++++++++++++++++-
  1 file changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/quantization/utils/fp8_utils.py b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
-index 00f9e5b92eedb873244b0a77cc25ca67d889b827..b0af5f6b5f4b5b9824f457cbc3aecca61454abb0 100644
+index 00f9e5b92e..b0af5f6b5f 100644
 --- a/vllm/model_executor/layers/quantization/utils/fp8_utils.py
 +++ b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
 @@ -629,6 +629,32 @@ def _per_token_group_quant_fp8_colmajor(

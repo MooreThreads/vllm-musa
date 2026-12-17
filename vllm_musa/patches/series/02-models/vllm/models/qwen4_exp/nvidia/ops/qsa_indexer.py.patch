@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch
 ---
- .../qwen4_exp/nvidia/ops/qsa_indexer.py       | 42 ++++++++++++++++++-
- 1 file changed, 40 insertions(+), 2 deletions(-)
+ .../qwen4_exp/nvidia/ops/qsa_indexer.py       | 98 ++++++++++++++++++-
+ 1 file changed, 96 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-index 9b28ed6..dd7e050 100644
+index 9b28ed6dca..dd7e0506e4 100644
 --- a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 @@ -41,7 +41,9 @@ def _qsa_mqa_paged_uniform_kernel(
