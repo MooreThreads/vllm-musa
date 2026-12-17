@@ -200,3 +200,4 @@
 99-upstream/deepencoder-log2e-constexpr.patch
 99-upstream/sparse-mla-shardq.patch
 99-upstream/index-cache-dsv4.patch
+99-upstream/deepseek-moe-sp-layout.patch
