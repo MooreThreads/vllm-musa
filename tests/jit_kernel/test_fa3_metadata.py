@@ -29,7 +29,7 @@ def _make_builder(flash_attn):
     builder._sm_count_query_succeeded = True
     builder._use_qwen_single_request_scheduler_lookup = True
     builder._cu_seqlens_k_buffer = torch.zeros(9, dtype=torch.int32)
-    builder.scheduler_metadata = torch.full((33,), -1, dtype=torch.int32)
+    builder.scheduler_metadata = torch.full((41,), -1, dtype=torch.int32)
     builder.num_heads_q = 16
     builder.num_heads_kv = 8
     builder.headdim = 128
@@ -114,6 +114,7 @@ def test_qwen_fa3_scheduler_lookup_builder_direct_and_fallback(monkeypatch):
         scheduler_dst[0] = 2
         scheduler_dst[8] = 1
         scheduler_dst[12] = 8
+        scheduler_dst[17] = 1
         cu_seqlens_k.copy_(torch.tensor([0, 128], dtype=torch.int32))
         return True
 
@@ -152,6 +153,11 @@ def test_qwen_fa3_scheduler_lookup_builder_direct_and_fallback(monkeypatch):
         0,
         0,
         8,
+        0,
+        0,
+        0,
+        0,
+        1,
         0,
         0,
         0,
@@ -374,7 +380,7 @@ def test_qwen_fa3_scheduler_lookup_runtime_gate_fallback(monkeypatch, case):
 def test_qwen_single_request_fa3_scheduler_lookup_support_gate():
     seq_lens = torch.zeros(1, dtype=torch.int32)
     cu_seqlens_k = torch.zeros(2, dtype=torch.int32)
-    scheduler_dst = torch.zeros(17, dtype=torch.int32)
+    scheduler_dst = torch.zeros(21, dtype=torch.int32)
 
     assert fa3_metadata._supports_qwen_fa3_scheduler_geometry(4096, 16, 8, 128, 8)
     assert fa3_metadata._supports_qwen_fa3_scheduler_geometry(
@@ -496,8 +502,10 @@ def test_qwen_single_request_fa3_scheduler_lookup_values(
     )
     torch.musa.synchronize()
 
-    semantic_indices = [0, 4, 8, 12]
-    candidate_values = scheduler_dst[:16].cpu().tolist()
+    semantic_indices = [0, 4, 8, 12, 16, 17]
+    candidate_values = scheduler_dst[
+        : fa3_metadata.QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
+    ].cpu().tolist()
     reference_values = reference.cpu().tolist()
     assert [candidate_values[index] for index in semantic_indices] == [
         reference_values[index] for index in semantic_indices
@@ -507,5 +515,10 @@ def test_qwen_single_request_fa3_scheduler_lookup_values(
         for index, value in enumerate(candidate_values)
         if index not in semantic_indices
     )
-    assert torch.count_nonzero(scheduler_dst[16:]).item() == 0
+    assert (
+        torch.count_nonzero(
+            scheduler_dst[fa3_metadata.QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE :]
+        ).item()
+        == 0
+    )
     assert cu_seqlens_k.cpu().tolist() == [0, seq_len]

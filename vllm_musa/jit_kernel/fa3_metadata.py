@@ -8,7 +8,9 @@ import torch
 from vllm.triton_utils import tl, triton
 
 _BLOCK_SIZE = 256
-_SINGLE_REQUEST_SCHEDULER_SIZE = 16
+# MATE 0.2.9 stores four padded scheduler arrays (4 * 4 entries) and a
+# five-entry valid_m_blocks_prefix for batch size one.
+QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE = 21
 SUPPORTED_S5000_SM_COUNTS = frozenset({48, 56, 60, 64})
 _SUPPORTED_S5000_SM_COUNTS = SUPPORTED_S5000_SM_COUNTS
 _SUPPORTED_QWEN_GEOMETRIES = frozenset(
@@ -87,7 +89,7 @@ def _build_qwen_single_request_fa3_metadata_kernel(
     )
     scheduler_values = tl.zeros((BLOCK_SIZE,), dtype=tl.int32)
     scheduler_values = tl.where(offsets == 0, split_count, scheduler_values)
-    # The four batch-one fields start at 0, 4, 8 and 12 after b is rounded
+    # The four scheduler fields start at 0, 4, 8 and 12 after b is rounded
     # up to four. batch_table[0] is zero and is already covered by the fill.
     scheduler_values = tl.where(offsets == 8, 1, scheduler_values)
     scheduler_values = tl.where(
@@ -95,6 +97,10 @@ def _build_qwen_single_request_fa3_metadata_kernel(
         num_nheads_in_l2,
         scheduler_values,
     )
+    # MATE 0.2.9 appends valid_m_blocks_prefix after the four padded arrays.
+    # With one request containing one m-block, its two written values are
+    # [0, 1]; the rest of the padded prefix remains zero.
+    scheduler_values = tl.where(offsets == 17, 1, scheduler_values)
     tl.store(
         scheduler_dst_ptr + offsets,
         scheduler_values,
@@ -152,7 +158,8 @@ def supports_qwen_single_request_fa3_scheduler_lookup(
         and all(tensor.is_contiguous() for tensor in tensors)
         and seq_lens.numel() == 1
         and cu_seqlens_k.numel() == 2
-        and scheduler_dst.numel() >= _SINGLE_REQUEST_SCHEDULER_SIZE
+        and scheduler_dst.numel()
+        >= QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
     )
 
 
@@ -199,6 +206,7 @@ def try_build_qwen_single_request_fa3_metadata(
 
 
 __all__ = [
+    "QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE",
     "SUPPORTED_S5000_SM_COUNTS",
     "supports_qwen_single_request_fa3_scheduler_lookup",
     "try_build_qwen_single_request_fa3_metadata",
