@@ -44,21 +44,18 @@ The MUSA-converted FP8 checkpoint is available from
 - The FP8 checkpoint mounted at `/models/DeepSeek-V4.1-Flash-1017-FP8`, or an
   equivalent path substituted in both commands.
 - FlashMLA and `vllm-musa` installed in the environment.
+- `mooncake-transfer-engine-musa==0.3.14` installed in the environment.
+- An existing, absolute, writable SSD/NVMe directory with enough capacity for
+  the Mooncake offload tier.
 
 ## Single-node Mooncake store
 
 Run the following once on the TP8 node before starting vLLM. For a single-node
-deployment, the three IP variables can have the same value.
+deployment, the three IP variables can have the same value. The fenced blocks
+run in separate terminals, so each block exports the variables it uses.
 
 ```bash
 export MOONCAKE_MASTER_IP="<mooncake-master-address>"
-export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
-export VLLM_IP="<vllm-node-address>"
-export MOONCAKE_SSD_DIR="<existing-ssd-directory>"
-export MOONCAKE_OFFLOAD_STORAGE_BACKEND_DESCRIPTOR="bucket_storage_backend"
-export MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES=34359738368
-
-export MOONCAKE_OFFLOAD_FILE_STORAGE_PATH="${MOONCAKE_SSD_DIR}"
 
 mooncake_master \
   --port=50051 \
@@ -72,6 +69,13 @@ mooncake_master \
 In a second terminal on the same node, start the standalone store client:
 
 ```bash
+export MOONCAKE_MASTER_IP="<mooncake-master-address>"
+export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
+export MOONCAKE_SSD_DIR="<existing-ssd-directory>"
+export MOONCAKE_OFFLOAD_STORAGE_BACKEND_DESCRIPTOR="bucket_storage_backend"
+export MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES=34359738368
+export MOONCAKE_OFFLOAD_FILE_STORAGE_PATH="${MOONCAKE_SSD_DIR}"
+
 mooncake_client \
   --master_server_address="${MOONCAKE_MASTER_IP}:50051" \
   --metadata_server=P2PHANDSHAKE \
@@ -87,6 +91,10 @@ mooncake_client \
 Create `mooncake_config.json` in the directory from which vLLM will start:
 
 ```bash
+export MOONCAKE_MASTER_IP="<mooncake-master-address>"
+export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
+export VLLM_IP="<vllm-node-address>"
+
 cat > mooncake_config.json <<EOF
 {
   "mode": "standalone-store",
@@ -100,9 +108,6 @@ cat > mooncake_config.json <<EOF
 }
 EOF
 
-export MOONCAKE_CONFIG_PATH="${PWD}/mooncake_config.json"
-export MOONCAKE_PREFERRED_SEGMENT="${MOONCAKE_CLIENT_IP}:50053"
-export VLLM_HOST_IP="${VLLM_IP}"
 ```
 
 `MOONCAKE_SSD_DIR` is the local SSD/NVMe directory used by the Mooncake client
@@ -120,6 +125,14 @@ same server can write and read prefix KV blocks from the standalone store.
 ### DSpark Adaptive-5
 
 ```bash
+export MOONCAKE_MASTER_IP="<mooncake-master-address>"
+export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
+export VLLM_IP="<vllm-node-address>"
+export MOONCAKE_CONFIG_PATH="${PWD}/mooncake_config.json"
+export MOONCAKE_PREFERRED_SEGMENT="${MOONCAKE_CLIENT_IP}:50053"
+export VLLM_HOST_IP="${VLLM_IP}"
+export PYTHONHASHSEED=0
+
 vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --trust-remote-code \
   --tokenizer-mode deepseek_v41 \
@@ -148,6 +161,14 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
 ### DSpark Fixed-4
 
 ```bash
+export MOONCAKE_MASTER_IP="<mooncake-master-address>"
+export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
+export VLLM_IP="<vllm-node-address>"
+export MOONCAKE_CONFIG_PATH="${PWD}/mooncake_config.json"
+export MOONCAKE_PREFERRED_SEGMENT="${MOONCAKE_CLIENT_IP}:50053"
+export VLLM_HOST_IP="${VLLM_IP}"
+export PYTHONHASHSEED=0
+
 vllm serve /models/DeepSeek-V4.1-Flash-1017-FP8 \
   --trust-remote-code \
   --tokenizer-mode deepseek_v41 \
