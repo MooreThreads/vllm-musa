@@ -52,6 +52,16 @@ def test_mate_029_cohort_is_exactly_pinned() -> None:
         assert requirements.get(distribution) == version
 
 
+def test_mate_mega_exports_are_callable() -> None:
+    import mate
+    from mate import mega_moe
+
+    assert callable(mate.mega_gate)
+    assert callable(mate.mega_mhc)
+    assert callable(mega_moe.check_mega_moe_support)
+    assert isinstance(mega_moe.MEGA_MOE_TOKEN_ALIGNMENT, int)
+
+
 def test_image_verifier_reads_every_version_from_the_requirements() -> None:
     verifier = VERIFIER.read_text(encoding="utf-8")
     exact_gate = verifier.split("EXACT_VERSION_DISTS =", 1)[1].split(

@@ -130,6 +130,7 @@ def test_mate_dispatch_and_routing_order(adapter, monkeypatch):
     support = Mock(return_value=(True, "ok"))
     provider = SimpleNamespace(
         MEGA_MOE_TOKEN_ALIGNMENT=256,
+        MEGA_MOE_SUPPORTED_ACTIVATIONS=("swiglu", "situ"),
         check_mega_moe_support=support,
         get_symm_buffer_for_mega_moe=symm_alloc,
         transform_weights_for_mega_moe=Mock(
@@ -254,6 +255,7 @@ def test_mate_dispatch_and_routing_order(adapter, monkeypatch):
 def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch):
     provider = SimpleNamespace(
         MEGA_MOE_TOKEN_ALIGNMENT=256,
+        MEGA_MOE_SUPPORTED_ACTIVATIONS=("swiglu", "situ"),
         check_mega_moe_support=Mock(return_value=(True, "ok")),
     )
     monkeypatch.setitem(sys.modules, "mate.mega_moe", provider)

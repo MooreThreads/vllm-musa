@@ -38,7 +38,6 @@ _E2M1_LUT_VALUES = (
     -4.0,
     -6.0,
 )
-_SUPPORTED_ACTIVATIONS = ("swiglu", "situ")
 _ACTIVATION_ALIASES = {"silu": "swiglu"}
 
 
@@ -96,12 +95,14 @@ def _is_16byte_aligned(tensor: torch.Tensor) -> bool:
 def _normalize_activation(activation: str | None) -> str:
     if activation is None:
         return "swiglu"
+    from mate.mega_moe import MEGA_MOE_SUPPORTED_ACTIVATIONS
+
     key = activation.strip().lower()
     normalized = _ACTIVATION_ALIASES.get(key, key)
-    if normalized not in _SUPPORTED_ACTIVATIONS:
+    if normalized not in MEGA_MOE_SUPPORTED_ACTIVATIONS:
         raise ValueError(
             f"Unsupported MATE MegaMoE activation {activation!r}; "
-            f"expected one of {_SUPPORTED_ACTIVATIONS}."
+            f"expected one of {MEGA_MOE_SUPPORTED_ACTIVATIONS}."
         )
     return normalized
 
