@@ -42,6 +42,7 @@ from vllm_musa.optimization_contract import (
     matches_qwen35_moe_bf16_decode_gemv_layer,
     matches_qwen35_moe_bf16_prefill_layer,
     qwen4_deepgemm_prefill_min_tokens,
+    qwen4_fused_moe_gemv_allowed,
 )
 
 logger = init_logger(__name__)
@@ -2589,8 +2590,15 @@ def _musa_fused_experts_impl_dispatch(
             # The calibrated GEMV sweeps use router weights after the expert
             # projection.  Fail closed for the alternate input-weighting
             # contract until it has its own exact policy key and evidence.
+            qwen4_gemv_allowed = w1.dim() != 3 or qwen4_fused_moe_gemv_allowed(
+                hidden_size=w1.shape[2],
+                intermediate_size=w1.shape[1] // 2,
+                block_shape=block_shape,
+                musa_optimization_features=musa_optimization_features,
+            )
             can_use_gemv = (
-                not apply_router_weight_on_input
+                qwen4_gemv_allowed
+                and not apply_router_weight_on_input
                 and _can_use_musa_native_fp8_moe_gemv(
                     hidden_states=hidden_states,
                     w1=w1,

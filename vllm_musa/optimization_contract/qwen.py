@@ -83,12 +83,12 @@ _QWEN35_36_MODEL_TYPES = frozenset(
 # symbolic model decision remains in OptimizationFeature; this mask only lets a
 # graph-static call carry the already-resolved contract into the MUSA dispatcher.
 
-# Local routed-expert shapes measured for Qwen4-Exp/Qwen3.8-Flash-Next.
-# Keep the layout facts here with the model contract instead of the generic MoE
-# dispatcher.
+# Local routed-expert shapes eligible for Qwen4 MoE GEMV. Qwen4-35B-A3B TP1
+# (2048, 512, 128) is paused: dynamic decode batches can stall in both the
+# native block-scaled path and calibrated dispatch-policy GEMV on MP64.
+_QWEN4_PAUSED_FUSED_MOE_GEMV_SHAPES = frozenset({(2048, 512, 128)})
 _QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES = frozenset(
     {
-        (2048, 512, 128),
         (2560, 128, 128),
         (2560, 160, 32),
         (2560, 320, 64),
@@ -126,6 +126,31 @@ def matches_qwen4_fp8_block_moe_gemv_shape(
         & FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
         and (hidden_size, intermediate_size, block_size)
         in _QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES
+    )
+
+
+def qwen4_fused_moe_gemv_allowed(
+    *,
+    hidden_size: int,
+    intermediate_size: int,
+    block_shape: list[int] | None,
+    musa_optimization_features: int,
+) -> bool:
+    """Gate all Qwen4 calibrated GEMV dispatches on the resolved contract."""
+
+    if not (
+        musa_optimization_features
+        & FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
+    ):
+        return True
+    if (
+        block_shape is None
+        or len(block_shape) != 2
+        or block_shape[0] != block_shape[1]
+    ):
+        return True
+    return (hidden_size, intermediate_size, block_shape[0]) not in (
+        _QWEN4_PAUSED_FUSED_MOE_GEMV_SHAPES
     )
 
 

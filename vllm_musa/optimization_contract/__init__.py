@@ -14,6 +14,7 @@ from .qwen import (
     matches_qwen35_moe_bf16_decode_gemv_layer,
     matches_qwen35_moe_bf16_prefill_layer,
     qwen4_deepgemm_prefill_min_tokens,
+    qwen4_fused_moe_gemv_allowed,
 )
 from .resolver import (
     bind_optimization_contract,
@@ -48,6 +49,7 @@ __all__ = [
     "matches_qwen35_moe_bf16_prefill_layer",
     "matches_qwen4_fp8_block_moe_gemv_shape",
     "qwen4_deepgemm_prefill_min_tokens",
+    "qwen4_fused_moe_gemv_allowed",
     "prefers_optimization",
     "prefers_feature",
     "resolve_optimization_contract",

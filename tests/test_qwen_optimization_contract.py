@@ -10,6 +10,7 @@ from vllm_musa.optimization_contract import (
     fused_moe_optimization_features,
     matches_qwen4_fp8_block_moe_gemv_shape,
     qwen4_deepgemm_prefill_min_tokens,
+    qwen4_fused_moe_gemv_allowed,
     resolve_optimization_contract,
 )
 
@@ -253,7 +254,8 @@ def test_qwen4_fp8_moe_features_gate_shape_predicates() -> None:
     )
     features = fused_moe_optimization_features(qwen4)
 
-    assert matches_qwen4_fp8_block_moe_gemv_shape(
+    # The TP1 shape must stay off after its dynamic-decode hang on MP64.
+    assert not matches_qwen4_fp8_block_moe_gemv_shape(
         hidden_size=2048,
         intermediate_size=512,
         block_size=128,
@@ -264,6 +266,30 @@ def test_qwen4_fp8_moe_features_gate_shape_predicates() -> None:
         intermediate_size=512,
         block_size=128,
         musa_optimization_features=0,
+    )
+    assert matches_qwen4_fp8_block_moe_gemv_shape(
+        hidden_size=2560,
+        intermediate_size=128,
+        block_size=128,
+        musa_optimization_features=features,
+    )
+    assert not qwen4_fused_moe_gemv_allowed(
+        hidden_size=2048,
+        intermediate_size=512,
+        block_shape=[128, 128],
+        musa_optimization_features=features,
+    )
+    assert qwen4_fused_moe_gemv_allowed(
+        hidden_size=2048,
+        intermediate_size=512,
+        block_shape=[128, 128],
+        musa_optimization_features=0,
+    )
+    assert qwen4_fused_moe_gemv_allowed(
+        hidden_size=2560,
+        intermediate_size=128,
+        block_shape=[128, 128],
+        musa_optimization_features=features,
     )
     assert (
         qwen4_deepgemm_prefill_min_tokens(

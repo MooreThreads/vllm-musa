@@ -227,19 +227,22 @@ def _set_native_gates(monkeypatch, fused_moe) -> None:
 def test_native_gate_matches_actual_shapes_across_token_counts(monkeypatch) -> None:
     fused_moe = _import_fused_moe()
     _set_native_gates(monkeypatch, fused_moe)
+    blocked_native = {"qwen4_tp1", "qwen4_tp1_folded"}
     for name, shape in ACTUAL_SHAPES.items():
         block = shape[-1]
         block_shape = [block, block]
         max_tokens = NATIVE_MAX_TOKENS.get(block, DEFAULT_MAX_TOKENS)
+        native_supported = name not in blocked_native
         for tokens in TOKENS:
             tensors = _meta_tensors(shape, tokens)
-            assert _scaled_supported(fused_moe, tensors, block_shape) is True, (
+            assert _scaled_supported(fused_moe, tensors, block_shape) is native_supported, (
                 name,
                 tokens,
             )
             result = _can_use(fused_moe, tensors, block_shape)
             assert type(result) is bool, (name, tokens)
-            assert result is (tokens <= max_tokens), (name, tokens, max_tokens)
+            expected = tokens <= max_tokens if native_supported else False
+            assert result is expected, (name, tokens, max_tokens)
 
 
 def test_legacy_fp8_block_gemv_max_tokens_override_remains(monkeypatch) -> None:
@@ -266,16 +269,18 @@ def test_legacy_fp8_block_gemv_max_tokens_override_remains(monkeypatch) -> None:
 def test_native_scaled_gate_requires_qwen_contract_feature(monkeypatch) -> None:
     fused_moe = _import_fused_moe()
     _set_native_gates(monkeypatch, fused_moe)
-    for name in ("qwen4_tp1", "qwen38_tp8"):
+    for name in ("qwen4_tp1", "qwen4_tp1_folded"):
         tensors = _meta_tensors(ACTUAL_SHAPES[name], 1)
-        block_shape = [128, 128]
-        assert not _scaled_supported(
-            fused_moe,
-            tensors,
-            block_shape,
-            musa_optimization_features=0,
-        ), name
-        assert _scaled_supported(fused_moe, tensors, block_shape), name
+        assert not _scaled_supported(fused_moe, tensors, [128, 128]), name
+    tensors = _meta_tensors(ACTUAL_SHAPES["qwen38_tp8"], 1)
+    block_shape = [128, 128]
+    assert not _scaled_supported(
+        fused_moe,
+        tensors,
+        block_shape,
+        musa_optimization_features=0,
+    )
+    assert _scaled_supported(fused_moe, tensors, block_shape)
 
 
 def test_native_gate_unsupported_shape_keeps_measured_triton_fallback(
@@ -326,6 +331,9 @@ def test_native_gate_fails_closed_for_unmeasured_block_128_shape(monkeypatch) ->
 def test_native_gate_rejects_invalid_inputs(monkeypatch) -> None:
     fused_moe = _import_fused_moe()
     _set_native_gates(monkeypatch, fused_moe)
+    monkeypatch.setattr(
+        fused_moe, "matches_qwen4_fp8_block_moe_gemv_shape", lambda **kwargs: True
+    )
     base = _meta_tensors(ACTUAL_SHAPES["qwen4_tp1"], 4)
     block_shape = [128, 128]
 
@@ -482,6 +490,9 @@ def test_native_gate_rejects_invalid_inputs(monkeypatch) -> None:
 def test_can_use_gate_feature_flags_fail_closed(monkeypatch) -> None:
     fused_moe = _import_fused_moe()
     _set_native_gates(monkeypatch, fused_moe)
+    monkeypatch.setattr(
+        fused_moe, "matches_qwen4_fp8_block_moe_gemv_shape", lambda **kwargs: True
+    )
     base = _meta_tensors(ACTUAL_SHAPES["qwen4_tp1"], 4)
     block_shape = [128, 128]
     assert _can_use(fused_moe, base, block_shape) is True
