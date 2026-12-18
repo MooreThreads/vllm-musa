@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Checks for the MUSA QSA top-k dispatch."""
 
+from pathlib import Path
+
 import pytest
 import torch
 from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer
@@ -30,6 +32,23 @@ def test_musa_topk_handles_empty_batch(monkeypatch):
     out = torch.empty((0, 5), dtype=torch.int32)
     qsa_indexer._topk(logits, visible, 20, 4, out, torch.empty(0))
     assert out.shape == (0, 5)
+
+
+def test_musa_fast_topk_initializes_shared_selection_state():
+    source_path = (
+        Path(__file__).resolve().parents[1]
+        / "vllm_musa/jit_kernel/csrc/topk/qsa_fast_topk.mu"
+    )
+    source = source_path.read_text()
+
+    assert "s_counter = 0;" in source
+    assert "s_threshold_bin_id = 0;" in source
+    assert "s_num_input[0] = 0;" in source
+    assert "s_num_input[1] = 0;" in source
+    assert "s_last_remain = 0;" in source
+    assert "s_topk = kTopK;" in source
+    assert "warp_scan_select(" in source
+    assert "struct SharedState" not in source
 
 
 @pytest.mark.skipif(not torch.musa.is_available(), reason="MUSA required")
