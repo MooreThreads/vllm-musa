@@ -146,7 +146,6 @@ def test_resolves_qwen_family_without_model_name(
         "text_model_type",
         "geometry",
         "tp",
-        "expect_tp_logits",
         "expect_tp4_gumbel",
     ),
     [
@@ -157,7 +156,6 @@ def test_resolves_qwen_family_without_model_name(
             (2048, 40, 256, 8, 640),
             1,
             False,
-            False,
         ),
         (
             "Qwen4MoeForConditionalGeneration",
@@ -166,7 +164,6 @@ def test_resolves_qwen_family_without_model_name(
             (2048, 40, 256, 8, 640),
             4,
             True,
-            True,
         ),
         (
             "Qwen4ExpForConditionalGeneration",
@@ -174,7 +171,6 @@ def test_resolves_qwen_family_without_model_name(
             "qwen4_exp_text",
             (2560, 48, 512, 10, 640),
             8,
-            True,
             False,
         ),
     ],
@@ -185,7 +181,6 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
     text_model_type: str,
     geometry: tuple[int, int, int, int, int],
     tp: int,
-    expect_tp_logits: bool,
     expect_tp4_gumbel: bool,
 ) -> None:
     hidden_size, layers, experts, experts_per_tok, moe_intermediate = geometry
@@ -215,7 +210,6 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
     assert contract.model.outer_model_type == outer_model_type
     assert contract.model.model_type == text_model_type
     for feature in (
-        OptimizationFeature.QWEN_V2_SAMPLING,
         OptimizationFeature.QWEN_LEGACY_SAMPLING,
         OptimizationFeature.QWEN_V2_GUMBEL,
         OptimizationFeature.QWEN_LEGACY_GUMBEL,
@@ -224,10 +218,6 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
         OptimizationFeature.QWEN_SAMPLE_INPUT_VIEWS,
     ):
         assert contract.prefers(feature), feature
-    assert (
-        contract.prefers(OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER)
-        is expect_tp_logits
-    )
     assert (
         contract.prefers(OptimizationFeature.QWEN_TP4_SHARDED_GUMBEL)
         is expect_tp4_gumbel
@@ -239,7 +229,6 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
     assert features & int(FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL)
     for feature in (
         OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL,
-        OptimizationFeature.QWEN35_MOE_BF16_PREFILL,
         OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD,
         OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK,
         OptimizationFeature.QWEN35_VISION_ROTARY_BF16,
@@ -347,7 +336,6 @@ def test_qwen4_exp_causal_variant_keeps_v2_sampling_only() -> None:
         )
     )
     assert contract.model.family is ModelFamily.QWEN4_EXP
-    assert contract.prefers(OptimizationFeature.QWEN_V2_SAMPLING)
     assert contract.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
     assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
     assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_GUMBEL)

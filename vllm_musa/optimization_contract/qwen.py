@@ -472,12 +472,6 @@ def resolve_qwen_contract(
             )
         if OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred:
             preferred.add(OptimizationFeature.QWEN_LEGACY_GUMBEL)
-            if (
-                model.family is not ModelFamily.QWEN4_EXP
-                or execution.tensor_parallel_size > 1
-            ):
-                # Qwen4-Exp has no vocabulary shard to gather at TP1.
-                preferred.add(OptimizationFeature.QWEN_TP_LOGITS_IPC_GATHER)
         if (
             OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred
             and execution.tensor_parallel_size == 4

@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **187 patches** (+ **5 upstream entries** in `99-upstream/`)
+Currently **188 patches** (+ **5 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -19,7 +19,7 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (74 single-file patches): shared operator and subsystem
+- `01-components/` (75 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (46 single-file patches): model-family adaptations mirroring
