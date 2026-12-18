@@ -143,11 +143,7 @@ def qwen4_fused_moe_gemv_allowed(
         & FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
     ):
         return True
-    if (
-        block_shape is None
-        or len(block_shape) != 2
-        or block_shape[0] != block_shape[1]
-    ):
+    if block_shape is None or len(block_shape) != 2 or block_shape[0] != block_shape[1]:
         return True
     return (hidden_size, intermediate_size, block_shape[0]) not in (
         _QWEN4_PAUSED_FUSED_MOE_GEMV_SHAPES

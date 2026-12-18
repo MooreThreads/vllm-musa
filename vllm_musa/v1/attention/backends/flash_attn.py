@@ -46,6 +46,8 @@ from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheSpec
 
 from vllm_musa.jit_kernel.fa3_metadata import (
     QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE,
+)
+from vllm_musa.jit_kernel.fa3_metadata import (
     SUPPORTED_S5000_SM_COUNTS as _SUPPORTED_S5000_FA3_SM_COUNTS,
 )
 from vllm_musa.optimization_contract import (

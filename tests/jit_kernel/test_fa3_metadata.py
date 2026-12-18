@@ -503,9 +503,11 @@ def test_qwen_single_request_fa3_scheduler_lookup_values(
     torch.musa.synchronize()
 
     semantic_indices = [0, 4, 8, 12, 16, 17]
-    candidate_values = scheduler_dst[
-        : fa3_metadata.QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
-    ].cpu().tolist()
+    candidate_values = (
+        scheduler_dst[: fa3_metadata.QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE]
+        .cpu()
+        .tolist()
+    )
     reference_values = reference.cpu().tolist()
     assert [candidate_values[index] for index in semantic_indices] == [
         reference_values[index] for index in semantic_indices

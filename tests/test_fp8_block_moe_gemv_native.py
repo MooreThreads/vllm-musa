@@ -235,7 +235,9 @@ def test_native_gate_matches_actual_shapes_across_token_counts(monkeypatch) -> N
         native_supported = name not in blocked_native
         for tokens in TOKENS:
             tensors = _meta_tensors(shape, tokens)
-            assert _scaled_supported(fused_moe, tensors, block_shape) is native_supported, (
+            assert (
+                _scaled_supported(fused_moe, tensors, block_shape) is native_supported
+            ), (
                 name,
                 tokens,
             )

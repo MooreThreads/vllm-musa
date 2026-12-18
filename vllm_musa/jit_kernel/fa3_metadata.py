@@ -158,8 +158,7 @@ def supports_qwen_single_request_fa3_scheduler_lookup(
         and all(tensor.is_contiguous() for tensor in tensors)
         and seq_lens.numel() == 1
         and cu_seqlens_k.numel() == 2
-        and scheduler_dst.numel()
-        >= QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
+        and scheduler_dst.numel() >= QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
     )
 
 
