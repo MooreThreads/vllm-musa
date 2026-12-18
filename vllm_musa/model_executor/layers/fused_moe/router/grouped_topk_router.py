@@ -94,8 +94,7 @@ def _musa_jit_fused_topk(
         scoring_func == "softmax"
         and renormalize
         and correction_bias is None
-        and gating_output.shape[1] == 257
-        and topk == 8
+        and (gating_output.shape[1], topk) in ((257, 8), (513, 10))
         and num_fused_shared_experts == 1
     ):
         return None

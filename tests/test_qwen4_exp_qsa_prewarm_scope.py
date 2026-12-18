@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The split-k scratch is only reserved for sizes capture can replay."""
+"""TileLang prewarm only compiles the sparse prefill kernel."""
 
 import sys
 import types
@@ -53,21 +53,10 @@ def _config(capture_sizes, max_num_seqs: int = 256) -> SimpleNamespace:
     )
 
 
-def test_triton_decode_reserves_no_scratch(monkeypatch, prewarm):
-    monkeypatch.delenv("VLLM_MUSA_QSA_TILELANG_DECODE", raising=False)
-
+def test_prewarm_compiles_prefill_only(prewarm):
     Qwen4ExpQSAAttention._musa_prewarm_qsa_tilelang(
         _layer(), _config([1, 2, 4, 8, 16, 24, 32])
     )
 
     assert len(prewarm.calls) == 1
-    assert prewarm.calls[0][1]["decode_rows"] == ()
-
-
-def test_tilelang_decode_reserves_capture_sizes_only(monkeypatch, prewarm):
-    monkeypatch.setenv("VLLM_MUSA_QSA_TILELANG_DECODE", "1")
-
-    Qwen4ExpQSAAttention._musa_prewarm_qsa_tilelang(_layer(), _config([8, 1, 32]))
-
-    assert len(prewarm.calls) == 1
-    assert prewarm.calls[0][1]["decode_rows"] == (1, 8, 32)
+    assert prewarm.calls[0][1] == {}

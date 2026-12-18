@@ -268,6 +268,79 @@ def _make_musa_scaled_fp8_quant(
     return musa_scaled_fp8_quant
 
 
+def _make_musa_silu_and_mul_per_block_quant(
+    original: Callable,
+) -> Callable:
+    """Route prefill-scale SiLU+Mul FP8 group quant to the fast MUSA JIT path."""
+
+    def musa_silu_and_mul_per_block_quant(
+        input: torch.Tensor,
+        group_size: int,
+        quant_dtype: torch.dtype,
+        scale_ub: torch.Tensor | None = None,
+        is_scale_transposed: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if (
+            scale_ub is not None
+            or is_scale_transposed
+            or input.ndim != 2
+            or input.shape[-1] % 2 != 0
+            or not input.is_contiguous()
+            or group_size not in (32, 64, 128)
+            or quant_dtype != torch.float8_e4m3fn
+            or input.dtype not in (torch.bfloat16, torch.float16)
+        ):
+            return original(
+                input,
+                group_size,
+                quant_dtype,
+                scale_ub=scale_ub,
+                is_scale_transposed=is_scale_transposed,
+            )
+
+        hidden_size = input.shape[-1] // 2
+        if hidden_size % group_size != 0 or input.numel() < (1 << 20):
+            return original(
+                input,
+                group_size,
+                quant_dtype,
+                scale_ub=scale_ub,
+                is_scale_transposed=is_scale_transposed,
+            )
+
+        tokens = input.shape[0]
+        output = torch.empty(
+            (tokens, hidden_size), device=input.device, dtype=quant_dtype
+        )
+        scales = torch.empty(
+            (tokens, hidden_size // group_size),
+            device=input.device,
+            dtype=torch.float32,
+        )
+
+        from vllm.model_executor.layers.quantization.utils.quant_utils import (
+            get_fp8_min_max,
+        )
+
+        from vllm_musa.jit_kernel.csrc.quant import per_token_group_quant_8bit
+
+        fp8_min, fp8_max = get_fp8_min_max()
+        per_token_group_quant_8bit(
+            input,
+            output,
+            scales,
+            group_size=int(group_size),
+            eps=1e-10,
+            min_8bit=fp8_min,
+            max_8bit=fp8_max,
+            fuse_silu_and_mul=True,
+        )
+        return output, scales
+
+    musa_silu_and_mul_per_block_quant._musa_fast_group_quant = True
+    return musa_silu_and_mul_per_block_quant
+
+
 def apply() -> bool | None:
     try:
         from vllm import _custom_ops as vllm_custom_ops
@@ -287,3 +360,9 @@ def apply() -> bool | None:
     current = getattr(vllm_custom_ops, "scaled_fp8_quant", None)
     if current is not None and not getattr(current, "_musa_static_fp8_fallback", False):
         vllm_custom_ops.scaled_fp8_quant = _make_musa_scaled_fp8_quant(current)
+
+    current = getattr(vllm_custom_ops, "silu_and_mul_per_block_quant", None)
+    if current is not None and not getattr(current, "_musa_fast_group_quant", False):
+        vllm_custom_ops.silu_and_mul_per_block_quant = (
+            _make_musa_silu_and_mul_per_block_quant(current)
+        )
