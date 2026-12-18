@@ -13,7 +13,8 @@ from vllm_musa.v1.sample.uniform_sample_counts import (
 
 
 class FakeEvent:
-    def __init__(self) -> None:
+    def __init__(self, *, blocking: bool) -> None:
+        assert blocking
         self.recorded = False
         self.synchronized = False
 
@@ -42,11 +43,12 @@ class FakeCopyStream:
 
 def make_output(counts) -> tuple[SimpleNamespace, SimpleNamespace]:
     return (
-        SimpleNamespace(prompt_logprobs_dict={}),
+        SimpleNamespace(prompt_logprobs_dict={}, prompt_token_id_logprobs_dict={}),
         SimpleNamespace(
             sampled_token_ids=object(),
             logprobs_tensors=None,
             num_nans=None,
+            sampling_mask_tensors=None,
             num_sampled_tokens=counts,
         ),
     )
@@ -62,7 +64,7 @@ def test_async_output_skips_only_tagged_uniform_count_copy(monkeypatch) -> None:
         return sampled_host if len(calls) % 2 == 1 else fallback_host
 
     monkeypatch.setattr(async_utils, "stream", fake_stream)
-    monkeypatch.setattr(async_utils.torch.cuda, "Event", FakeEvent)
+    monkeypatch.setattr(async_utils.torch, "Event", FakeEvent)
     monkeypatch.setattr(async_utils, "async_copy_to_np", fake_copy)
 
     tagged_counts = SimpleNamespace()
@@ -71,7 +73,13 @@ def test_async_output_skips_only_tagged_uniform_count_copy(monkeypatch) -> None:
     model_output, sampler_output = make_output(tagged_counts)
     tagged_stream = FakeCopyStream()
     tagged = async_utils.AsyncOutput(
-        model_output, sampler_output, tagged_counts, object(), tagged_stream
+        model_output,
+        sampler_output,
+        tagged_counts,
+        object(),
+        tagged_stream,
+        check_ep_fault=False,
+        pending_aux_output=None,
     )
     assert len(calls) == 1
     assert tagged.num_sampled_tokens_np is cached_host
@@ -85,7 +93,13 @@ def test_async_output_skips_only_tagged_uniform_count_copy(monkeypatch) -> None:
     model_output, sampler_output = make_output(fallback_counts)
     fallback_stream = FakeCopyStream()
     fallback = async_utils.AsyncOutput(
-        model_output, sampler_output, fallback_counts, object(), fallback_stream
+        model_output,
+        sampler_output,
+        fallback_counts,
+        object(),
+        fallback_stream,
+        check_ep_fault=False,
+        pending_aux_output=None,
     )
     assert len(calls) == 2
     assert fallback.num_sampled_tokens_np is fallback_host

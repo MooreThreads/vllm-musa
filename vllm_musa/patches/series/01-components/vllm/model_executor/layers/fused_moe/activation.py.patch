@@ -10,7 +10,7 @@ Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/activation.py.pa
  1 file changed, 6 insertions(+)
 
 diff --git a/vllm/model_executor/layers/fused_moe/activation.py b/vllm/model_executor/layers/fused_moe/activation.py
-index 46a9bd1b4c..ff40f3f599 100644
+index 6151c4aed1..fb8c480bcb 100644
 --- a/vllm/model_executor/layers/fused_moe/activation.py
 +++ b/vllm/model_executor/layers/fused_moe/activation.py
 @@ -352,6 +352,12 @@ def apply_moe_activation(

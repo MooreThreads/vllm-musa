@@ -1,18 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
-Subject: [PATCH] MUSA: adapt csrc/moe/topk_softplus_sqrt_kernels.cu
+Subject: [PATCH] MUSA: adapt csrc/moe/topk_softplus_sqrt_kernels.cuh
 
-Musa-Series: 00-foundation/csrc/moe/topk_softplus_sqrt_kernels.cu.patch
+Musa-Series: 00-foundation/csrc/moe/topk_softplus_sqrt_kernels.cuh.patch
 ---
- csrc/moe/topk_softplus_sqrt_kernels.cu | 15 +++++++++++++++
+ csrc/moe/topk_softplus_sqrt_kernels.cuh | 15 +++++++++++++++
  1 file changed, 15 insertions(+)
 
-diff --git a/csrc/moe/topk_softplus_sqrt_kernels.cu b/csrc/moe/topk_softplus_sqrt_kernels.cu
-index 237f76334a..e935c7d3ad 100644
---- a/csrc/moe/topk_softplus_sqrt_kernels.cu
-+++ b/csrc/moe/topk_softplus_sqrt_kernels.cu
-@@ -352,6 +352,20 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
+diff --git a/csrc/moe/topk_softplus_sqrt_kernels.cuh b/csrc/moe/topk_softplus_sqrt_kernels.cuh
+index 6fca4c0f28..139ee5fb33 100644
+--- a/csrc/moe/topk_softplus_sqrt_kernels.cuh
++++ b/csrc/moe/topk_softplus_sqrt_kernels.cuh
+@@ -358,6 +358,20 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
      for (int ii = 0; ii < VPT; ++ii) {
        row_chunk[ii] = 0.f;
      }
@@ -33,7 +33,7 @@ index 237f76334a..e935c7d3ad 100644
    } else if constexpr (std::is_same_v<InputType, float>) {
      using VecType = AlignedArray<float, ELTS_PER_LDG>;
      VecType* row_chunk_vec_ptr = reinterpret_cast<VecType*>(&row_chunk);
-@@ -409,6 +423,7 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
+@@ -415,6 +429,7 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
        }
      }
    }

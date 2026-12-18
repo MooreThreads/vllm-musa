@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/logits_processor.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/logits_processor.py.patch
 ---
- .../model_executor/layers/logits_processor.py | 92 ++++++++++++++++++-
- 1 file changed, 89 insertions(+), 3 deletions(-)
+ .../model_executor/layers/logits_processor.py | 73 ++++++++++++++++++-
+ 1 file changed, 72 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
-index 04541212fe..c74958b650 100644
+index 4be952a4d7..3fb941a4ce 100644
 --- a/vllm/model_executor/layers/logits_processor.py
 +++ b/vllm/model_executor/layers/logits_processor.py
 @@ -10,7 +10,10 @@ import torch.nn.functional as F
@@ -23,11 +23,10 @@ index 04541212fe..c74958b650 100644
      tensor_model_parallel_gather,
  )
  from vllm.logger import init_logger
-@@ -119,15 +122,90 @@ class LogitsProcessor(PluggableLayer):
+@@ -123,15 +126,83 @@ class LogitsProcessor(PluggableLayer):
                  logits *= self.scale
          return logits
  
--    def _gather_logits(self, logits: torch.Tensor) -> torch.Tensor:
 +    def _use_musa_logits_all_reduce(self) -> bool:
 +        is_musa = getattr(current_platform, "is_musa", None)
 +        return callable(is_musa) and is_musa()
@@ -35,7 +34,6 @@ index 04541212fe..c74958b650 100644
 +    def _musa_all_reduce_logits(
 +        self,
 +        logits: torch.Tensor,
-+        lm_head: VocabParallelEmbedding,
 +        output_dtype: torch.dtype | None = None,
 +    ) -> torch.Tensor:
 +        """Rebuild all-gathered logits with MUSA IPC or all-reduce fallback."""
@@ -85,11 +83,7 @@ index 04541212fe..c74958b650 100644
 +        full_logits.narrow(-1, shard_size * tp_rank, shard_size).copy_(logits)
 +        return tensor_model_parallel_all_reduce(full_logits)
 +
-+    def _gather_logits(
-+        self,
-+        logits: torch.Tensor,
-+        lm_head: VocabParallelEmbedding,
-+    ) -> torch.Tensor:
+     def _gather_logits(self, logits: torch.Tensor) -> torch.Tensor:
          """gather/all-gather the logits tensor across model parallel group."""
 +        if getattr(self, "_musa_skip_tp_gather", False):
 +            return logits
@@ -108,35 +102,9 @@ index 04541212fe..c74958b650 100644
 +                    if self.scale == 1.0 and self.soft_cap is None
 +                    else None
 +                )
-+                logits = self._musa_all_reduce_logits(
-+                    logits, lm_head, output_dtype=output_dtype
-+                )
++                logits = self._musa_all_reduce_logits(logits, output_dtype=output_dtype)
 +            else:
 +                logits = tensor_model_parallel_all_gather(logits)
          else:
              # None may be returned for rank > 0
              logits = tensor_model_parallel_gather(logits)
-@@ -191,7 +269,7 @@ class LogitsProcessor(PluggableLayer):
- 
-         # Gather logits for TP
-         if lm_head.tp_size > 1:
--            logits = self._gather_logits(logits)
-+            logits = self._gather_logits(logits, lm_head)
- 
-         # Remove paddings in vocab (if any).
-         if logits is not None:
-@@ -223,6 +301,14 @@ class LogitsProcessor(PluggableLayer):
-         if self.scale != 1.0:
-             logits = logits * self.scale
- 
-+        if self._use_musa_logits_all_reduce() and tp_size > 1:
-+            # MTP proposer top-token selection only needs the global argmax.
-+            # Reconstructing logits through all-reduce avoids all_gather of
-+            # rank-local (value, index) pairs on MUSA.
-+            logits = self._musa_all_reduce_logits(logits, lm_head)
-+            logits = logits[..., : self.org_vocab_size]
-+            return logits.argmax(dim=-1).to(torch.int64)
-+
-         # Mask out padding entries beyond org_vocab_size on this shard.
-         num_pad = lm_head.shard_indices.num_org_vocab_padding
-         if num_pad > 0:

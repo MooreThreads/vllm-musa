@@ -4,11 +4,10 @@
 
 from pathlib import Path
 
-from tests._series_test_utils import patch_section, series_patch_files
+from tests._series_test_utils import series_patch_files
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
-REJECTION_PATCH = SERIES / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
 MODEL_RUNNER_PATCH = SERIES / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
 MRV2_REJECTION_PATCH = (
     SERIES
@@ -27,10 +26,6 @@ FINAL_REJECTION = (
 )
 
 
-def _series_patch(_number: int) -> str:
-    return MRV2_REJECTION_PATCH.read_text()
-
-
 def test_sampled_spec_decode_has_no_environment_guard() -> None:
     patch_sources = "\n".join(path.read_text() for path in series_patch_files(SERIES))
 
@@ -38,23 +33,40 @@ def test_sampled_spec_decode_has_no_environment_guard() -> None:
     assert "_musa_sample_first_target_token" not in patch_sources
 
 
-def test_rejection_sampler_keeps_musa_random_kernel_compatibility() -> None:
-    source = patch_section(
-        REJECTION_PATCH.read_text(), "vllm/v1/sample/rejection_sampler.py"
+def test_musa_placeholder_tensors_do_not_enable_optional_features() -> None:
+    source = FINAL_REJECTION.read_text().split("def rejection_sample(", 1)[1]
+    draft_flag = source.index("has_draft_logits := draft_logits is not None")
+    draft_placeholder = source.index(
+        "draft_logits = target_logits.new_empty((1, 1, 1))"
     )
-
-    assert ").to(torch.int32)" in source
-    assert "if synthetic_conditional_rates is None:" not in source
-    assert "if is_greedy == 0:" in source
-    assert "if is_greedy != 0:" in source
-    assert "rejection_random_sample_kernel" in source
+    assert (
+        draft_flag
+        < draft_placeholder
+        < source.index("HAS_DRAFT_LOGITS=has_draft_logits")
+    )
+    synthetic_flag = source.index(
+        "synthetic_mode = synthetic_conditional_rates is not None"
+    )
+    rates_placeholder = source.index(
+        "synthetic_conditional_rates = target_logits.new_empty"
+    )
+    assert (
+        synthetic_flag
+        < rates_placeholder
+        < source.index("SYNTHETIC_MODE=synthetic_mode")
+    )
 
 
 def test_rejection_sampler_uses_correct_top_p_mask_on_musa() -> None:
-    source = REJECTION_PATCH.read_text()
-
-    assert "if current_platform.is_musa():" in source
-    assert "return apply_top_k_top_p_pytorch(logits, top_k, top_p)" in source
+    rejection = FINAL_REJECTION.with_name("rejection_sampler.py").read_text()
+    worker = (FINAL_REJECTION.parents[1] / "sample/sampler.py").read_text()
+    hooks = (ROOT / "vllm_musa/v1/sample/topk_topp_sampler.py").read_text()
+    assert "processed_logits = self.sampler.apply_sampling_params(" in rejection
+    assert "return self.sampling_states.apply_top_k_top_p(" in worker
+    assert "vllm_worker_states.apply_top_k_top_p = _apply_top_k_top_p" in hooks
+    assert (
+        "return vllm_topk_topp_sampler.apply_top_k_top_p_pytorch(logits, k, p)" in hooks
+    )
 
 
 def test_model_runner_does_not_skip_non_greedy_drafter() -> None:
@@ -86,32 +98,21 @@ def test_final_rejection_kernel_scalarizes_each_predicate() -> None:
         "(accepted_length < num_draft_tokens)):"
     ) in kernel
 
-    greedy = _series_patch(108)
-    block_verification = _series_patch(108)
-
-    for source, count in ((greedy, 3), (block_verification, 3)):
-        assert (
-            source.count("+                accepted |= tl.zeros((1,), tl.int1)")
-            == count
-        )
-        assert (
-            source.count(
-                "+                accepted = tl.sum(accepted.to(tl.int32), axis=0) != 0"
-            )
-            == count
-        )
-
 
 def test_mrv2_rejection_avoids_chained_runtime_predicates() -> None:
-    source = _series_patch(108)
+    source = MRV2_REJECTION_PATCH.read_text()
 
     assert (
         "+    if USE_BLOCK_VERIFICATION and ((not is_greedy) & "
         "(accepted_length < num_draft_tokens)):" in source
     )
+    assert (
+        "if FLY_WINDOW_SIZE > 0 and (is_greedy & (accepted_length < num_draft_tokens))"
+        in source
+    )
 
 
-def test_mrv2_rejection_resampler_uses_v028_gumbel_signature() -> None:
-    source = _series_patch(108)
+def test_mrv2_rejection_resampler_uses_musa_gumbel_signature() -> None:
+    source = MRV2_REJECTION_PATCH.read_text()
 
     assert "residual_logits,\n         block,\n+        block," in source

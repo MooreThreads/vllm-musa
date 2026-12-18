@@ -11,7 +11,8 @@ def test_pp_transport_has_no_model_specific_topk_policy() -> None:
         "distributed/parallel_state.py",
         "distributed/stateless_coordinator.py",
         "v1/worker/gpu_worker.py",
-        "v1/worker/gpu_model_runner.py",
+        "v1/worker/gpu/model_runner.py",
+        "v1/worker/gpu/pp_utils.py",
     ]:
         source = (upstream / module).read_text()
         for retired in [
@@ -156,12 +157,23 @@ def test_musa_qwen_gdn_forwards_v028_reduce_results() -> None:
         if isinstance(node, ast.ClassDef)
         and node.name == "MusaQwenGatedDeltaNetAttention"
     )
-    forward_cuda = next(
+    upstream = ROOT / "third_party/vllm/vllm/model_executor/layers/mamba/gdn"
+    upstream_class = next(
         node
-        for node in musa_class.body
-        if isinstance(node, ast.FunctionDef) and node.name == "forward_cuda"
+        for node in ast.parse((upstream / "qwen_gdn_linear_attn.py").read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "QwenGatedDeltaNetAttention"
     )
-    assert [arg.arg for arg in forward_cuda.args.args] == ["self", "hidden_states"]
+
+    def signature(layer: ast.ClassDef, method: str):
+        args = next(
+            node.args
+            for node in layer.body
+            if isinstance(node, ast.FunctionDef) and node.name == method
+        )
+        return [arg.arg for arg in args.args], [ast.dump(arg) for arg in args.defaults]
+
+    for method in ("__init__", "forward_cuda"):
+        assert signature(musa_class, method) == signature(upstream_class, method)
     assert "return self._output_projection(core_attn_out, z)" in source
 
 

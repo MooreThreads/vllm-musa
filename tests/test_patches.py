@@ -458,8 +458,8 @@ class TestCompilationCompilerInterfacePatch:
 
         class DummyCompilerInterface:
             @staticmethod
-            def _get_vllm_functorch_config():
-                return {"existing_key": True, "missing_key": False}
+            def _get_vllm_functorch_config(use_aot_compile=True):
+                return {"existing_key": use_aot_compile, "missing_key": False}
 
         monkeypatch.setitem(
             sys.modules,
@@ -482,6 +482,8 @@ class TestCompilationCompilerInterfacePatch:
 
         config = DummyCompilerInterface._get_vllm_functorch_config()
         assert config == {"existing_key": True}
+        config = DummyCompilerInterface._get_vllm_functorch_config(False)
+        assert config == {"existing_key": False}
 
 
 class TestMUSAFlashAttentionReshapeCache:
@@ -768,6 +770,7 @@ class TestMUSAPlatformDefaults:
             cache_config=SimpleNamespace(
                 block_size=cache_block_size,
                 cache_dtype="fp8" if is_deepseek_v4 else "auto",
+                enable_extensible_kv_cache=None,
             ),
             scheduler_config=SimpleNamespace(
                 is_multimodal_model=False,
@@ -865,6 +868,18 @@ class TestMUSAPlatformDefaults:
 
         assert vllm_config.compilation_config.max_cudagraph_capture_size is None
         assert vllm_config.compilation_config.cudagraph_capture_sizes == [1, 2, 4, 8]
+
+    @pytest.mark.parametrize(
+        "requested, expected", [(None, False), (False, False), (True, True)]
+    )
+    def test_extensible_kv_cache_defaults_off(self, requested, expected):
+        from vllm_musa.platform import MUSAPlatformBase
+
+        vllm_config = self._make_vllm_config()
+        vllm_config.cache_config.enable_extensible_kv_cache = requested
+        MUSAPlatformBase.check_and_update_config(vllm_config)
+
+        assert vllm_config.cache_config.enable_extensible_kv_cache is expected
 
     def test_tp4_keeps_musa_cudagraph_capture(self):
         """Tensor parallelism alone must not turn cudagraph capture off.
@@ -1127,16 +1142,15 @@ class TestMUSAPlatformDefaults:
             is_hybrid=False,
             user_specified=False,
             block_size=16,
-            mamba_cache_mode="none",
         ):
             return SimpleNamespace(
                 model_config=SimpleNamespace(is_hybrid=is_hybrid, architectures=[]),
                 cache_config=SimpleNamespace(
                     block_size=block_size,
                     user_specified_block_size=user_specified,
-                    mamba_cache_mode=mamba_cache_mode,
                     mamba_page_size_padded=1056,
                     kv_cache_dtype_skip_layers=[],
+                    sliding_window_cache_dtype=None,
                 ),
             )
 
@@ -1264,7 +1278,19 @@ class TestMUSAFp8MoEPadding:
             _orig_roundup,
         )
 
-        method = SimpleNamespace(block_quant=True, weight_block_size=(128, 128))
+        config = SimpleNamespace(
+            tp_size=2,
+            ep_size=1,
+            intermediate_size=1408,
+            intermediate_size_per_partition=704,
+            hidden_dim=2048,
+            is_lora_enabled=False,
+            has_bias=False,
+            tp_shard_with_padding=False,
+        )
+        method = SimpleNamespace(
+            block_quant=True, moe_block_shape=(64, 128), moe=config
+        )
 
         assert musa_fp8.maybe_roundup_sizes(
             method,
@@ -1273,6 +1299,7 @@ class TestMUSAFp8MoEPadding:
             act_dtype=torch.bfloat16,
             moe_parallel_config=SimpleNamespace(tp_size=2),
         ) == (2048, 768)
+        assert config.tp_shard_with_padding
         assert musa_fp8.maybe_roundup_sizes(
             method,
             hidden_size=2048,
@@ -1560,8 +1587,6 @@ class TestObjectPatchPhase:
 
     # The in-process object/monkey patches in this tree (+.
     _OBJECT_PATCH_MODULES = {
-        "vllm.v1.spec_decode.eagle",  # kernel prime
-        "vllm.distributed.parallel_state",  # draft-TP=1 wiring
         # torch/vLLM config compat shims migrated from vllm_musa/__init__.py
         "torch._functorch.config",
         "torch._inductor.config",
@@ -1599,25 +1624,15 @@ class TestObjectPatchPhase:
             assert not callable(getattr(mod, "normalize_source", None)), module_name
 
     def test_loading_object_patch_module_has_no_import_side_effect(self):
-        # Regression for importing the eagle shim must NOT prime the
-        # kernel by itself — only calling apply() may. We assert the module body
-        # defines apply but does not import the prime at top level by checking
-        # the source has no module-level ``import vllm_musa.v1.spec_decode.utils``
-        # outside the apply() function.
+        import ast
+
         from vllm_musa.patches import _get_patch_files
 
-        eagle = next(
-            f for m, f in _get_patch_files() if m == "vllm.v1.spec_decode.eagle"
-        )
-        src = eagle.read_text()
-        assert "def apply(" in src, "eagle shim lost its apply()"
-        # The prime import must be indented (inside apply), never at column 0.
-        for line in src.splitlines():
-            if line.startswith("import vllm_musa.v1.spec_decode.utils"):
-                raise AssertionError(
-                    "eagle prime is a module-level import-side-effect again; "
-                    "it must live inside apply()"
-                )
+        for name, patch_file in _get_patch_files():
+            tree = ast.parse(patch_file.read_text())
+            for node in tree.body:
+                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                    assert getattr(node.value.func, "id", None) != "apply", name
 
     def test_apply_object_patches_is_idempotent(self):
         # force=True always runs; calling twice must not raise (each apply() is

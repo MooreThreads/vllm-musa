@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/deepseek_v32/common/kernels.py.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/vllm/models/deepseek_v32/common/kernels.py b/vllm/models/deepseek_v32/common/kernels.py
-index 255b1f5aaf..d4eb98658f 100644
+index 13062e861e..451f1dcbe2 100644
 --- a/vllm/models/deepseek_v32/common/kernels.py
 +++ b/vllm/models/deepseek_v32/common/kernels.py
-@@ -231,7 +231,7 @@ def _fused_norm_rope_kernel(
+@@ -242,7 +242,7 @@ def _fused_norm_rope_kernel(
          return
  
      if slot_mapping_ptr is None:

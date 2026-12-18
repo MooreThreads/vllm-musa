@@ -9,12 +9,12 @@ Musa-Series: 00-foundation/vllm/v1/attention/backends/fa_utils.py.patch
  1 file changed, 4 insertions(+)
 
 diff --git a/vllm/v1/attention/backends/fa_utils.py b/vllm/v1/attention/backends/fa_utils.py
-index a20d825b9e..7e9c06918e 100644
+index a0cdb0ea23..b5520f0bf7 100644
 --- a/vllm/v1/attention/backends/fa_utils.py
 +++ b/vllm/v1/attention/backends/fa_utils.py
 @@ -80,6 +80,10 @@ def get_flash_attn_version(
-     kv_cache_block_size: int | None = None,
-     supports_fa4_hd256: bool = False,
+     requires_softcap: bool = False,
+     fp8_kv_cache: bool = False,
  ) -> int | None:
 +    if current_platform.is_musa():
 +        # MUSA uses MATE's FA3 interface, not vllm_flash_attn's CUDA extensions.

@@ -1,18 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
-Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/common/qsa_cache.py
+Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/common/qsa_indexer.py
 
-Musa-Series: 02-models/vllm/models/qwen4_exp/common/qsa_cache.py.patch
+Musa-Series: 02-models/vllm/models/qwen4_exp/common/qsa_indexer.py.patch
 ---
- vllm/models/qwen4_exp/common/qsa_cache.py | 136 +++++++++++++---------
+ vllm/models/qwen4_exp/common/qsa_indexer.py | 136 ++++++++++++--------
  1 file changed, 81 insertions(+), 55 deletions(-)
 
-diff --git a/vllm/models/qwen4_exp/common/qsa_cache.py b/vllm/models/qwen4_exp/common/qsa_cache.py
-index f960dea071..b214e1dd52 100644
---- a/vllm/models/qwen4_exp/common/qsa_cache.py
-+++ b/vllm/models/qwen4_exp/common/qsa_cache.py
-@@ -189,6 +189,25 @@ def compressed_qsa_slot_mapping(
+diff --git a/vllm/models/qwen4_exp/common/qsa_indexer.py b/vllm/models/qwen4_exp/common/qsa_indexer.py
+index 4154cd2ffc..322521d456 100644
+--- a/vllm/models/qwen4_exp/common/qsa_indexer.py
++++ b/vllm/models/qwen4_exp/common/qsa_indexer.py
+@@ -200,6 +200,25 @@ def compressed_qsa_slot_mapping(
      return slots
  
  
@@ -38,7 +38,7 @@ index f960dea071..b214e1dd52 100644
  @cache
  def _metadata_launch_pdl() -> bool:
      return current_platform.is_arch_support_pdl()
-@@ -326,64 +345,71 @@ def _build_qsa_metadata_kernel(
+@@ -338,64 +357,71 @@ def _build_qsa_metadata_kernel(
          )
      work_tile_start = pid * WORK_BLOCK_SIZE
      has_work_tile = work_tile_start < max_num_work

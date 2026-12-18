@@ -2234,10 +2234,40 @@ def _musa_fused_experts_impl_dispatch(
     block_shape: list[int] | None = None,
     w1_bias: torch.Tensor | None = None,
     w2_bias: torch.Tensor | None = None,
+    per_out_ch_quant: bool | None = None,
     gemm1_clamp_limit: float | None = None,
 ) -> torch.Tensor:
     if gemm1_clamp_limit is not None and gemm1_clamp_limit <= 0:
         raise ValueError(f"gemm1_clamp_limit must be positive, got {gemm1_clamp_limit}")
+    if per_out_ch_quant is not None and per_out_ch_quant != per_channel_quant:
+        return _upstream_fused_moe._musa_original_fused_experts_impl(
+            hidden_states,
+            w1,
+            w2,
+            topk_weights,
+            topk_ids,
+            activation=activation,
+            apply_router_weight_on_input=apply_router_weight_on_input,
+            use_fp8_w8a8=use_fp8_w8a8,
+            use_int8_w8a8=use_int8_w8a8,
+            use_int8_w8a16=use_int8_w8a16,
+            use_int4_w4a16=use_int4_w4a16,
+            ocp_mx_scheme=ocp_mx_scheme,
+            per_channel_quant=per_channel_quant,
+            global_num_experts=global_num_experts,
+            expert_map=expert_map,
+            w1_scale=w1_scale,
+            w2_scale=w2_scale,
+            w1_zp=w1_zp,
+            w2_zp=w2_zp,
+            a1_scale=a1_scale,
+            a2_scale=a2_scale,
+            block_shape=block_shape,
+            w1_bias=w1_bias,
+            w2_bias=w2_bias,
+            per_out_ch_quant=per_out_ch_quant,
+            gemm1_clamp_limit=gemm1_clamp_limit,
+        )
     if _MUSA_FUSED_MOE_REQUESTED_BACKEND != MusaFusedMoeBackend.UPSTREAM and (
         _can_use_musa_fp8_block_moe_gemv(
             hidden_states=hidden_states,
@@ -2754,6 +2784,7 @@ def _musa_fused_experts_impl_dispatch(
             block_shape,
             w1_bias,
             w2_bias,
+            per_out_ch_quant=per_out_ch_quant,
             gemm1_clamp_limit=gemm1_clamp_limit,
         )
 

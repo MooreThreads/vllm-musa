@@ -6,24 +6,15 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 02-models/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py.patch
 ---
- .../warmup/qwen4_exp_qsa_warmup.py            | 43 +++++++++++++++++++
- 1 file changed, 43 insertions(+)
+ .../warmup/qwen4_exp_qsa_warmup.py            | 41 +++++++++++++++++++
+ 1 file changed, 41 insertions(+)
 
 diff --git a/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py b/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
-index 2065b38338..9bddc34123 100644
+index 2a5691117f..23c33f8135 100644
 --- a/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
 +++ b/vllm/model_executor/warmup/qwen4_exp_qsa_warmup.py
-@@ -19,6 +19,8 @@ logger = init_logger(__name__)
- def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
-     """Warm every reachable QSA specialization: indexer decode-query-length
-     profiles plus the sparse attention split-K/merge configs."""
-+    from vllm.platforms import current_platform
-+
-     qsa_module = sys.modules.get("vllm.models.qwen4_exp.nvidia.indexer_qsa")
-     attn_module = sys.modules.get("vllm.models.qwen4_exp.nvidia.qsa")
-     if qsa_module is None or attn_module is None:
-@@ -33,6 +35,19 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
-     if indexer is None or owner is None:
+@@ -34,6 +34,19 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
+     if indexer is None:
          return
  
 +    if current_platform.is_musa():
@@ -42,10 +33,10 @@ index 2065b38338..9bddc34123 100644
      runner = worker.model_runner
  
      def block_table_for(prefix: str) -> torch.Tensor:
-@@ -86,3 +101,31 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
-         "Warmed up Qwen4Exp QSA sparse attention kernels: %s.",
-         attention_profiles,
-     )
+@@ -138,3 +151,31 @@ def qwen4_exp_qsa_triton_warmup(worker: "Worker") -> None:
+             physical_indices=True,
+         )
+         logger.info("Warmed up Qwen4Exp QSA HiSparse decode kernels: %s.", hot_profiles)
 +
 +    logger.info(
 +        "MUSA QSA fused prepare: %s (use_fused_qk_norm_rope_gate=%s).",

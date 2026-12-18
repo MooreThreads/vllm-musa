@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/config.py.patch
  1 file changed, 8 insertions(+)
 
 diff --git a/vllm/model_executor/layers/fused_moe/config.py b/vllm/model_executor/layers/fused_moe/config.py
-index f20af8a6f8..f404e588e2 100644
+index 14bf26c7fd..67ea248ba1 100644
 --- a/vllm/model_executor/layers/fused_moe/config.py
 +++ b/vllm/model_executor/layers/fused_moe/config.py
-@@ -1333,10 +1333,18 @@ class FusedMoEConfig:
+@@ -1432,10 +1432,18 @@ class FusedMoEConfig:
      # for any other model type. Resolved here, not in the forward path,
      # because get_current_vllm_config() isn't set there.
      use_mxfp4_w4a4_dsv4: bool = False

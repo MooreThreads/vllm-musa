@@ -4,13 +4,6 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-V1_PATCH = (
-    ROOT
-    / "vllm_musa"
-    / "patches"
-    / "series"
-    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
-)
 V2_PATCH = (
     ROOT
     / "vllm_musa"
@@ -28,30 +21,23 @@ AUTO_FAST_PATH_SOURCES = (
 
 
 def test_sampler_traits_are_resolved_by_the_contract() -> None:
-    v1_source = V1_PATCH.read_text()
     v2_source = V2_PATCH.read_text()
     sampler_source = AUTO_FAST_PATH_SOURCES[0].read_text()
 
-    assert "VLLM_MUSA_QWEN" not in v1_source
     assert "VLLM_MUSA_QWEN" not in v2_source
-    assert "configure_v1_runner_sampler" in v1_source
     assert "resolve_optimization_contract" in v2_source
-    assert "_musa_optimization_contract" in v2_source
-    assert "resolve_optimization_contract" in sampler_source
-    assert "_musa_optimization_contract" in sampler_source
-    assert "QWEN_LEGACY_SAMPLING" in sampler_source
+    assert (
+        "self.sampler._musa_optimization_contract = optimization_contract" in v2_source
+    )
+    assert "OptimizationFeature.QWEN_V2_GUMBEL" in sampler_source
     assert "_musa_qwen_family" not in sampler_source
 
 
-def test_both_runner_generations_propagate_qwen_traits() -> None:
-    assert (
-        "diff --git a/vllm/v1/worker/gpu_model_runner.py "
-        "b/vllm/v1/worker/gpu_model_runner.py"
-    ) in V1_PATCH.read_text()
-    assert (
-        "diff --git a/vllm/v1/worker/gpu/model_runner.py "
-        "b/vllm/v1/worker/gpu/model_runner.py"
-    ) in V2_PATCH.read_text()
+def test_worker_hooks_preserve_speculative_sampling_config() -> None:
+    source = AUTO_FAST_PATH_SOURCES[0].read_text()
+    assert "original_init(self, max_num_reqs, vocab_size, speculative_config)" in source
+    assert "states_cls.__init__ = _sampling_states_init" in source
+    assert "vllm.v1.sample.sampler" not in source
 
 
 def test_followup_qwen_fast_paths_use_model_traits_without_env_flags() -> None:
@@ -68,8 +54,7 @@ def test_followup_qwen_fast_paths_use_model_traits_without_env_flags() -> None:
     assert "_worker_sample_unfiltered_gumbel" not in sources[AUTO_FAST_PATH_SOURCES[0]]
 
 
-def test_worker_sampler_signature_matches_v028_sampler_call() -> None:
-    """The v0.28 Sampler.__call__ passes idx_mapping before idx_mapping_np."""
+def test_worker_sampler_signature_matches_sampler_call() -> None:
     source = (ROOT / "vllm_musa/v1/sample/topk_topp_sampler.py").read_text()
     tree = ast.parse(source)
     worker = next(

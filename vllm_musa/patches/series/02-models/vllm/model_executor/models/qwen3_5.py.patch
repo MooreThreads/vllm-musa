@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/model_executor/models/qwen3_5.py.patch
  1 file changed, 4 insertions(+)
 
 diff --git a/vllm/model_executor/models/qwen3_5.py b/vllm/model_executor/models/qwen3_5.py
-index f105948f92..6545d848c6 100644
+index 4e56052b12..c310319d28 100644
 --- a/vllm/model_executor/models/qwen3_5.py
 +++ b/vllm/model_executor/models/qwen3_5.py
-@@ -519,6 +519,10 @@ class Qwen3_5ForConditionalGeneration(Qwen3VLForConditionalGeneration, IsHybrid)
+@@ -520,6 +520,10 @@ class Qwen3_5ForConditionalGeneration(
                  prefix=maybe_prefix(prefix, "visual"),
              )
  

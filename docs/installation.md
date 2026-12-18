@@ -8,10 +8,10 @@ model-specific launch command, start with the [serving cookbook](cookbook/README
 - x86_64 Linux and CPython 3.12 (the pinned MUSA wheels target this
   interpreter/platform pair).
 - A Moore Threads GPU with a compatible MUSA driver and toolkit.
-- vLLM-MUSA v0.32.0-dev and its matching PyTorch/MUSA wheels.
+- This branch's vLLM `0.36.0rc0` candidate and its matching PyTorch/MUSA wheels.
 
-The v0.32.0-dev dependency stack uses PyTorch 2.13.x. Keep the driver, toolkit,
-and wheel versions from the same release family.
+The MUSA build pins PyTorch and torch_musa `2.13.0.post1+musa5.2.0` in
+`requirements/musa_private.txt`. Do not substitute upstream CPU CI wheels.
 
 ## Package indexes
 
@@ -53,15 +53,12 @@ image compatibility notes are maintained in
 
 ## Source install
 
-MUSA wheels are hosted on the Moore Threads package index. For the v0.32.0
-development line, clone the matching source branch (or replace it with the exact
-release tag or commit used by your deployment), then install the MUSA wheels
-before the public dependencies:
+To test the candidate, start in this branch's checkout, not the published
+0.32.0 image. Verify `VLLM_TAG` and `VLLM_COMMIT` before installing the
+Moore Threads wheels and then the public dependencies:
 
 ```bash
-git clone --branch v0.32.0-dev --single-branch \
-  https://github.com/MooreThreads/vllm-musa.git
-cd vllm-musa
+grep '^VLLM_' third_party/PINS
 
 export MUSA_PIP_INDEX_URL=https://dl.mthreads.com/repo/api/pypi/pypi/simple
 export PYPI_INDEX_URL=https://pypi.org/simple

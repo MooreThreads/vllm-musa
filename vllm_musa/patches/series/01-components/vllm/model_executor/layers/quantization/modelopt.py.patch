@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/quantization/modelopt.py.p
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/quantization/modelopt.py b/vllm/model_executor/layers/quantization/modelopt.py
-index 8354f885d9..25b4d4d9db 100644
+index 4457e52835..7bf1aea084 100644
 --- a/vllm/model_executor/layers/quantization/modelopt.py
 +++ b/vllm/model_executor/layers/quantization/modelopt.py
-@@ -443,7 +443,7 @@ class ModelOptFp8Config(ModelOptQuantConfigBase):
+@@ -517,7 +517,7 @@ class ModelOptFp8Config(ModelOptQuantConfigBase):
  
      @classmethod
      def get_min_capability(cls) -> int:

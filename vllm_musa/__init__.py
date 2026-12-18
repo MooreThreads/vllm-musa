@@ -22,7 +22,7 @@ __all__ = [
     "register_attn_backends",
     "collect_env",
 ]
-__version__ = "0.1.32"
+__version__ = "0.1.36rc0"
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +45,7 @@ except ImportError:
 # (setup.py -> build_apply.py -> vllm_musa/patches/series/ diff series). There is
 # no runtime source-patching and no fallback; only the object patches
 # (_apply_object_patches) run at import time. The torch/vLLM config compat
-# shims live as cat-6 object patches under vllm_musa/patches/ (applied by
-# apply_object_patches alongside the spec-decode kernel prime and draft-TP=1
-# wiring).
+# shims live as cat-6 object patches under vllm_musa/patches/.
 
 
 ########### platform plugin ###########

@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/models/deepseek_v2.py
 
 Musa-Series: 02-models/vllm/model_executor/models/deepseek_v2.py.patch
 ---
- vllm/model_executor/models/deepseek_v2.py | 112 +++++++++++++++++++---
- 1 file changed, 98 insertions(+), 14 deletions(-)
+ vllm/model_executor/models/deepseek_v2.py | 111 +++++++++++++++++++---
+ 1 file changed, 98 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
-index a1a919fae6..7470319cd8 100644
+index 3a46b74893..0e27ba8fba 100644
 --- a/vllm/model_executor/models/deepseek_v2.py
 +++ b/vllm/model_executor/models/deepseek_v2.py
 @@ -42,9 +42,11 @@ from vllm.distributed import (
@@ -24,23 +24,17 @@ index a1a919fae6..7470319cd8 100644
  from vllm.logger import init_logger
  from vllm.model_executor.layers.activation import SiluAndMul
  from vllm.model_executor.layers.attention import (
-@@ -121,12 +123,15 @@ from .interfaces import (
- )
- from .utils import (
-     PPMissingLayer,
-+    compute_skip_topk_layers,
-+    copy_pp_buffers,
-     get_pp_missing_layer_names,
-     get_spec_layer_idx_from_weight_name,
-     is_pp_missing_parameter,
+@@ -130,6 +132,9 @@ from .utils import (
      make_empty_intermediate_tensors_factory,
      make_layers,
      maybe_prefix,
++    compute_skip_topk_layers,
++    copy_pp_buffers,
 +    pp_topk_buffers,
  )
  
  logger = init_logger(__name__)
-@@ -753,7 +758,7 @@ class Indexer(nn.Module):
+@@ -748,7 +753,7 @@ class Indexer(nn.Module):
          self.is_inplace_rope = is_inplace_rope
          self.n_head_scale = self.n_head**-0.5
          self.use_fused_indexer_q = (
@@ -49,7 +43,7 @@ index a1a919fae6..7470319cd8 100644
              and self.quant_block_size == self.head_dim
              and self.head_dim == 128
              and self.rope_dim == 64
-@@ -1142,18 +1147,8 @@ class DeepseekV2MLAAttention(nn.Module):
+@@ -1081,18 +1086,8 @@ class DeepseekV2MLAAttention(nn.Module):
          _skip_topk = False
          is_mtp_layer = False
          if self.is_v32:
@@ -69,7 +63,7 @@ index a1a919fae6..7470319cd8 100644
  
              # The skip pattern only governs backbone layers. MTP/nextn
              # layers (layer_id >= num_hidden_layers) always build a full
-@@ -1212,6 +1207,17 @@ class DeepseekV2MLAAttention(nn.Module):
+@@ -1152,6 +1147,17 @@ class DeepseekV2MLAAttention(nn.Module):
              index_group_builder=index_group_builder,
          )
  
@@ -87,7 +81,7 @@ index a1a919fae6..7470319cd8 100644
          self.mla_attn = MultiHeadLatentAttentionWrapper(
              self.hidden_size,
              self.num_local_heads,
-@@ -1231,10 +1237,12 @@ class DeepseekV2MLAAttention(nn.Module):
+@@ -1171,10 +1177,12 @@ class DeepseekV2MLAAttention(nn.Module):
              # the V1 proposer. A frozen True would leave the draft reading a
              # never-written topk buffer.
              skip_topk=_skip_topk and not is_mtp_layer,
@@ -100,7 +94,7 @@ index a1a919fae6..7470319cd8 100644
          )
  
      def forward(
-@@ -1447,6 +1455,13 @@ class DeepseekV2Model(nn.Module):
+@@ -1386,6 +1394,13 @@ class DeepseekV2Model(nn.Module):
              )
          else:
              topk_indices_buffer = None
@@ -114,16 +108,15 @@ index a1a919fae6..7470319cd8 100644
          index_group_builder = (
              SparseMLAIndexGroupBuilder(
                  topk_indices_buffer,
-@@ -1487,7 +1502,7 @@ class DeepseekV2Model(nn.Module):
-         else:
-             self.norm = PPMissingLayer()
+@@ -1433,6 +1448,7 @@ class DeepseekV2Model(nn.Module):
          self.make_empty_intermediate_tensors = make_empty_intermediate_tensors_factory(
--            ["hidden_states", "residual"], self.hidden_size
-+            ["hidden_states", "residual"], self.hidden_size, buffers=self._pp_buffers
+             ["hidden_states", "residual"],
+             self.hidden_size,
++            buffers=self._pp_buffers,
+             sequence_parallel=self.use_sequence_parallel_moe,
          )
  
-         self.aux_hidden_state_layers = tuple[int, ...]()
-@@ -1527,6 +1542,7 @@ class DeepseekV2Model(nn.Module):
+@@ -1473,6 +1489,7 @@ class DeepseekV2Model(nn.Module):
              assert intermediate_tensors is not None
              hidden_states = intermediate_tensors["hidden_states"]
              residual = intermediate_tensors["residual"]
@@ -131,8 +124,8 @@ index a1a919fae6..7470319cd8 100644
  
          # Compute llama 4 scaling once per forward pass if enabled
          llama_4_scaling_config = getattr(self.config, "llama_4_scaling", None)
-@@ -1573,6 +1589,10 @@ class DeepseekV2Model(nn.Module):
-         if not get_pp_group().is_last_rank:
+@@ -1534,6 +1551,10 @@ class DeepseekV2Model(nn.Module):
+                 residual = sequence_parallel_chunk(residual)
              return IntermediateTensors(
                  {"hidden_states": hidden_states, "residual": residual}
 +                | {
@@ -141,8 +134,8 @@ index a1a919fae6..7470319cd8 100644
 +                }
              )
  
-         if hidden_states.shape[0] != positions.shape[0]:
-@@ -2007,4 +2027,68 @@ class DeepseekV3ForCausalLM(DeepseekV2ForCausalLM):
+         if hidden_states_are_sequence_parallel:
+@@ -1944,4 +1965,68 @@ class DeepseekV3ForCausalLM(DeepseekV2ForCausalLM):
  
  
  class GlmMoeDsaForCausalLM(DeepseekV2ForCausalLM):

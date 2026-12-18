@@ -299,7 +299,8 @@ def test_importing_gpu_worker_first_succeeds() -> None:
     """The reported failure: importing vLLM's worker before vllm_musa is used."""
     require_musa_runtime()
     result = run_isolated(
-        "from vllm.v1.worker.gpu_worker import AsyncIntermediateTensors\nprint('ok')\n"
+        "from vllm.v1.worker.gpu_worker import Worker\n"
+        "assert Worker.__module__ == 'vllm.v1.worker.gpu_worker'\n"
     )
     assert result.returncode == 0, result.stderr[-2000:]
 

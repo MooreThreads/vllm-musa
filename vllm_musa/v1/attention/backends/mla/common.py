@@ -32,10 +32,10 @@ from vllm.model_executor.layers.linear import (
     UnquantizedLinearMethod,
 )
 from vllm.platforms import current_platform
-from vllm.utils.torch_utils import is_quantized_kv_cache
 from vllm.v1.attention.backend import AttentionLayer
 from vllm.v1.attention.backends.mla.prefill.base import MLAPrefillBackend
 from vllm.v1.attention.ops.merge_attn_states import merge_attn_states
+from vllm.v1.kv_cache_interface import is_quantized_kv_cache
 
 from vllm_musa.v1.attention.backends.fa_utils import get_flash_attn_version
 
@@ -183,15 +183,20 @@ def _install_prefill_backend_hook(module: ModuleType) -> None:
 def _v_up_proj(self, x: torch.Tensor, out: torch.Tensor):
     # Convert from (B, N, L) to (N, B, L)
     x = x.view(-1, self.num_heads, self.kv_lora_rank).transpose(0, 1)
+    lora_input = x
+    destination = out.view(-1, self.num_heads, self.v_head_dim)
 
     if self.is_aiter_triton_fp8_bmm_enabled:
-        out = out.view(-1, self.num_heads, self.v_head_dim)
         # Multiply + Transpose (N, B, L) x (N, L, V)->(N, B, V)->(B, N, V)
         x = rocm_aiter_ops.triton_fp8_bmm(
-            x, self.W_V, self.W_V_scale, group_size=128, transpose_bm=True, YQ=out
+            x,
+            self.W_V,
+            self.W_V_scale,
+            group_size=128,
+            transpose_bm=True,
+            YQ=destination,
         )
     elif getattr(self.impl, "direct_v_up", False) and out.dtype == x.dtype:
-        destination = out.unflatten(-1, (self.num_heads, self.v_head_dim))
         torch.bmm(x, self.W_UV, out=destination.transpose(0, 1))
     else:
         # ==================== MUSA ADAPTATION ====================
@@ -201,6 +206,7 @@ def _v_up_proj(self, x: torch.Tensor, out: torch.Tensor):
         out_new = x.transpose(0, 1).reshape(-1, self.num_heads * self.v_head_dim)
         # ========================== END ==========================
         out.copy_(out_new)
+    self._apply_lora_projection(lora_input, destination, is_query=False)
 
 
 class MLACommonImpl[M: MLACommonMetadata](MLAAttentionImpl[M]):

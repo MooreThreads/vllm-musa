@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/csrc/ops.h.patch
  1 file changed, 6 insertions(+)
 
 diff --git a/csrc/ops.h b/csrc/ops.h
-index 3266d28b1e..f43ab36149 100644
+index 84d0d985d8..3c2c7501a9 100644
 --- a/csrc/ops.h
 +++ b/csrc/ops.h
 @@ -11,8 +11,14 @@

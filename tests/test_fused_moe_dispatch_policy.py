@@ -744,7 +744,7 @@ def test_generic_override_parser(monkeypatch):
         raise AssertionError("invalid override must fail closed")
 
 
-def test_upstream_fallback_does_not_forward_removed_inplace_keyword():
+def test_upstream_fallbacks_forward_each_quantization_flag_by_name():
     tree = ast.parse(FUSED_MOE_PATH.read_text())
     dispatch = next(
         node
@@ -760,8 +760,15 @@ def test_upstream_fallback_does_not_forward_removed_inplace_keyword():
         and node.func.attr == "_musa_original_fused_experts_impl"
     ]
 
-    assert len(upstream_calls) == 1
-    assert "inplace" not in {keyword.arg for keyword in upstream_calls[0].keywords}
+    parameters = [arg.arg for arg in dispatch.args.args]
+    assert "inplace" not in parameters
+    assert parameters[-2:] == ["per_out_ch_quant", "gemm1_clamp_limit"]
+    assert len(upstream_calls) == 2
+    for call in upstream_calls:
+        positional = [ast.unparse(arg) for arg in call.args]
+        assert positional == parameters[: len(positional)]
+        keywords = {arg.arg: ast.unparse(arg.value) for arg in call.keywords}
+        assert keywords == {name: name for name in parameters[len(positional) :]}
 
 
 def test_model_specific_dispatch_environment_is_removed_from_production_code():

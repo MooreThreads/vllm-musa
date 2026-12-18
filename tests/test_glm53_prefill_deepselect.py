@@ -14,7 +14,7 @@ NAN_ROW_INDEX = 0x3F3F3F3F
 def musa_torch():
     pytest.importorskip("torchada")
     torch = pytest.importorskip("torch")
-    if not torch.musa.is_available():
+    if not hasattr(torch, "musa") or not torch.musa.is_available():
         pytest.skip("requires MUSA")
     return torch
 
@@ -422,6 +422,7 @@ def test_glm_materialized_prefill_selector(
             cu_seq_lens=ends.new_tensor([0, 11, 11 + width]),
             token_to_seq=torch.cat((ends.new_zeros(11), ends.new_ones(width))),
             total_seq_lens=11 + width,
+            max_seqlen_k=max(11, width),
             token_start=1,
             token_end=2 + rows,
             num_reqs=2,

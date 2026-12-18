@@ -10,7 +10,7 @@ Musa-Series: 00-foundation/vllm/distributed/device_communicators/cuda_communicat
  1 file changed, 32 insertions(+), 8 deletions(-)
 
 diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
-index 1bc6182288..4c6cb64bdf 100644
+index 6f898f84a5..f7f8177829 100644
 --- a/vllm/distributed/device_communicators/cuda_communicator.py
 +++ b/vllm/distributed/device_communicators/cuda_communicator.py
 @@ -156,14 +156,38 @@ class CudaCommunicator(DeviceCommunicatorBase):
@@ -58,5 +58,5 @@ index 1bc6182288..4c6cb64bdf 100644
 +                    register_graph_buffers=register,
 +                )
  
-         # AITER custom all-gather/reduce-scatter DP-attention dispatch/combine
-         if (
+         # AITER custom all-gather/reduce-scatter DP-attention dispatch/combine.
+         # AITER requires a torch.distributed-registered group and exchanges IPC

@@ -5,14 +5,22 @@ Subject: [PATCH] MUSA: adapt vllm/distributed/device_communicators/all2all.py
 
 Musa-Series: 00-foundation/vllm/distributed/device_communicators/all2all.py.patch
 ---
- .../device_communicators/all2all.py           | 26 +++++++++++++++----
- 1 file changed, 21 insertions(+), 5 deletions(-)
+ .../device_communicators/all2all.py           | 27 +++++++++++++++----
+ 1 file changed, 22 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/distributed/device_communicators/all2all.py b/vllm/distributed/device_communicators/all2all.py
-index 3466700c33..70ab6c06c3 100644
+index b0bedb6db7..ff2c629850 100644
 --- a/vllm/distributed/device_communicators/all2all.py
 +++ b/vllm/distributed/device_communicators/all2all.py
-@@ -258,11 +258,23 @@ class DeepEPAll2AllManagerBase(All2AllManagerBase):
+@@ -17,6 +17,7 @@ from vllm.distributed.device_communicators.cuda_wrapper import CudaRTLibrary
+ from vllm.distributed.utils import StatelessProcessGroup
+ from vllm.forward_context import get_forward_context
+ from vllm.logger import init_logger
++from vllm.utils.func_utils import supports_kw
+ from vllm.utils.flashinfer import (
+     has_flashinfer_nvlink_one_sided,
+     has_flashinfer_nvlink_two_sided,
+@@ -248,11 +249,23 @@ class DeepEPAll2AllManagerBase(All2AllManagerBase):
          raise NotImplementedError
  
      def destroy(self):
@@ -38,7 +46,7 @@ index 3466700c33..70ab6c06c3 100644
  
  class DeepEPHTAll2AllManager(DeepEPAll2AllManagerBase):
      """All2All communication based on DeepEP High-Throughput kernels."""
-@@ -293,7 +305,6 @@ class DeepEPHTAll2AllManager(DeepEPAll2AllManagerBase):
+@@ -283,7 +296,6 @@ class DeepEPHTAll2AllManager(DeepEPAll2AllManagerBase):
              num_rdma_bytes=num_rdma_bytes,
              low_latency_mode=False,
              num_qps_per_rank=num_qps_per_rank,
@@ -46,7 +54,7 @@ index 3466700c33..70ab6c06c3 100644
          )
          return kwargs
  
-@@ -374,9 +385,14 @@ class DeepEPLLAll2AllManager(DeepEPAll2AllManagerBase):
+@@ -368,9 +380,14 @@ class DeepEPLLAll2AllManager(DeepEPAll2AllManagerBase):
              num_qps_per_rank=num_qps_per_rank,
              allow_nvlink_for_low_latency_mode=True,
              allow_mnnvl=envs.VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL,

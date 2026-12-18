@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/ops/o_proj.py.patch
  1 file changed, 27 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/ops/o_proj.py b/vllm/models/deepseek_v4/nvidia/ops/o_proj.py
-index 1da4ab0965..9f5e8fecc6 100644
+index 6981c1b167..8a4ec56209 100644
 --- a/vllm/models/deepseek_v4/nvidia/ops/o_proj.py
 +++ b/vllm/models/deepseek_v4/nvidia/ops/o_proj.py
-@@ -86,13 +86,33 @@ def deep_gemm_fp8_o_proj(
+@@ -90,13 +90,33 @@ def deep_gemm_fp8_o_proj(
              if hasattr(wo_a, "weight_scale")
              else wo_a.weight_scale_inv
          )

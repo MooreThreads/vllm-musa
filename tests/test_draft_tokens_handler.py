@@ -73,13 +73,22 @@ def test_two_in_flight_sets_keep_their_own_event_and_rows() -> None:
     assert DEVICE is not None
     handler = DraftTokensHandler(DEVICE)
     _set(handler, ["a"], [[11, 12]], structured=True)
-    first_event = handler._pending_copies[0][1]
+    _, first_copy = handler._draft_tokens_by_req["a"]
     _set(handler, ["b"], [[21, 22]], structured=True)
-    second_event = handler._pending_copies[1][1]
+    _, second_copy = handler._draft_tokens_by_req["b"]
 
     # A shared, re-recorded event is the MUSA wait-delay bug: the second
     # record() would make the first synchronize() wait on the second copy.
-    assert first_event is not second_event
+    assert first_copy.event is not None
+    assert first_copy.event is not second_copy.event
+
+    _begin_step(handler, ["a"])
+    first = handler.get_draft_tokens()
+    assert first is not None
+    assert first.req_ids == ["a"]
+    assert first.draft_token_ids == [[11, 12]]
+    assert first_copy.event is None
+    assert second_copy.event is not None
 
     _begin_step(handler, ["a", "b"])
     drafts = handler.get_draft_tokens()
@@ -88,8 +97,7 @@ def test_two_in_flight_sets_keep_their_own_event_and_rows() -> None:
         "a": [11, 12],
         "b": [21, 22],
     }
-    assert not handler._pending_copies
-    assert len(handler._free_streams) == 2
+    assert second_copy.event is None
 
 
 @pytest.mark.skipif(DEVICE is None, reason="Requires a GPU device")
@@ -108,4 +116,7 @@ def test_discard_and_empty_get() -> None:
 
     handler.discard("a")
     _begin_step(handler, ["a"])
-    assert handler.get_draft_tokens() is None
+    empty = handler.get_draft_tokens()
+    assert empty is not None
+    assert empty.req_ids == []
+    assert empty.draft_token_ids == []

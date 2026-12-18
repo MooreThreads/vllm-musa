@@ -28,7 +28,11 @@ _SHADOW_CATEGORY = "4a"
 # Upstream capabilities a MUSA shadow intentionally does NOT declare, keyed by
 # entry id. Leave empty when the shadow is expected to keep full parity; every
 # entry needs a reason, because it is exactly this list that hides a regression.
-_INTENTIONAL_GAPS: dict[str, dict[str, str]] = {}
+_INTENTIONAL_GAPS: dict[str, dict[str, str]] = {
+    "v1.attention.backends.flash_attn": {
+        "supports_rswa": "MATE FA3 lacks the Unlimited-OCR prefix window mask.",
+    },
+}
 
 
 def _load_manifest():

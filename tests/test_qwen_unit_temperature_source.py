@@ -4,45 +4,21 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = (
-    ROOT
-    / "vllm_musa"
-    / "patches"
-    / "series"
-    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
-)
-POLICY = ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
+STATES = ROOT / "third_party/vllm/vllm/v1/worker/gpu/sample/states.py"
 SAMPLER = ROOT / "vllm_musa" / "v1" / "sample" / "topk_topp_sampler.py"
 
 
-def test_qwen_unit_temperature_metadata_gate_is_fail_closed() -> None:
+def test_worker_skips_temperature_only_for_greedy_or_unit_rows() -> None:
     source = (
-        (
-            ROOT
-            / "vllm_musa/patches/series"
-            / "00-foundation/vllm/v1/sample/metadata.py.patch"
-        ).read_text()
-        + "\n"
-        + (
-            ROOT
-            / "vllm_musa/patches/series"
-            / "00-foundation/vllm/v1/worker/gpu_input_batch.py.patch"
-        ).read_text()
+        STATES.read_text()
+        .split("    def apply_temperature(", 1)[1]
+        .split("    def ", 1)[0]
     )
-    policy = POLICY.read_text()
-    sampler = SAMPLER.read_text()
-
-    assert "uniform_temperature: float | None = None" in source
-    assert "uniform_sampling_metadata_hints(" in source
-    assert "vocab_size not in (151936, 152064, 248320)" in policy
-    assert "if all_random:" in policy
-    assert "num_reqs <= 0" in policy
-    assert "temp_slice == np.float32(1.0)" in policy
-    assert "VLLM_MUSA_QWEN_SKIP_UNIT_TEMPERATURE" not in source
-    assert "VLLM_MUSA_QWEN_SKIP_UNIT_TEMPERATURE" not in policy
-    assert "uniform_temperature=uniform_temperature" in source
-    assert "resolve_optimization_contract" in sampler
-    assert "QWEN_LEGACY_SAMPLING" in sampler
+    assert "temp_np = self.temperature.np[idx_mapping_np]" in source
+    assert "if np.all((temp_np == 0.0) | (temp_np == 1.0)):" in source
+    assert source.index("return") < source.index(
+        "apply_temperature(logits, expanded_idx_mapping"
+    )
 
 
 def test_qwen_unit_temperature_sampler_keeps_original_fallback() -> None:

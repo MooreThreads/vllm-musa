@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/v1/worker/mamba_utils.py.patch
  1 file changed, 3 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/v1/worker/mamba_utils.py b/vllm/v1/worker/mamba_utils.py
-index a3b4eab340..cba42cc5ed 100644
+index 16d6298c47..e3efb0acd3 100644
 --- a/vllm/v1/worker/mamba_utils.py
 +++ b/vllm/v1/worker/mamba_utils.py
-@@ -469,8 +469,9 @@ def postprocess_mamba_fused_kernel(
+@@ -474,8 +474,9 @@ def postprocess_mamba_fused_kernel(
      # Update accepted-token count before early exits (per-request, so only
      # state_idx == 0 writes). Also guard on tile_idx == 0 so tiles > 0
      # (when TEMPORAL_TILES > 1) do not duplicate the store.

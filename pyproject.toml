@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-musa"
-version = "0.1.32"
+version = "0.1.36rc0"
 description = "vLLM platform plugin for Moore Threads (MUSA) GPUs"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -133,6 +133,7 @@ cudaDevAttrMaxSharedMemoryPerBlockOptin = "cudaDevAttrMaxSharedMemoryPerBlockOpt
 sharedMemPerBlockOptin = "sharedMemPerBlockOptin"
 
 [tool.typos.default.extend-words]
+certifi = "certifi"
 # torch.arange and Triton/TileLang vocabulary shared with upstream vLLM.
 arange = "arange"
 ba = "ba"

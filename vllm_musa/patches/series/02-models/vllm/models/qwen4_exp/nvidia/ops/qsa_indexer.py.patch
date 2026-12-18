@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch
  1 file changed, 40 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-index 9b28ed6dca..6aa1f0de7c 100644
+index 4ce1cedf8c..fafb5296ca 100644
 --- a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-@@ -41,7 +41,9 @@ def _qsa_mqa_paged_uniform_kernel(
+@@ -46,7 +46,9 @@ def _qsa_mqa_paged_uniform_kernel(
      DECODE_QUERY_LEN_PADDED: tl.constexpr = triton.next_power_of_2(DECODE_QUERY_LEN)
      NUM_HEADS_PADDED: tl.constexpr = triton.next_power_of_2(NUM_HEADS)
      # tl.dot requires a reduction dimension of at least 16.
@@ -23,7 +23,7 @@ index 9b28ed6dca..6aa1f0de7c 100644
      request = tl.program_id(0)
      tile_start = tl.program_id(1) * TILES_PER_PROG
      query_offsets = tl.arange(0, DECODE_QUERY_LEN_PADDED)
-@@ -135,7 +137,9 @@ def _qsa_mqa_paged_prefill_kernel(
+@@ -149,7 +151,9 @@ def _qsa_mqa_paged_prefill_kernel(
      num_columns = page_table_width * PAGE_SIZE
      NUM_HEADS_PADDED: tl.constexpr = triton.next_power_of_2(NUM_HEADS)
      # tl.dot requires a reduction dimension of at least 16.
@@ -34,9 +34,9 @@ index 9b28ed6dca..6aa1f0de7c 100644
      request = tl.program_id(0)
      query_base = tl.load(query_start_loc_ptr)
      query_end = query_offset + num_rows
-@@ -483,6 +487,40 @@ def _topk(
+@@ -581,6 +585,40 @@ def _topk(
  ) -> None:
-     # similar dispatch logic as DeepSeek indexer
+     # gvr_2 where it can run, else the cooperative/persistent chain.
      block_topk = token_topk // compress_ratio
 +    if current_platform.is_musa():
 +        # Use the MUSA port of SGLang's radix-select kernel. The workspace is
@@ -72,6 +72,6 @@ index 9b28ed6dca..6aa1f0de7c 100644
 +        block_indices[:, :k].copy_(selected.to(dtype=block_indices.dtype))
 +        return
 +
-     use_cooperative_topk = (
-         logits.shape[0] <= 64
-         and logits.stride(0) % 4 == 0
+     if use_gvr2_topk(topk_backend, block_topk, logits.shape[1]):
+         _gvr2_topk(logits, visible_blocks, block_topk, block_indices, prefill)
+         return

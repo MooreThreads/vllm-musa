@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/deepseek_v4/compressor.py.patch
  1 file changed, 41 insertions(+)
 
 diff --git a/vllm/models/deepseek_v4/compressor.py b/vllm/models/deepseek_v4/compressor.py
-index ccb864faa2..49a41cc2cc 100644
+index edaaf7f255..a9b83bd44d 100644
 --- a/vllm/models/deepseek_v4/compressor.py
 +++ b/vllm/models/deepseek_v4/compressor.py
-@@ -390,6 +390,47 @@ class DeepseekCompressor(nn.Module):
+@@ -455,6 +455,47 @@ class DeepseekCompressor(nn.Module):
              else {"launch_pdl": False}
          )
  
@@ -34,10 +34,10 @@ index ccb864faa2..49a41cc2cc 100644
 +            kv_cache = k_cache_layer.kv_cache
 +            handled, _ = try_musa_deepseek_v4_sparse_compressor(
 +                state_cache=state_cache,
-+                token_to_req_indices=token_to_req_indices,
++                token_to_req_indices=state_metadata.token_to_req_indices,
 +                positions=positions,
 +                state_slot_mapping=slot_mapping,
-+                block_table=block_table,
++                block_table=state_metadata.block_table,
 +                rms_norm_weight=self.norm.weight,
 +                cos_sin_cache=rotary_emb.cos_sin_cache,
 +                kv_cache=kv_cache,

@@ -24,24 +24,11 @@ def _has_musa_device() -> bool:
         return False
 
 
-def test_draft_tp1_evaluates_env_dynamically_without_touching_compile_cache(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    patch_path = ROOT / "vllm_musa/patches/vllm__distributed__parallel_state.patch.py"
-    spec = importlib.util.spec_from_file_location("_test_draft_tp1_patch", patch_path)
-    assert spec is not None and spec.loader is not None
-    monkeypatch.setenv("VLLM_MUSA_DRAFT_TP1", "0")
-    monkeypatch.delenv("VLLM_DISABLE_COMPILE_CACHE", raising=False)
-
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    assert mod._is_enabled() is False
-    mod.apply()
-    assert "VLLM_DISABLE_COMPILE_CACHE" not in mod.os.environ
-
-    # Toggling VLLM_MUSA_DRAFT_TP1 after module import is honored dynamically.
-    monkeypatch.setenv("VLLM_MUSA_DRAFT_TP1", "1")
-    assert mod._is_enabled() is True
+def test_object_hooks_do_not_target_removed_proposers() -> None:
+    patches = ROOT / "vllm_musa/patches"
+    for patch in patches.glob("*.patch.py"):
+        assert "vllm.v1.spec_decode.eagle" not in patch.read_text()
+        assert "vllm.v1.spec_decode.llm_base_proposer" not in patch.read_text()
 
 
 def test_collect_env_handles_empty_minidump_dir(

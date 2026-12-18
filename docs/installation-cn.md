@@ -7,9 +7,10 @@
 
 - x86_64 Linux、CPython 3.12（固定版本的 MUSA wheel 针对这一组合发布）。
 - 配备兼容 MUSA 驱动和工具包的摩尔线程（Moore Threads）GPU。
-- vLLM-MUSA v0.32.0-dev 及对应的 PyTorch/MUSA wheel。
+- 本分支的 vLLM `0.36.0rc0` 候选版本及配套 PyTorch/MUSA wheel。
 
-v0.32.0-dev 依赖栈使用 PyTorch 2.13.x。驱动、工具包和 wheel 应来自同一版本系列。
+MUSA 构建使用 `requirements/musa_private.txt` 固定的 PyTorch 与 torch_musa
+`2.13.0.post1+musa5.2.0`，不能替换成上游 CPU CI 使用的 wheel。
 
 ## 软件包索引
 
@@ -46,14 +47,11 @@ docker pull "${VLLM_MUSA_IMAGE}"
 
 ## 源码安装
 
-MUSA wheel 位于摩尔线程软件包索引中。对于 v0.32.0 开发系列，请克隆对应的
-源码分支（也可以替换为部署所用的确切 release tag 或 commit），再安装
-MUSA wheel 和公共依赖：
+请从本分支的源码根目录开始验证候选版本，不能用已发布的 0.32.0 镜像代替。
+先核对 `VLLM_TAG` 和 `VLLM_COMMIT`，再依次安装摩尔线程的 MUSA wheel 和公共依赖：
 
 ```bash
-git clone --branch v0.32.0-dev --single-branch \
-  https://github.com/MooreThreads/vllm-musa.git
-cd vllm-musa
+grep '^VLLM_' third_party/PINS
 
 export MUSA_PIP_INDEX_URL=https://dl.mthreads.com/repo/api/pypi/pypi/simple
 export PYPI_INDEX_URL=https://pypi.org/simple

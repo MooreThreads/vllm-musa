@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa_indexer.py
+
+Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa_indexer.py.patch
+---
+ vllm/models/qwen4_exp/nvidia/qsa_indexer.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/models/qwen4_exp/nvidia/qsa_indexer.py b/vllm/models/qwen4_exp/nvidia/qsa_indexer.py
+index be7479559c..b638b6f64a 100644
+--- a/vllm/models/qwen4_exp/nvidia/qsa_indexer.py
++++ b/vllm/models/qwen4_exp/nvidia/qsa_indexer.py
+@@ -22,7 +22,12 @@ from ..common.qsa_indexer import (
+     QSARawKeyCache,
+     canonical_qsa_rope_positions,
+ )
+-from .ops.qsa_prepare import qsa_prepare
++if current_platform.is_musa():
++    # Same launch contract and math as the in-tree NVIDIA kernel, with the
++    # raw-state source select expressed as two masked loads for MUSA Triton.
++    from vllm_musa.kernels.qsa_prepare import qsa_prepare
++else:
++    from .ops.qsa_prepare import qsa_prepare
+ 
+ if TYPE_CHECKING:
+     from .qsa import Qwen4ExpQSAAttention

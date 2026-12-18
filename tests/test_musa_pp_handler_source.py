@@ -157,7 +157,8 @@ def _exec_defs(path: Path, bindings: dict) -> dict:
         )
     ]
     ns = dict(bindings)
-    exec(compile(tree, str(path), "exec"), ns)
+    source = "from __future__ import annotations\n" + ast.unparse(tree)
+    exec(compile(source, str(path), "exec"), ns)
     return ns
 
 
@@ -263,6 +264,7 @@ def _build_env(*, is_musa=True, world_size=2, rank=0, group_ranks=None, ev_fn=No
         get_pp_group=lambda: pp_group,
         get_cpu_distributed_timeout_or_none=lambda: 60,
         current_platform=platform,
+        NcclBroadcast=MagicMock(),
         async_tensor_h2d=async_h2d,
         InputBatch=object,
         IntermediateTensors=object,
@@ -290,7 +292,7 @@ def _build_env(*, is_musa=True, world_size=2, rank=0, group_ranks=None, ev_fn=No
     )
 
 
-def _batch(np_mod, idxs=(0, 1)):
+def _batch(np_mod, idxs=(0, 1), num_draft_tokens=0):
     n = len(idxs)
     return NS(
         num_reqs=n,
@@ -299,6 +301,7 @@ def _batch(np_mod, idxs=(0, 1)):
         num_computed_tokens_np=np_mod.array([1] * n),
         prefill_len_np=np_mod.array([1] * n),
         num_scheduled_tokens=1,
+        num_draft_tokens=num_draft_tokens,
         max_seq_len_np=None,
         is_prefilling_np=np_mod.array([False] * n),
     )
@@ -317,7 +320,14 @@ def test_generic_naming_and_pp_cpu_broadcast_env_toggle(monkeypatch):
         pp_m.make_sibling_device_group.assert_not_called()
         assert isinstance(h_m._cpu_relay, relay_cls)
         assert not isinstance(h_m, relay_cls)
-        assert h_m.broadcast_group == ("gloo", (0, 2, 4), "gloo", "pp_broadcast", 60)
+        assert h_m.broadcasts == {} and h_m.broadcast_specs == {}
+        assert h_m._cpu_relay.broadcast_group == (
+            "gloo",
+            (0, 2, 4),
+            "gloo",
+            "pp_broadcast",
+            60,
+        )
         assert len(groups_m) == 2 and h_m._cpu_relay._cpu_ring[0].pin_memory
     finally:
         h_m.shutdown()
@@ -367,27 +377,24 @@ def test_pp3_packed_gloo_broadcast_spec_drafts_and_freed_masking(monkeypatch):
     receiver = r_cls(4, 2, "musa:1")
     try:
         assert receiver.get_prev_sampled_outputs() is None
-        assert receiver.receive(_batch(np_r))
+        assert receiver.receive(_batch(np_r, num_draft_tokens=4), recv_drafts=True)
         sender.broadcast(
-            _make_tensor([[11, 12], [21, 22]]),
+            _make_tensor([[11, 12, 0], [21, 22, 0]]),
             _make_tensor([2, 1], "int32"),
             _make_tensor([0, 1], "int32"),
-            _batch(np_s),
+            _batch(np_s, num_draft_tokens=4),
         )
-        sender.broadcast_drafts(
-            _make_tensor([[101, 102], [201, 202], [9, 9], [8, 8]]), _batch(np_s)
-        )
+        sender.broadcast_drafts(_make_tensor([[101, 102], [201, 202]]))
         assert receiver.get_prev_sampled_outputs() is None
         assert receiver.get_prev_sampled_outputs() is None
 
         receiver.on_req_idx_freed(0)
-        draft_tbl = _make_tensor([[0, 0]] * 4, device="musa:1")
-        out = receiver.get_prev_sampled_outputs(draft_tokens_to_update=draft_tbl)
+        out = receiver.get_prev_sampled_outputs()
         assert waited == [(16,), (2, 2)]
         assert out["sampled_tokens"].data == [[11, 12, 0], [21, 22, 0]]
         assert out["num_sampled"].data == [2, 1] and out["num_rejected"].data == [0, 1]
         assert out["idx_mapping"].data == [-1, 1]
-        assert draft_tbl.data[:2] == [[0, 0], [201, 202]]
+        assert out["draft_tokens"].data == [[101, 102], [201, 202]]
         assert ev_sync.call_count == 2
         torch_s.cuda.set_device.assert_called_once_with("musa:2")
     finally:
@@ -407,7 +414,7 @@ def test_all_excluded_slot_waits_and_shutdown_drains_and_surfaces_errors(monkeyp
     try:
         for tok in (7, 8):
             assert receiver.get_prev_sampled_outputs() is None
-            receiver.receive(_batch(np_r, (0,)))
+            receiver.receive(_batch(np_r, (0,)), recv_drafts=False)
             sender.broadcast(
                 _make_tensor([[tok]]),
                 _make_tensor([1], "int32"),
@@ -460,6 +467,7 @@ def test_model_runner_shutdown_calls_pp_handler_shutdown():
                 )
             ),
             set_offloader=lambda _: None,
+            current_platform=NS(is_rocm=lambda: False, is_cuda=lambda: False),
             free_before_shutdown=lambda _: None,
             clear_layer_kv_caches=lambda _: None,
             gc=NS(collect=lambda: None),
@@ -470,8 +478,9 @@ def test_model_runner_shutdown_calls_pp_handler_shutdown():
     scope["shutdown"](
         NS(
             pp_handler=NS(shutdown=lambda: events.append("pp")),
+            eplb_state=NS(stop_async_loop=lambda: events.append("eplb")),
             aux_output_connector=None,
             vllm_config=object(),
         )
     )
-    assert events == ["pp", "sync"]
+    assert events == ["eplb", "pp", "sync"]

@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt csrc/torch_bindings.cpp
 
 Musa-Series: 00-foundation/csrc/torch_bindings.cpp.patch
 ---
- csrc/torch_bindings.cpp | 82 +++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 82 insertions(+)
+ csrc/torch_bindings.cpp | 77 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
 
 diff --git a/csrc/torch_bindings.cpp b/csrc/torch_bindings.cpp
-index 3d4f9ab273..54bb9c2e02 100644
+index b9d6f1c801..587ca2adca 100644
 --- a/csrc/torch_bindings.cpp
 +++ b/csrc/torch_bindings.cpp
-@@ -181,10 +181,12 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -187,10 +187,12 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
        "bool");
  
    // CUTLASS nvfp4 block scaled GEMM
@@ -20,12 +20,12 @@ index 3d4f9ab273..54bb9c2e02 100644
    ops.def(
        "cutlass_scaled_fp4_mm(Tensor! out, Tensor a, Tensor b,"
        "                      Tensor block_scale_a, Tensor block_scale_b,"
-       "                      Tensor alpha) -> ()");
+       "                      Tensor alpha, Tensor? bias=None) -> ()");
 +#endif
  
    // cutlass nvfp4 block scaled group GEMM
    ops.def(
-@@ -199,10 +201,12 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -205,10 +207,12 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
        " Tensor problem_sizes, Tensor expert_offsets, Tensor sf_offsets) -> ()");
  
    // Compute NVFP4 block quantized tensor.
@@ -38,7 +38,7 @@ index 3d4f9ab273..54bb9c2e02 100644
  
    // Out variant
    // TODO: Add out_variant tag once PyTorch supports it (added in 2.11)
-@@ -212,24 +216,30 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -218,24 +222,30 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
    // via torch.library.Library.define(..., tags=(torch.Tag.out_variant,))
    // with the .impl remaining in C++.
    // See pytorch/pytorch#176117.
@@ -69,8 +69,8 @@ index 3d4f9ab273..54bb9c2e02 100644
  
    // Compute MXFP4 experts quantization (32-element blocks, E8M0 SFs).
    ops.def(
-@@ -245,9 +255,11 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
-       "Tensor output_scale_offset_by_experts, int n_experts) -> ()");
+@@ -253,9 +263,11 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+       "Tensor? sorted_expert_ids=None) -> ()");
  
    // Fused SiLU+Mul+NVFP4 quantization.
 +#ifndef USE_MUSA
@@ -81,23 +81,23 @@ index 3d4f9ab273..54bb9c2e02 100644
  
    // Check if cutlass_scaled_mm_fp4 is supported for CUDA devices
    // of the given capability
-@@ -502,6 +514,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
- #endif
+@@ -546,6 +558,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+       "Tensor? q_weight=None, Tensor? k_weight=None) -> ()");
  
    // Horizontally-fused MiniMax-M3 QK-norm + partial NeoX RoPE + KV-insert.
 +#ifndef USE_MUSA
    ops.def(
        "fused_minimax_m3_qknorm_rope_kv_insert("
        "Tensor! qkv, Tensor q_norm_weight, Tensor k_norm_weight, "
-@@ -515,6 +528,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
-       "str kv_cache_dtype, bool skip_index_branch=False, "
-       "Tensor!? q_fp8_out=None, float q_fp8_scale=1.0, "
-       "Tensor? kv_k_scale=None, Tensor? kv_v_scale=None) -> ()");
+@@ -569,6 +582,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+       "Tensor positions, Tensor slot_mapping, Tensor! kv_cache, "
+       "Tensor cache_offsets, Tensor k_scale, Tensor scale_offsets, "
+       "int rotary_dim, float eps, str kv_cache_dtype) -> ()");
 +#endif
  
  #ifdef VLLM_ENABLE_FUSED_KDA_DECODE
    ops.def(
-@@ -572,6 +586,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -701,6 +715,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
        "Tensor output_mask, Tensor repetition_penalties) -> ()");
  
    // Optimized top-k per row operations.
@@ -105,7 +105,7 @@ index 3d4f9ab273..54bb9c2e02 100644
    ops.def(
        "top_k_per_row_prefill(Tensor logits, Tensor rowStarts, Tensor rowEnds, "
        "Tensor! indices, int numRows, int stride0, "
-@@ -582,6 +597,8 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -711,6 +726,8 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
        "Tensor seq_lens, Tensor! indices, "
        "int numRows, int stride0, int stride1, int topK) -> ()");
  
@@ -114,7 +114,7 @@ index 3d4f9ab273..54bb9c2e02 100644
    ops.def(
        "persistent_topk(Tensor logits, Tensor lengths, Tensor! output, "
        "Tensor workspace, int k, int max_seq_len) -> ()");
-@@ -621,12 +638,14 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -754,12 +771,14 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
    ops.def("gelu_tanh_and_mul(Tensor! out, Tensor input) -> ()");
  
    // FATReLU implementation.
@@ -129,26 +129,25 @@ index 3d4f9ab273..54bb9c2e02 100644
  
    // SituGLU implementation used in Kimi models.
    ops.def(
-@@ -740,6 +759,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
+@@ -855,6 +874,7 @@ STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops) {
        "Tensor(h!) n_gram_ids) -> ()");
  }
  
 +#if !defined(USE_MUSA)
  STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops) {
-   // LongCat n-gram embedding index kernel.
-   ops.impl("ngram_compute_n_gram_ids", TORCH_BOX(&ngram_compute_n_gram_ids));
-@@ -875,8 +895,10 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops) {
+ #ifdef VLLM_ENABLE_FUSED_MQA_TOPK
+   ops.impl("fused_mqa_topk_prefill", TORCH_BOX(&fused_mqa_topk_prefill));
+@@ -1019,7 +1039,9 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops) {
    ops.impl("swigluoai_and_mul", TORCH_BOX(&swigluoai_and_mul));
    ops.impl("situ_and_mul", TORCH_BOX(&situ_and_mul));
    ops.impl("situ_and_mul_quant", TORCH_BOX(&situ_and_mul_quant));
 +#ifndef USE_MUSA
-   ops.impl("masked_situ_and_mul", TORCH_BOX(&masked_situ_and_mul));
    ops.impl("masked_moe_activation", TORCH_BOX(&masked_moe_activation));
 +#endif
    ops.impl("gelu_new", TORCH_BOX(&gelu_new));
    ops.impl("gelu_fast", TORCH_BOX(&gelu_fast));
    ops.impl("gelu_quick", TORCH_BOX(&gelu_quick));
-@@ -905,6 +927,7 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CPU, ops) {
+@@ -1047,6 +1069,7 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CPU, ops) {
    ops.impl("get_cuda_view_from_cpu_tensor",
             TORCH_BOX(&get_cuda_view_from_cpu_tensor));
  }
@@ -156,7 +155,7 @@ index 3d4f9ab273..54bb9c2e02 100644
  
  STABLE_TORCH_LIBRARY_FRAGMENT(_C_cuda_utils, cuda_utils) {
    cuda_utils.def("get_device_attribute(int attribute, int device_id) -> int");
-@@ -923,6 +946,7 @@ STABLE_TORCH_LIBRARY_IMPL(_C_cuda_utils, CompositeExplicitAutograd,
+@@ -1065,6 +1088,7 @@ STABLE_TORCH_LIBRARY_IMPL(_C_cuda_utils, CompositeExplicitAutograd,
  // there is no device to dispatch on. CompositeExplicitAutograd makes them
  // available for all backends. This is the stable ABI equivalent of calling
  // ops.impl("op_name", &func) without a dispatch key in the non-stable API.
@@ -164,7 +163,7 @@ index 3d4f9ab273..54bb9c2e02 100644
  STABLE_TORCH_LIBRARY_IMPL(_C, CompositeExplicitAutograd, ops) {
  #ifndef USE_ROCM
    ops.impl("cutlass_scaled_mm_supports_fp8",
-@@ -1167,5 +1191,63 @@ STABLE_TORCH_LIBRARY_IMPL(_C_cache_ops, CUDA, ops) {
+@@ -1304,5 +1328,58 @@ STABLE_TORCH_LIBRARY_IMPL(_C_cache_ops, CUDA, ops) {
    ops.impl("cp_gather_indexer_k_quant_cache",
             TORCH_BOX(&cp_gather_indexer_k_quant_cache));
  }
@@ -185,9 +184,6 @@ index 3d4f9ab273..54bb9c2e02 100644
 +  ops.impl("gelu_and_mul", TORCH_BOX(&gelu_and_mul));
 +  ops.impl("gelu_tanh_and_mul", TORCH_BOX(&gelu_tanh_and_mul));
 +  ops.impl("situ_and_mul", TORCH_BOX(&situ_and_mul));
-+#ifndef USE_MUSA
-+  ops.impl("masked_situ_and_mul", TORCH_BOX(&masked_situ_and_mul));
-+#endif
 +  ops.impl("gelu_new", TORCH_BOX(&gelu_new));
 +  ops.impl("gelu_fast", TORCH_BOX(&gelu_fast));
 +  ops.impl("gelu_quick", TORCH_BOX(&gelu_quick));
@@ -223,8 +219,6 @@ index 3d4f9ab273..54bb9c2e02 100644
 +  // sampler penalty (sampler.cu); its upstream CUDA impl block is USE_MUSA-excluded.
 +  ops.impl("apply_repetition_penalties_", TORCH_BOX(&apply_repetition_penalties_));
 +  ops.impl("merge_attn_states", TORCH_BOX(&merge_attn_states));
-+  ops.impl("selective_scan_fwd", TORCH_BOX(&selective_scan_fwd));
-+  ops.impl("persistent_topk", TORCH_BOX(&persistent_topk));
 +}
 +#endif
  REGISTER_EXTENSION(_C_stable_libtorch)

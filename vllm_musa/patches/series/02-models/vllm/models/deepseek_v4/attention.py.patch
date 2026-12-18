@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/attention.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/attention.py.patch
 ---
- vllm/models/deepseek_v4/attention.py | 183 +++++++++++++++++++++++++--
- 1 file changed, 170 insertions(+), 13 deletions(-)
+ vllm/models/deepseek_v4/attention.py | 181 +++++++++++++++++++++++++--
+ 1 file changed, 173 insertions(+), 8 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 4f756538fb..26ce564c72 100644
+index e5a92c3920..806371b123 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
-@@ -36,6 +36,7 @@ if TYPE_CHECKING:
+@@ -37,6 +37,7 @@ if TYPE_CHECKING:
  
  from vllm.config import (
      CacheConfig,
@@ -20,7 +20,7 @@ index 4f756538fb..26ce564c72 100644
      VllmConfig,
      get_current_vllm_config,
  )
-@@ -67,6 +68,7 @@ from vllm.v1.kv_cache_interface import (
+@@ -73,6 +74,7 @@ from vllm.v1.kv_cache_interface import (
      MLAAttentionSpec,
      get_kv_quant_mode,
  )
@@ -28,7 +28,7 @@ index 4f756538fb..26ce564c72 100644
  
  logger = init_logger(__name__)
  
-@@ -90,6 +92,115 @@ def _fill_short_context_topk_indices(
+@@ -96,6 +98,115 @@ def fill_short_context_topk_indices(
      )
  
  
@@ -144,7 +144,7 @@ index 4f756538fb..26ce564c72 100644
  def _resolve_dsv4_kv_cache_dtype(
      use_fp8_ds_mla_layout: bool,
      kv_cache_dtype: str,
-@@ -544,7 +655,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -547,7 +658,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          qr_scale: torch.Tensor | None,
          kv_score: torch.Tensor,
          indexer_kv_score: torch.Tensor,
@@ -153,16 +153,7 @@ index 4f756538fb..26ce564c72 100644
          positions: torch.Tensor,
          o_padded: "torch.Tensor | QuantizedActivation",
      ) -> None:
-@@ -573,7 +684,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
-         qr_scale: torch.Tensor | None,
-         kv_score: torch.Tensor,
-         indexer_kv_score: torch.Tensor,
--        indexer_weights: torch.Tensor,
-+        indexer_weights: torch.Tensor | None,
-         positions: torch.Tensor,
-         o_padded: "torch.Tensor | QuantizedActivation",
-     ) -> None:
-@@ -584,7 +695,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -558,7 +669,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          attn_metadata = get_forward_context().attn_metadata
          indexer = self.indexer
          compressor = self.compressor
@@ -171,7 +162,7 @@ index 4f756538fb..26ce564c72 100644
  
          def project_query_and_cache_kv() -> torch.Tensor:
              q = self._wq_b_proj(qr, qr_scale).view(
-@@ -601,6 +712,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -575,6 +686,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          # indexer.
          if indexer is not None:
              assert compressor is not None
@@ -180,7 +171,7 @@ index 4f756538fb..26ce564c72 100644
              q, (indexer_inputs, _) = execute_in_parallel(
                  project_query_and_cache_kv,
                  [
-@@ -617,8 +730,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -591,8 +704,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
                  ],
                  self.ln_events[0],
                  [self.ln_events[1], self.ln_events[2]],
@@ -193,7 +184,7 @@ index 4f756538fb..26ce564c72 100644
              )
              index_q, index_q_scale, index_weights_out = indexer_inputs
          elif compressor is not None:
-@@ -629,6 +745,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -603,6 +719,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
                  self.ln_events[0],
                  self.ln_events[1],
                  aux_stream,
@@ -201,35 +192,33 @@ index 4f756538fb..26ce564c72 100644
              )
          else:
              q = project_query_and_cache_kv()
-@@ -692,10 +809,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -666,7 +783,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
              compressor = self.compressor
  
              def compressor_kv_score() -> torch.Tensor:
--                return torch.mm(
+-                return compressor.fused_wkv_wgate(hidden_states)
 +                return _musa_deepseek_v4_linear_out_dtype(
-                     hidden_states,
--                    compressor.fused_wkv_wgate.weight.T,
--                    out_dtype=torch.float32,
++                    hidden_states,
 +                    compressor.fused_wkv_wgate.weight,
 +                    torch.float32,
-                 )
++                )
  
              aux_fns[0] = compressor_kv_score
-@@ -709,10 +826,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+ 
+@@ -679,7 +800,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
                  return weights
  
              def indexer_compressor_kv_score() -> torch.Tensor:
--                return torch.mm(
+-                return indexer.compressor.fused_wkv_wgate(hidden_states)
 +                return _musa_deepseek_v4_linear_out_dtype(
-                     hidden_states,
--                    indexer.compressor.fused_wkv_wgate.weight.T,
--                    out_dtype=torch.float32,
++                    hidden_states,
 +                    indexer.compressor.fused_wkv_wgate.weight,
 +                    torch.float32,
-                 )
++                )
  
              aux_fns[1] = indexer_weights_proj
-@@ -724,8 +841,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+             aux_fns[2] = indexer_compressor_kv_score
+@@ -690,8 +815,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
              self.ln_events[0],
              self.ln_events[1:4],
              aux_streams,
@@ -244,7 +233,7 @@ index 4f756538fb..26ce564c72 100644
          )
  
          return qr_kv, kv_score, indexer_kv_score, indexer_weights
-@@ -789,6 +910,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -755,6 +884,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          cos_sin_cache = self.rotary_emb.cos_sin_cache
          cache_dtype = swa_kv_cache.dtype
  
@@ -264,7 +253,7 @@ index 4f756538fb..26ce564c72 100644
          # kv is unchanged; attention reads kv solely via swa_kv_cache.
          if cache_dtype == torch.uint8:
              # fp8_ds_mla UE8M0 paged path. Horizontally fused:
-@@ -1030,6 +1164,25 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1009,6 +1151,25 @@ class DeepseekV4Indexer(nn.Module):
              use_fp4_cache=self.use_fp4_kv,
          )
  
@@ -287,10 +276,10 @@ index 4f756538fb..26ce564c72 100644
 +                vllm_config, contract=optimization_contract
 +            )
 +
-         self.indexer_op = SparseAttnIndexer(
+         self.indexer_op = self._get_attn_cls()(
              self.k_cache,
              self.quant_block_size,
-@@ -1042,6 +1195,8 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1021,6 +1182,8 @@ class DeepseekV4Indexer(nn.Module):
              skip_k_cache_insert=True,
              use_fp4_cache=self.use_fp4_kv,
              compress_ratio=self.compress_ratio,
@@ -299,7 +288,7 @@ index 4f756538fb..26ce564c72 100644
          )
  
          # None on ROCm — maybe_execute_in_parallel falls back to sequential.
-@@ -1122,12 +1277,14 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1114,12 +1277,14 @@ class DeepseekV4Indexer(nn.Module):
          if not skip_compressor:
              # compressor returns None and writes K to the indexer KV cache; the
              # join orders that write before indexer_op (skip_k_cache_insert=True).

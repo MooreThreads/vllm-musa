@@ -164,7 +164,11 @@ def shared():
         )
     )
 
-    def make(*, enabled=True, dbo=False, internal=False):
+    def make(*, enabled=True, dbo=False, internal=False, fully_sharded=False):
+        lora = SimpleNamespace(fully_sharded_loras=True) if fully_sharded else None
+        namespace["get_current_vllm_config_or_none"] = lambda: SimpleNamespace(
+            lora_config=lora
+        )
         return namespace["SharedExperts"](
             lambda inputs: inputs,
             config,
@@ -199,10 +203,10 @@ def test_musa_external_overlap_honors_token_threshold_and_opt_in(
 
 
 @pytest.mark.parametrize(
-    "guard", ["sequence_parallel", "threshold", "auxiliary", "eplb"]
+    "guard", ["sequence_parallel", "threshold", "auxiliary", "eplb", "fully_sharded"]
 )
 def test_existing_execution_guards_remain_effective(shared, guard):
-    experts = shared.make()
+    experts = shared.make(fully_sharded=guard == "fully_sharded")
     if guard == "eplb":
         experts._moe_config.moe_parallel_config.enable_eplb = True
     elif guard == "sequence_parallel":

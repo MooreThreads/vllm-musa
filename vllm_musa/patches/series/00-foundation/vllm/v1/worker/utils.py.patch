@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/v1/worker/utils.py.patch
  1 file changed, 5 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
-index d10cdcec64..166b5da71f 100644
+index 072ddc4cae..d678ce3b4c 100644
 --- a/vllm/v1/worker/utils.py
 +++ b/vllm/v1/worker/utils.py
 @@ -352,10 +352,13 @@ class AttentionGroup:
@@ -27,4 +27,4 @@ index d10cdcec64..166b5da71f 100644
 +            self._with_kernel_block_table(common_attn_metadata, ubatch_idx), **kwargs
          )
  
-     def build_metadata_for_drafting(
+     def _with_kernel_block_table(

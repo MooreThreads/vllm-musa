@@ -17,6 +17,18 @@ def _read_patch(path: Path) -> str:
     return path.read_bytes().decode("utf-8", errors="surrogateescape")
 
 
+def test_mooncake_ep_native_probe_only_runs_for_selected_backend() -> None:
+    target = "vllm/model_executor/layers/fused_moe/all2all_utils.py"
+    section = _patch_section(
+        _read_patch(SERIES / f"01-components/{target}.patch"), target
+    )
+    assert "-    if has_mooncake_ep():" in section
+    branch = section.split("elif moe.use_mooncake_ep_kernels:", 1)[1]
+    assert branch.index("+        if not has_mooncake_ep():") < branch.index(
+        "+        from .prepare_finalize.mooncake_ep import"
+    )
+
+
 def test_modelopt_fp8_uses_musa_capability_floor() -> None:
     patch_path = (
         SERIES
@@ -56,37 +68,29 @@ def test_gated_qkv_series_patch_uses_generic_ir_contract() -> None:
     assert "ir.ops.gated_qkv_rms_norm_rope(" in section
     assert "q, k = ir.ops.gated_qkv_rms_norm_rope(" in section
     assert "q, k, gate = ir.ops.gated_qkv_rms_norm_rope(" not in section
-    assert "attn_output.view_as(gate) * torch.sigmoid(gate)" in section
+    assert "return q, k, v, gate.reshape(*orig_shape, -1), None" in section
+    assert section.index("attn_output = attn_output.view_as(gate)") < section.index(
+        "attn_output = attn_output * torch.sigmoid(gate)"
+    )
     assert "VLLM_MUSA_EXPERIMENTAL_GATED_QKV_MROPE" not in base
     assert "VLLM_MUSA_EXPERIMENTAL_GATED_QKV_MROPE" not in caller
 
 
-def test_deepseek_v4_spec_metadata_upload_series_patch_present() -> None:
+def test_spec_decode_preserves_device_logits_indices_in_v2_runner() -> None:
     series = _patch_section(
-        _read_patch(SERIES / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"),
-        "vllm/v1/worker/gpu_model_runner.py",
+        _read_patch(SERIES / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"),
+        "vllm/v1/worker/gpu/model_runner.py",
     )
-
-    assert "_spec_cu_num_draft_tokens" in series
-    assert "_spec_cu_num_sampled_tokens" in series
-    assert "_spec_logits_indices" in series
-    assert "_spec_target_logits_indices" in series
-    assert "_spec_bonus_logits_indices" in series
-    assert (
-        "self._spec_target_logits_indices = self._make_buffer(\n"
-        "+            self.max_num_tokens, dtype=torch.int64\n"
-        "+        )" in series
-    )
-    assert "current_platform.is_musa()" in series
-    assert "copy_to_gpu(num_sampled_total)" in series
-    musa_branch = series.split("copy through persistent pinned CPU buffers", 1)[
-        1
-    ].split("else:", 1)[0]
-    assert "torch.from_numpy(cu_num_draft_tokens).to" not in musa_branch
-    assert "torch.from_numpy(cu_num_sampled_tokens).to" not in musa_branch
-    assert "torch.from_numpy(logits_indices).to" not in musa_branch
-    assert "torch.from_numpy(target_logits_indices).to" not in musa_branch
-    assert "torch.from_numpy(bonus_logits_indices).to" not in musa_branch
+    added = "\n".join(line[1:] for line in series.splitlines() if line.startswith("+"))
+    selector, fallback = added.split("if model_inputs is None:", 1)
+    assert "total_num_draft_tokens," in selector
+    assert "logits_indices = combine_sampled_and_draft_tokens(" in fallback
+    assert "self.req_states.draft_tokens," in fallback
+    assert "cu_num_logits," in fallback
+    assert "self.model_state.num_new_sampled_tokens_per_step," in fallback
+    assert "torch.from_numpy" not in fallback
+    worker = SERIES.parents[1] / "v1/worker/qwen_fused_next_input_ids.py"
+    assert "or total_num_draft_tokens != 0" in worker.read_text()
 
 
 def test_deepseek_v4_materialized_indexer_series_patch_present() -> None:

@@ -10,10 +10,10 @@ Musa-Series: 02-models/vllm/models/deepseek_v41/common/ops/cache_utils.py.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/vllm/models/deepseek_v41/common/ops/cache_utils.py b/vllm/models/deepseek_v41/common/ops/cache_utils.py
-index a6139c71f8..e0caefff65 100644
+index 87d2142fbb..b86fe49740 100644
 --- a/vllm/models/deepseek_v41/common/ops/cache_utils.py
 +++ b/vllm/models/deepseek_v41/common/ops/cache_utils.py
-@@ -742,7 +742,7 @@ def dequantize_and_gather_k_cache_triton(
+@@ -642,7 +642,7 @@ def dequantize_and_gather_k_cache_triton(
      gather_workers = gather_num_workers(max_gather_len)
      kernel = (
          _dequantize_and_gather_k_one_pass_kernel

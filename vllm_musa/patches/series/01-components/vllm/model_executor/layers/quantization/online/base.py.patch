@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/quantization/online/base.p
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/quantization/online/base.py b/vllm/model_executor/layers/quantization/online/base.py
-index 511714837f..7337c3c444 100644
+index 92bb4fb90f..813f0188eb 100644
 --- a/vllm/model_executor/layers/quantization/online/base.py
 +++ b/vllm/model_executor/layers/quantization/online/base.py
-@@ -209,7 +209,8 @@ class OnlineQuantizationConfig(QuantizationConfig):
+@@ -297,7 +297,8 @@ class OnlineQuantizationConfig(QuantizationConfig):
      def get_min_capability(cls) -> int:
          # Note: as more online quant schemes will be added, this
          # value will become the minimum across all supported schemes.

@@ -5,18 +5,17 @@ Subject: [PATCH] MUSA: adapt vllm/platforms/rocm.py
 
 Musa-Series: 00-foundation/vllm/platforms/rocm.py.patch
 ---
- vllm/platforms/rocm.py | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ vllm/platforms/rocm.py | 1 +
+ 1 file changed, 1 insertion(+)
 
 diff --git a/vllm/platforms/rocm.py b/vllm/platforms/rocm.py
-index 807e571002..9653ec175a 100644
+index 58d8e97a1c..1ce6c8a035 100644
 --- a/vllm/platforms/rocm.py
 +++ b/vllm/platforms/rocm.py
-@@ -1360,7 +1360,7 @@ class RocmPlatform(Platform):
-             default,
-             rms_norm=rms_norm,
-             fused_add_rms_norm=rms_norm,
--            gelu_and_mul_sparse=["native"],
+@@ -1505,6 +1505,7 @@ class RocmPlatform(Platform):
+             gelu_and_mul_sparse=["native"],
+             rotary_embedding=rotary_embedding,
+             rotary_embedding_query_only=rotary_embedding_query_only,
 +            gated_qkv_rms_norm_rope=["native"],
          )
  

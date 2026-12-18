@@ -5,36 +5,38 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/workspace.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/workspace.py.patch
 ---
- vllm/v1/worker/workspace.py | 31 +++++++++++++++++++++++++++++++
- 1 file changed, 31 insertions(+)
+ vllm/v1/worker/workspace.py | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
-index a05534281c..c60c4532a8 100644
+index 8cad1f4b4f..c82eb072df 100644
 --- a/vllm/v1/worker/workspace.py
 +++ b/vllm/v1/worker/workspace.py
-@@ -73,6 +73,8 @@ class WorkspaceManager:
-         self._persistent_resources: list[dict[Hashable, object]] = [
-             {} for _ in self._current_workspaces
+@@ -82,6 +82,8 @@ class WorkspaceManager:
+         self._retained: list[tuple[Hashable, int] | None] = [
+             None for _ in self._current_workspaces
          ]
 +        self._intervening_high_water: list[int] = [0] * len(self._current_workspaces)
 +        self._last_request_bytes: list[int] = [0] * len(self._current_workspaces)
          self._locked: bool = False
  
      @staticmethod
-@@ -197,6 +199,12 @@ class WorkspaceManager:
+@@ -219,8 +221,13 @@ class WorkspaceManager:
          # Calculate cumulative offsets using itertools.accumulate
          offsets = list(accumulate([0] + aligned_bytes[:-1]))
  
-+        workspace_id = self._get_workspace_id()
+-        current_workspace = self._ensure_workspace_size(total_bytes)
+         workspace_id = self._get_workspace_id()
 +        prev_bytes = self._last_request_bytes[workspace_id]
 +        if prev_bytes > self._intervening_high_water[workspace_id]:
 +            self._intervening_high_water[workspace_id] = prev_bytes
 +        self._last_request_bytes[workspace_id] = total_bytes
 +
-         current_workspace = self._ensure_workspace_size(total_bytes)
- 
-         return [
-@@ -206,6 +214,29 @@ class WorkspaceManager:
++        current_workspace = self._ensure_workspace_size(total_bytes)
+         retained = self._retained[workspace_id]
+         if retained is not None and total_bytes > retained[1]:
+             self._retained[workspace_id] = None
+@@ -232,6 +239,29 @@ class WorkspaceManager:
              for i in range(len(shapes_and_dtypes))
          ]
  
@@ -61,6 +63,6 @@ index a05534281c..c60c4532a8 100644
 +        self._last_request_bytes[workspace_id] = 0
 +        return offset, intervening
 +
-     def _ensure_workspace_size(self, required_bytes: int) -> torch.Tensor:
-         """Ensure workspace is allocated and large enough, return current workspace.
- 
+     def get_retained(
+         self, key: Hashable, shape: tuple[int, ...], dtype: torch.dtype
+     ) -> tuple[torch.Tensor, bool]:

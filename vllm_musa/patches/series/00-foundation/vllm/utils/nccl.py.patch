@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/utils/nccl.py.patch
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/utils/nccl.py b/vllm/utils/nccl.py
-index 1136661f6e..721ade7fcf 100644
+index 589e75c7c6..48d8836392 100644
 --- a/vllm/utils/nccl.py
 +++ b/vllm/utils/nccl.py
 @@ -18,7 +18,7 @@ logger = init_logger(__name__)

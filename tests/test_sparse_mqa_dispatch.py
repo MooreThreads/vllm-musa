@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import importlib
 import importlib.util
 import os
@@ -110,6 +111,8 @@ def _load_nodes(filename, names, namespace):
 @pytest.fixture
 def dispatcher():
     namespace = dict(
+        bisect=bisect,
+        cdiv=lambda value, divisor: (value + divisor - 1) // divisor,
         dataclass=dataclass,
         replace=replace,
         product=product,
@@ -122,18 +125,30 @@ def dispatcher():
     )
     _load_nodes(VLLM / "forward_context.py", {"BatchDescriptor"}, namespace)
     _load_nodes(
+        VLLM / "config/compilation.py",
+        {"decode_cudagraph_capture_shapes", "decode_cudagraph_capture_max_tokens"},
+        namespace,
+    )
+    _load_nodes(
         VLLM / "v1/worker/gpu/cudagraph_utils.py",
         {"BatchExecutionDescriptor", "_is_compatible", "CudaGraphManager"},
         namespace,
     )
     manager = namespace["CudaGraphManager"].__new__(namespace["CudaGraphManager"])
     manager.vllm_config = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=131072),
         speculative_config=None,
         cache_config=SimpleNamespace(use_kda_recoverssm=False),
     )
     manager.compilation_config = SimpleNamespace(
-        max_cudagraph_capture_size=4, cudagraph_capture_sizes=[1, 2, 4]
+        max_cudagraph_capture_size=4,
+        max_decode_cudagraph_capture_tokens=None,
+        prefill_cudagraph_capture_token_sizes=[1, 2, 4],
+        decode_cudagraph_capture_request_sizes=[1, 2, 4],
     )
+    manager.decode_request_sizes = None
+    manager.decode_max_reqs = {1: 4}
+    manager._decode_descs = {}
     manager.max_num_reqs = 4
     manager.decode_query_len = 1
     manager.cudagraph_mode = _GraphMode.FULL_DECODE_ONLY
@@ -384,9 +399,16 @@ def test_v41_candidate_miss_uses_standard_exact_mode(monkeypatch, enabled, accep
     )
     output = np.empty((1, 512), dtype=np.int32)
     metadata = SimpleNamespace(
-        slot_mapping=np.array([0]), num_prefills=0, num_decodes=1, num_decode_tokens=1
+        slot_mapping=np.array([0]),
+        prefill=None,
+        num_prefills=0,
+        num_decodes=1,
+        num_decode_tokens=1,
     )
     namespace = dict(
+        torch=SimpleNamespace(float32=np.float32),
+        envs=SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_DECODE_LOGITS_MB=0),
+        use_fused_mqa_topk=lambda **kwargs: False,
         eager_break_during_capture=lambda function: function,
         get_forward_context=lambda: SimpleNamespace(
             attn_metadata={"layer": metadata}, cudagraph_runtime_mode=_GraphMode.NONE
@@ -409,7 +431,7 @@ def test_v41_candidate_miss_uses_standard_exact_mode(monkeypatch, enabled, accep
         hidden_states=output,
         k_cache_prefix="layer",
         kv_cache=None,
-        q_quant=None,
+        q_quant=np.empty((1, 32, 128), dtype=np.uint8),
         q_scale=None,
         k=None,
         weights=None,
@@ -444,6 +466,7 @@ def test_v41_candidate_miss_uses_standard_exact_mode(monkeypatch, enabled, accep
 def test_v2_capture_and_runtime_keys_remain_distinct(dispatcher, mode):
     dispatcher.cudagraph_mode = mode
     dispatcher._candidates.clear()
+    dispatcher._decode_descs.clear()
     dispatcher._capture_descs.clear()
     dispatcher._init_candidates()
     captures = [desc for descs in dispatcher._capture_descs.values() for desc in descs]
@@ -471,6 +494,7 @@ def test_eager_and_disabled_cutoff(dispatcher):
     assert not key.use_sparse_indexer_candidates
     dispatcher.sparse_indexer_context_threshold = 0
     dispatcher._candidates.clear()
+    dispatcher._decode_descs.clear()
     dispatcher._capture_descs.clear()
     dispatcher._init_candidates()
     assert sum(map(len, dispatcher._capture_descs.values())) == 3
@@ -503,7 +527,7 @@ def test_v2_capture_passes_the_same_flag_to_forward_context(enabled, mode):
         attn_metadata={},
         num_tokens_across_dp=None,
         slot_mappings={},
-        input_buffers=SimpleNamespace(is_padding=[False]),
+        is_padding=[False],
         model=Mock(),
         model_inputs={},
         store_capture_output=Mock(),
@@ -523,6 +547,7 @@ def test_v2_capture_passes_the_same_flag_to_forward_context(enabled, mode):
     namespace["forward_fn"](mode)
     context = namespace["set_forward_context"].call_args.kwargs
     assert context["batch_descriptor"].use_sparse_indexer_candidates is enabled
+    assert context["is_padding"] is namespace["is_padding"]
     if mode != _GraphMode.PIECEWISE:
         namespace["self"].sparse_indexer_context_threshold = 0
         namespace["forward_fn"](mode)

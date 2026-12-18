@@ -5,18 +5,19 @@ Subject: [PATCH] MUSA: adapt csrc/moe/topk_softmax_kernels.cu
 
 Musa-Series: 00-foundation/csrc/moe/topk_softmax_kernels.cu.patch
 ---
- csrc/moe/topk_softmax_kernels.cu | 13 +++++++++++++
- 1 file changed, 13 insertions(+)
+ csrc/moe/topk_softmax_kernels.cu | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
 
 diff --git a/csrc/moe/topk_softmax_kernels.cu b/csrc/moe/topk_softmax_kernels.cu
-index 0e46277017..2c15329da7 100644
+index d78442a160..93e8552b66 100644
 --- a/csrc/moe/topk_softmax_kernels.cu
 +++ b/csrc/moe/topk_softmax_kernels.cu
-@@ -348,6 +348,18 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
-     // Finally, we pull in the data from global mem
-     float row_chunk[VPT];
- 
+@@ -456,6 +456,20 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
+             }
+             row_chunk[ii] = val;
+         }
 +#ifdef USE_MUSA
++    } else {
 +    // MUSA: mcc miscompiles the vectorized row loads below for 320/384/448
 +    // experts, so load the row element by element.
 +#pragma unroll
@@ -27,11 +28,12 @@ index 0e46277017..2c15329da7 100644
 +                toFloat(thread_read_ptr[ii * THREADS_PER_ROW * ELTS_PER_LDG + jj]);
 +        }
 +    }
++    }
 +#else
      // NOTE(zhuhaoran): dispatch different input types loading, BF16/FP16 convert to float
-     if constexpr (std::is_same_v<InputType, float>) {
+     } else if constexpr (std::is_same_v<InputType, float>) {
          using VecType = AlignedArray<float, ELTS_PER_LDG>;
-@@ -404,6 +416,7 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
+@@ -512,6 +526,7 @@ __launch_bounds__(WARPS_PER_CTA* WARP_SIZE_PARAM) __global__
              }
          }
      }

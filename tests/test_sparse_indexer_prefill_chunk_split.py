@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from types import ModuleType
 
@@ -84,6 +85,8 @@ def _chunk(seq_lens: list[int], query_lens: list[int]):
         cu_seq_lens=cu_seq_lens,
         token_to_seq=torch.tensor(token_to_seq, dtype=torch.int32),
         total_seq_lens=offsets[-1],
+        max_seqlen_k=max(seq_lens),
+        req_start=2,
         token_start=token_start,
         token_end=token_start + sum(query_lens),
         num_reqs=len(seq_lens),
@@ -106,10 +109,15 @@ def test_split_selects_the_same_rows_as_the_whole_chunk(sparse: ModuleType) -> N
     ]
     for req, sub in enumerate(sub_chunks):
         assert sub.num_reqs == 1
+        assert sub.max_seqlen_k == sub.total_seq_lens
+        assert sub.req_start == chunk.req_start + req
         assert sub.cu_seq_lens.tolist() == [0, sub.total_seq_lens]
         assert sub.token_to_seq.tolist() == [0] * sub.total_seq_lens
         assert torch.equal(sub.block_table, chunk.block_table[req : req + 1])
     assert [c.total_seq_lens for c in sub_chunks] == [37, 50, 23]
+
+    pcp = dataclasses.replace(chunk, pcp_deinterleave_idx=torch.arange(16))
+    assert sparse._musa_split_prefill_chunk_per_request(pcp) is None
 
     gen = torch.Generator().manual_seed(0)
     rows, heads, head_dim, topk = chunk.token_end, 4, 8, 6

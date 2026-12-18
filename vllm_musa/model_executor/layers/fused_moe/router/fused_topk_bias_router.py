@@ -16,9 +16,9 @@ import os
 
 import torch
 import vllm.model_executor.layers.quantization.fp8 as vllm_fp8
+from vllm.model_executor.layers.fused_moe.router.base_router import get_moe_padding_mask
 from vllm.model_executor.layers.fused_moe.router.fused_topk_bias_router import (
     FusedTopKBiasRouter,
-    _get_padding_mask,
 )
 from vllm.model_executor.layers.fused_moe.runner.moe_runner import MoERunner
 
@@ -137,7 +137,7 @@ def _compute_routing(
         self.top_k,
         self.renormalize,
         self.routed_scaling_factor,
-        is_padding=_get_padding_mask(router_logits.shape[0]),
+        is_padding=get_moe_padding_mask(router_logits.shape[0]),
         shared_id=shared_id,
         shared_weight=self.shared_expert_weight,
         with_route_map=use_route_map,

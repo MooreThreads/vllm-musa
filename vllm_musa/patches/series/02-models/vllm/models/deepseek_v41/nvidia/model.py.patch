@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Fri, 11 Dec 2026 11:33:29 +0800
+Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
  1 file changed, 18 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
-index 8ec0155f73..fbbf25f4f4 100644
+index 043d7cd968..0f49a2ec12 100644
 --- a/vllm/models/deepseek_v41/nvidia/model.py
 +++ b/vllm/models/deepseek_v41/nvidia/model.py
-@@ -1426,6 +1426,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+@@ -1797,6 +1797,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                  layer.hc_attn_fn_broadcast.copy_(broadcast)
  
  
@@ -34,8 +34,8 @@ index 8ec0155f73..fbbf25f4f4 100644
  def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
      """Parameter name the linear quant method registers for weight scales.
  
-@@ -1434,7 +1449,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
-     block-FP8 linear layers register ``weight_scale_inv``.
+@@ -1805,7 +1820,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
+     block-FP8 linear layers register `weight_scale_inv`.
      """
      use_mxfp8 = (
 -        getattr(vllm_config.quant_config, "weight_block_size", None) == [32, 32]
@@ -44,10 +44,10 @@ index 8ec0155f73..fbbf25f4f4 100644
          and expert_dtype == "fp4"
      )
      return "weight_scale" if use_mxfp8 else "weight_scale_inv"
-@@ -1561,7 +1577,7 @@ class DeepseekV41LLMForCausalLM(
- 
-         config = vllm_config.model_config.hf_config
-         self.config = config
+@@ -1901,7 +1917,7 @@ class DeepseekV41LLMForCausalLM(
+         self.specialized_decode: SpecializedDecode | None = None
+         # SM80 and SM90 record the metadata builds of FULL decode steps.
+         self.records_decode_metadata = records_decode_metadata(vllm_config)
 -        expert_dtype = getattr(config, "expert_dtype", "fp4")
 +        expert_dtype = _resolve_expert_dtype(config, vllm_config.quant_config)
          self.hf_to_vllm_mapper = _make_deepseek_v4_weights_mapper(

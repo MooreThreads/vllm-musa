@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/v1/attention/ops/flashmla.py.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/vllm/v1/attention/ops/flashmla.py b/vllm/v1/attention/ops/flashmla.py
-index eb5383e5d1..e7b8b96499 100644
+index f99bbf599c..0a9d0d52f6 100644
 --- a/vllm/v1/attention/ops/flashmla.py
 +++ b/vllm/v1/attention/ops/flashmla.py
-@@ -53,7 +53,7 @@ def is_flashmla_dense_supported() -> tuple[bool, str | None]:
+@@ -56,7 +56,7 @@ def is_flashmla_dense_supported() -> tuple[bool, str | None]:
      is_available, maybe_reason = _is_flashmla_available()
      if not is_available:
          return False, maybe_reason

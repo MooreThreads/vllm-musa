@@ -159,6 +159,7 @@ def test_split_requests_share_parent_schedule_cache():
         cu_seq_lens=torch.tensor([0, 3, 6]),
         token_to_seq=torch.tensor([0, 0, 0, 1, 1, 1]),
         total_seq_lens=6,
+        max_seqlen_k=3,
         token_start=7,
         token_end=10,
         num_reqs=2,

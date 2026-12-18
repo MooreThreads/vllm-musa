@@ -1,73 +1,74 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The split-k scratch is only reserved for sizes capture can replay."""
+"""Check the QSA fused prepare contract at graph warmup and model forward."""
 
-import sys
-import types
+from __future__ import annotations
+
+import ast
+import inspect
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 
-# qsa imports the layer module back, so load the model module first.
-import vllm.models.qwen4_exp.nvidia.model  # noqa: F401
-from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
-from vllm.platforms import current_platform
+ROOT = Path(__file__).resolve().parents[1]
+NVIDIA = ROOT / "third_party/vllm/vllm/models/qwen4_exp/nvidia"
+PREPARE = ROOT / "vllm_musa/kernels/qsa_prepare.py"
 
 
-class _Prewarm:
-    def __init__(self) -> None:
-        self.calls = []
-
-    def __call__(self, *args, **kwargs) -> None:
-        self.calls.append((args, kwargs))
-
-
-@pytest.fixture
-def prewarm(monkeypatch):
-    module = types.ModuleType("vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2")
-    captured = _Prewarm()
-    module.prewarm_qsa_kernels = captured
-    monkeypatch.setitem(
-        sys.modules, "vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2", module
+@pytest.mark.parametrize(
+    "musa,cache_dtype,supports_fp8,expected",
+    [
+        (True, "bfloat16", False, True),
+        (True, "fp8", True, True),
+        (True, "fp8_e4m3", False, False),
+        (True, "nvfp4", True, False),
+        (False, "nvfp4", True, True),
+    ],
+)
+def test_fused_prepare_cache_layout(musa, cache_dtype, supports_fp8, expected):
+    tree = ast.parse((NVIDIA / "qsa.py").read_text())
+    gate = next(
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and ast.unparse(node.targets[0]) == "self.use_fused_qsa_prepare"
     )
-    monkeypatch.setattr(current_platform, "is_musa", lambda: True)
-    return captured
-
-
-def _layer() -> SimpleNamespace:
-    return SimpleNamespace(
-        num_heads=32,
-        num_kv_heads=2,
-        head_dim=128,
-        indexer=SimpleNamespace(packed_output_width=513),
-        kv_cache_torch_dtype=torch.bfloat16,
+    layer = SimpleNamespace(
+        use_fused_qk_norm_rope_gate=True,
+        indexer=SimpleNamespace(use_fused_pre_indexer=True),
+        kv_cache_dtype=cache_dtype,
+        impl=SimpleNamespace(is_nvfp4=cache_dtype == "nvfp4"),
     )
+    platform = SimpleNamespace(is_musa=lambda: musa, supports_fp8=lambda: supports_fp8)
+    namespace = {"current_platform": platform, "self": layer}
+    assert eval(compile(ast.Expression(gate), "qsa.py", "eval"), namespace) is expected
+    layer.indexer.use_fused_pre_indexer = False
+    assert not eval(compile(ast.Expression(gate), "qsa.py", "eval"), namespace)
 
 
-def _config(capture_sizes, max_num_seqs: int = 256) -> SimpleNamespace:
-    return SimpleNamespace(
-        compilation_config=SimpleNamespace(cudagraph_capture_sizes=capture_sizes),
-        cache_config=SimpleNamespace(block_size=16),
-        scheduler_config=SimpleNamespace(max_num_seqs=max_num_seqs),
+@pytest.mark.parametrize("path", [PREPARE, NVIDIA / "qsa_indexer.py"])
+def test_warmup_and_forward_bind_to_musa_prepare(path):
+    definition = next(
+        node
+        for node in ast.parse(PREPARE.read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name == "qsa_prepare"
     )
-
-
-def test_triton_decode_reserves_no_scratch(monkeypatch, prewarm):
-    monkeypatch.delenv("VLLM_MUSA_QSA_TILELANG_DECODE", raising=False)
-
-    Qwen4ExpQSAAttention._musa_prewarm_qsa_tilelang(
-        _layer(), _config([1, 2, 4, 8, 16, 24, 32])
+    namespace = {}
+    exec(compile(ast.Module([definition], []), str(PREPARE), "exec"), namespace)
+    prepare = namespace["qsa_prepare"]
+    call = next(
+        node
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "qsa_prepare"
     )
-
-    assert len(prewarm.calls) == 1
-    assert prewarm.calls[0][1]["decode_rows"] == ()
-
-
-def test_tilelang_decode_reserves_capture_sizes_only(monkeypatch, prewarm):
-    monkeypatch.setenv("VLLM_MUSA_QSA_TILELANG_DECODE", "1")
-
-    Qwen4ExpQSAAttention._musa_prewarm_qsa_tilelang(_layer(), _config([8, 1, 32]))
-
-    assert len(prewarm.calls) == 1
-    assert prewarm.calls[0][1]["decode_rows"] == (1, 8, 32)
+    keywords = {item.arg: None for item in call.keywords}
+    arguments = inspect.signature(prepare).bind(*([None] * len(call.args)), **keywords)
+    if path == PREPARE:
+        arguments.apply_defaults()
+        assert arguments.arguments["main_nvfp4"] is False
+    else:
+        assert "main_nvfp4" in keywords
+    arguments.arguments["main_nvfp4"] = True
+    with pytest.raises(NotImplementedError, match="NVFP4"):
+        prepare(*arguments.args, **arguments.kwargs)

@@ -44,7 +44,7 @@
 vLLM-MUSA 是摩尔线程为 [vLLM](https://github.com/vllm-project/vllm) 提供的后端，
 为 MUSA GPU 提供 OpenAI 兼容接口的推理服务引擎。
 
-- v0.32.0-dev 系列开发版本，采用 vLLM V1 引擎。
+- v0.36.0rc0 升级候选版本，采用 vLLM V1 引擎及模型运行器 V2。
 - 使用固定的 MUSA 软件栈：PyTorch/torch_musa 2.13.0.post1（MUSA 5.2.0）、
   MATE 0.2.8.post1，以及 [requirements/common.txt](requirements/common.txt)
   中固定的 torchada 和 mthreads-ml-py 版本；当前分支仍属于升级候选版本。
@@ -98,10 +98,9 @@ OpenAI 兼容接口地址为 `http://localhost:8000/v1`。
 
 | vLLM-MUSA | PyTorch/MUSA | 引擎 | 状态 |
 |---|---|---|---|
-| v0.32.0-dev | 2.13.x | V1 引擎；支持时使用运行器 V2 | 升级候选 |
+| v0.36.0rc0 | 2.13.x | V1 引擎；模型运行器 V2 | 升级候选 |
 
-V1 引擎会在支持的模型架构上自动选择模型运行器 V2；MUSA 同时支持两种运行器。
-当前分支跟踪 `third_party/PINS` 中固定的上游 v0.32.0 提交，并使用 CPython 3.12 上的 MUSA
+当前分支跟踪 `third_party/PINS` 中固定的上游 v0.36.0rc0 提交，并使用 CPython 3.12 上的 MUSA
 PyTorch 2.13.x 软件栈；只有完成构建和模型冒烟测试后，才能将其提升为正式支持版本。
 
 ## 贡献

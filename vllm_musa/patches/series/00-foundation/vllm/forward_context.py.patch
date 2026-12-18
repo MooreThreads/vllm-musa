@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/forward_context.py.patch
  1 file changed, 1 insertion(+)
 
 diff --git a/vllm/forward_context.py b/vllm/forward_context.py
-index 9ddc8e9255..23339ae5eb 100644
+index eb25b32a6d..3ac8a5618c 100644
 --- a/vllm/forward_context.py
 +++ b/vllm/forward_context.py
-@@ -55,6 +55,7 @@ class BatchDescriptor:
+@@ -51,6 +51,7 @@ class BatchDescriptor:
      (like fused_moe_lora) whose grid size depends on num_active_loras
      to be properly captured.
      """

@@ -33,10 +33,10 @@ Musa-Series: 99-upstream/index-cache-dsv4.patch
  2 files changed, 106 insertions(+), 1 deletion(-)
 
 diff --git a/docs/features/index_cache.md b/docs/features/index_cache.md
-index 7e73d09495..98f442f97d 100644
+index e1fd1629f4..c866ce2f4b 100644
 --- a/docs/features/index_cache.md
 +++ b/docs/features/index_cache.md
-@@ -42,6 +42,25 @@ vllm serve deepseek-ai/DeepSeek-V3.2 \
+@@ -53,6 +53,25 @@ vllm serve deepseek-ai/DeepSeek-V3.2 \
      --hf-overrides '{"use_index_cache": true, "index_topk_pattern": "FFSFSSSFSSFFFSSSFFFSFSSSSSSFFSFFSFFSSFFFFFFSFFFFFSFFSSSSSSFSF"}'
  ```
  
@@ -63,10 +63,10 @@ index 7e73d09495..98f442f97d 100644
  
  1. When IndexCache is enabled, layers marked with `"F"` (Full) calculate and store top-k indices
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 26ce564c72..60d1169e1c 100644
+index 806371b123..9891896304 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
-@@ -41,6 +41,8 @@ from vllm.config import (
+@@ -42,6 +42,8 @@ from vllm.config import (
      get_current_vllm_config,
  )
  from vllm.distributed import get_tensor_model_parallel_world_size
@@ -75,7 +75,7 @@ index 26ce564c72..60d1169e1c 100644
  from vllm.forward_context import get_forward_context
  from vllm.logger import init_logger
  from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
-@@ -239,6 +241,68 @@ def _resolve_dsv4_kv_cache_dtype(
+@@ -245,6 +247,68 @@ def _resolve_dsv4_kv_cache_dtype(
      return kv_cache_dtype, torch.bfloat16
  
  
@@ -144,7 +144,7 @@ index 26ce564c72..60d1169e1c 100644
  class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
      """DeepseekV4 MLA attention layer.
  
-@@ -406,6 +470,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -416,6 +480,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          self.topk_indices_buffer = topk_indices_buffer
  
          self.indexer = None
@@ -168,7 +168,7 @@ index 26ce564c72..60d1169e1c 100644
          if self.compress_ratio == 4:
              # Only C4A uses sparse attention and hence has indexer.
              # aux_stream_list[2] is free here (outer GEMMs joined) for the inner
-@@ -707,6 +788,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -681,6 +762,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
          index_q_scale: torch.Tensor | None = None
          index_weights_out: torch.Tensor | None = None
  
@@ -180,7 +180,7 @@ index 26ce564c72..60d1169e1c 100644
          # Keep Q projection and KV insertion on the default stream. The indexer
          # and MLA compressor use aux streams 0 and 1; aux 2 is internal to the
          # indexer.
-@@ -817,7 +903,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+@@ -791,7 +877,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
  
              aux_fns[0] = compressor_kv_score
  

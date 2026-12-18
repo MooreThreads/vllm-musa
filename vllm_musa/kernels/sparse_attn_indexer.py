@@ -1587,7 +1587,12 @@ def _musa_split_prefill_chunk_per_request(chunk) -> list | None:
     """
     num_reqs = int(chunk.num_reqs)
     rows = int(chunk.token_end) - int(chunk.token_start)
-    if num_reqs <= 1 or rows <= 0 or chunk.skip_kv_gather:
+    if (
+        num_reqs <= 1
+        or rows <= 0
+        or chunk.skip_kv_gather
+        or chunk.pcp_deinterleave_idx is not None
+    ):
         return None
     if chunk.local_cu_seq_lens is not None and (
         chunk.local_cu_seq_lens is not chunk.cu_seq_lens
@@ -1618,6 +1623,8 @@ def _musa_split_prefill_chunk_per_request(chunk) -> list | None:
                 cu_seq_lens=cu_seq_lens_req,
                 token_to_seq=chunk.token_to_seq[seq_start:seq_end] - req,
                 total_seq_lens=seq_end - seq_start,
+                max_seqlen_k=seq_end - seq_start,
+                req_start=chunk.req_start + req,
                 token_start=int(chunk.token_start) + row_start,
                 token_end=int(chunk.token_start) + row_end,
                 num_reqs=1,

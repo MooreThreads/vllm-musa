@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/platforms/xpu.py.patch
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/platforms/xpu.py b/vllm/platforms/xpu.py
-index 71da7631ea..270365c0da 100644
+index c911c0a074..4447a4731a 100644
 --- a/vllm/platforms/xpu.py
 +++ b/vllm/platforms/xpu.py
-@@ -564,7 +564,9 @@ class XPUPlatform(Platform):
+@@ -679,7 +679,9 @@ class XPUPlatformBase(Platform):
          using_inductor = cc.backend == "inductor" and cc.mode != CompilationMode.NONE
          default = ["native"] if using_inductor else ["vllm_c", "native"]
  

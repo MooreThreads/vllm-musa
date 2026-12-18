@@ -6,24 +6,24 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch
 ---
- .../layers/mamba/ops/ssd_combined.py          | 36 +++++++++++++++++++
- 1 file changed, 36 insertions(+)
+ .../layers/mamba/ops/ssd_combined.py          | 40 +++++++++++++++++++
+ 1 file changed, 40 insertions(+)
 
 diff --git a/vllm/model_executor/layers/mamba/ops/ssd_combined.py b/vllm/model_executor/layers/mamba/ops/ssd_combined.py
-index 581cd8bb6d..34eb89bfb9 100644
+index 226a3fe611..e8e7a3e0d1 100644
 --- a/vllm/model_executor/layers/mamba/ops/ssd_combined.py
 +++ b/vllm/model_executor/layers/mamba/ops/ssd_combined.py
-@@ -174,6 +174,7 @@ def mamba_chunk_scan_combined_varlen(
-     dt_limit=(0.0, float("inf")),
-     return_intermediate_states=False,
+@@ -183,6 +183,7 @@ def mamba_chunk_scan_combined_varlen(
      state_dtype=None,
+     final_states_out=None,
+     final_state_indices=None,
 +    backend=None,
  ):
      """Argument:
          x: (seqlen, nheads, headdim)
-@@ -200,6 +201,41 @@ def mamba_chunk_scan_combined_varlen(
-     assert cu_seqlens is not None, "cu_seqlens must be provided assuming varlen input"
+@@ -212,6 +213,45 @@ def mamba_chunk_scan_combined_varlen(
      assert seq_idx is not None
+     assert final_states_out is None or not return_intermediate_states
  
 +    if (
 +        x.device.type == "musa"
@@ -39,7 +39,7 @@ index 581cd8bb6d..34eb89bfb9 100644
 +            ssd_combined_fwd_varlen as flashinfer_ssd_combined_fwd_varlen,
 +        )
 +
-+        return flashinfer_ssd_combined_fwd_varlen(
++        varlen_states = flashinfer_ssd_combined_fwd_varlen(
 +            x=x,
 +            dt=dt,
 +            A=A,
@@ -59,6 +59,10 @@ index 581cd8bb6d..34eb89bfb9 100644
 +            dt_limit=dt_limit,
 +            state_dtype=state_dtype,
 +        )
++        if final_states_out is not None:
++            final_states_out[final_state_indices] = varlen_states
++            return None
++        return varlen_states
 +
      varlen_states = _mamba_chunk_scan_combined_fwd(
          x,

@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/distributed/parallel_state.py.patch
  1 file changed, 11 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
-index fea0c4e3c7..94fa98d1ee 100644
+index feed1f50b4..8e604f409d 100644
 --- a/vllm/distributed/parallel_state.py
 +++ b/vllm/distributed/parallel_state.py
-@@ -1950,7 +1950,7 @@ def init_distributed_environment(
+@@ -2066,7 +2066,7 @@ def init_distributed_environment(
              )
          else:
              # this backend is used for WORLD
@@ -21,7 +21,7 @@ index fea0c4e3c7..94fa98d1ee 100644
                  backend=backend,
                  init_method=distributed_init_method if store is None else None,
                  store=store,
-@@ -1958,6 +1958,16 @@ def init_distributed_environment(
+@@ -2074,6 +2074,16 @@ def init_distributed_environment(
                  rank=rank,
                  timeout=timeout,
              )

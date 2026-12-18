@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/model_executor/models/qwen2_vl.py.patch
  1 file changed, 5 insertions(+)
 
 diff --git a/vllm/model_executor/models/qwen2_vl.py b/vllm/model_executor/models/qwen2_vl.py
-index 7f0ed0e6a7..2d4db9532c 100644
+index 24edc8d7ab..7bca506da8 100644
 --- a/vllm/model_executor/models/qwen2_vl.py
 +++ b/vllm/model_executor/models/qwen2_vl.py
-@@ -1425,6 +1425,11 @@ class Qwen2VLForConditionalGeneration(
+@@ -1799,6 +1799,11 @@ class Qwen2VLForConditionalGeneration(
                  architectures=["Qwen2ForCausalLM"],
              )
  

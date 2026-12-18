@@ -17,8 +17,8 @@ from build_utils.bundle_vllm import (
     find_prebuilt_extensions,
 )
 
-VLLM_TAG = "v0.32.0"
-VLLM_REVISION = "5df63a7203cdb9328d824a27b682e77c7b9928be"
+VLLM_TAG = "v0.36.0rc0"
+VLLM_REVISION = "86057816a993ee69884bd171e6dc5def9497b5ac"
 EXT_SUFFIX = get_config_var("EXT_SUFFIX")
 
 
@@ -64,7 +64,7 @@ def test_bundle_vllm_copies_payload_and_retargets_metadata(
     ]
     assert (destination / "_rust_tool_parser.abi3.so").read_bytes() == b"rust"
     assert (destination / "vllm-rs").read_bytes() == b"binary"
-    assert run_path(str(destination / "_version.py"))["__version__"] == "0.32.0"
+    assert run_path(str(destination / "_version.py"))["__version__"] == "0.36.0rc0"
     assert run_path(str(fake_vllm / "_version.py"))["__version__"] == "0.24.0"
     lookups = (destination / "metadata_lookups.py").read_text()
     assert lookups.count(BUNDLED_DISTRIBUTION) == 5
@@ -80,8 +80,8 @@ def test_bundle_vllm_writes_pinned_version_from_archive(
     bundle_vllm_package(fake_vllm, destination, tag=VLLM_TAG, revision=VLLM_REVISION)
 
     version = run_path(str(destination / "_version.py"))
-    assert version["__version__"] == "0.32.0"
-    assert version["__version_tuple__"] == (0, 32, 0)
+    assert version["__version__"] == "0.36.0rc0"
+    assert version["__version_tuple__"] == (0, 36, 0)
     assert version["__commit_id__"] == VLLM_REVISION
 
 

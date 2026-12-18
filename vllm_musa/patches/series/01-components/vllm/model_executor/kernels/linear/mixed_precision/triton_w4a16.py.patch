@@ -6,14 +6,14 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py.patch
 ---
- .../linear/mixed_precision/triton_w4a16.py    | 155 +++++++++++++++++-
- 1 file changed, 152 insertions(+), 3 deletions(-)
+ .../linear/mixed_precision/triton_w4a16.py    | 146 +++++++++++++++++-
+ 1 file changed, 145 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py b/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
-index ed6c67aa99..27d00bf36e 100644
+index 47df5bc37b..736530205c 100644
 --- a/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
 +++ b/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
-@@ -36,6 +36,93 @@ TRITON_W4A16_SUPPORTED_QUANT_TYPES = [
+@@ -38,6 +38,93 @@ TRITON_W4A16_SUPPORTED_QUANT_TYPES = [
  ]
  
  
@@ -107,13 +107,13 @@ index ed6c67aa99..27d00bf36e 100644
  @triton.jit
  def triton_w4a16_gemm_kernel(
      # Pointers
-@@ -207,7 +294,15 @@ def _triton_w4a16_gemm_impl(
-     # Provide a dummy pointer when HAS_ZP=False (Triton requires a valid ptr)
+@@ -291,7 +378,15 @@ def _triton_w4a16_gemm_impl(
      zeros_ptr = qzeros if has_zp else b_q
  
+     SPLIT_K, launch_kwargs = 1, {}
 -    if current_platform.is_rocm():
 +    _is_musa = getattr(current_platform, "is_musa", None)
-+    if callable(_is_musa) and _is_musa() and M > 64:
++    if callable(_is_musa) and _is_musa() and bits == 4 and M > 64:
 +        # mtgpu Triton 3.2 computes this kernel's wider tiles incorrectly on MUSA:
 +        # BLOCK_N=128 with this tile returns NaN or large errors and is not even
 +        # deterministic across runs, while BLOCK_N<=64 with BLOCK_K=32 is correct.
@@ -121,14 +121,14 @@ index ed6c67aa99..27d00bf36e 100644
 +        # prefill longer than 64 tokens.
 +        BLOCK_M, BLOCK_N, BLOCK_K = 128, 64, 32
 +    elif current_platform.is_rocm():
-         from vllm.platforms.rocm import on_gfx1x
+         from vllm.platforms.rocm import on_gfx1x, on_gfx950
  
-         if on_gfx1x():
-@@ -242,6 +337,55 @@ def _triton_w4a16_gemm_impl(
-     if group_size < BLOCK_K:
+         if on_gfx950():
+@@ -334,6 +429,55 @@ def _triton_w4a16_gemm_impl(
          BLOCK_K = group_size
+     SPLIT_K = min(SPLIT_K, triton.cdiv(K, BLOCK_K))
  
-+    if callable(_is_musa) and _is_musa() and M <= 64:
++    if callable(_is_musa) and _is_musa() and bits == 4 and M <= 64:
 +        # Decode is parallelism-starved on the narrow projections: o_proj and down_proj
 +        # expose 24-64 programs, so the k-chain is serial and they stream at 7-13 GB/s.
 +        # Splitting K raises the program count and shortens each chain. SPLIT is derived
@@ -152,7 +152,7 @@ index ed6c67aa99..27d00bf36e 100644
 +        while SPLIT < 8 and tiles_n * SPLIT < 256:
 +            SPLIT *= 2
 +
-+    if callable(_is_musa) and _is_musa() and M <= 64:
++    if callable(_is_musa) and _is_musa() and bits == 4 and M <= 64:
 +        # The split kernel's 3-D reshape unpack is ~2.5x cheaper than the main
 +        # kernel's tl.interleave expansion, so decode uses it even when the shape
 +        # already exposes enough programs (SPLIT == 1) - then it writes the output
@@ -177,22 +177,6 @@ index ed6c67aa99..27d00bf36e 100644
 +            )
 +        return c
 +
-     grid = (triton.cdiv(M, BLOCK_M), triton.cdiv(N, BLOCK_N))
- 
-     triton_w4a16_gemm_kernel[grid](
-@@ -316,8 +460,13 @@ class TritonW4A16LinearKernel(MPLinearKernel):
- 
-     @classmethod
-     def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:
--        if not (current_platform.is_rocm() or current_platform.is_cuda()):
--            return False, "TritonW4A16LinearKernel requires CUDA or ROCm"
-+        _is_musa = getattr(current_platform, "is_musa", None)
-+        if not (
-+            current_platform.is_rocm()
-+            or current_platform.is_cuda()
-+            or (callable(_is_musa) and _is_musa())
-+        ):
-+            return False, "TritonW4A16LinearKernel requires CUDA, ROCm or MUSA"
- 
-         if c.weight_type not in cls.SUPPORTED_QUANT_TYPES:
-             return (
+     out = c
+     if SPLIT_K > 1:
+         out = torch.empty((SPLIT_K, M, N), dtype=torch.float32, device=a.device)

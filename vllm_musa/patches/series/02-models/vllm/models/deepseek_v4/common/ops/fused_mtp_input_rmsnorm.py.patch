@@ -10,7 +10,7 @@ Musa-Series: 02-models/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnor
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py b/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
-index 59ac4d27c6..a7e6e2234b 100644
+index 1de462966b..9cf0aa45e6 100644
 --- a/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
 +++ b/vllm/models/deepseek_v4/common/ops/fused_mtp_input_rmsnorm.py
 @@ -107,7 +107,7 @@ class FusedMTPInputRMSNormKernel(

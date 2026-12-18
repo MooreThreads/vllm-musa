@@ -14,6 +14,20 @@ import pytest
 class TestMUSAPlatformBase:
     """Tests for MUSAPlatformBase class."""
 
+    def test_pinned_cpu_tensor_has_live_accelerator_view(self):
+        import torch
+
+        from vllm_musa.platform import MUSAPlatformBase
+
+        if not torch.musa.is_available():
+            pytest.skip("requires a MUSA device")
+        MUSAPlatformBase.import_kernels()
+        host = torch.zeros((3, 4), dtype=torch.int32, pin_memory=True).t()
+        view = MUSAPlatformBase.get_accelerator_view_from_cpu_tensor(host)
+        assert view.device.type == "musa" and view.stride() == host.stride()
+        host[2, 1] = 17
+        assert view[2, 1].item() == 17
+
     def test_device_name(self):
         """Test that device_name is set correctly."""
         from vllm_musa.platform import MUSAPlatformBase
@@ -195,6 +209,31 @@ class TestMUSAPlatformBase:
         compilation_config.mode = CompilationMode.NONE
         priority = MUSAPlatformBase.get_default_ir_op_priority(dense_config)
         assert priority.gated_qkv_rms_norm_rope == ["native"]
+
+    def test_fp8_ir_priority_before_graph_defaults(
+        self, monkeypatch, mock_pymtml, offline_torchada_stub
+    ):
+        from vllm.config import CompilationConfig, CUDAGraphMode
+        from vllm.config.compilation import CompilationMode
+        from vllm.config.utils import is_runtime_default
+
+        from vllm_musa.platform import MUSAPlatformBase
+        from vllm_musa.utils.environ import envs
+
+        monkeypatch.delenv(envs.VLLM_MUSA_CUSTOM_OP_USE_NATIVE.name, raising=False)
+        compilation = CompilationConfig(mode=CompilationMode.VLLM_COMPILE)
+        config = SimpleNamespace(
+            model_config=SimpleNamespace(enforce_eager=False),
+            compilation_config=compilation,
+            quant_config=SimpleNamespace(get_name=lambda: "fp8"),
+        )
+        priority = MUSAPlatformBase.get_default_ir_op_priority(config)
+        assert priority.fused_add_rms_norm == ["native"]
+        assert is_runtime_default(compilation.cudagraph_mode)
+
+        compilation.cudagraph_mode = CUDAGraphMode.NONE
+        priority = MUSAPlatformBase.get_default_ir_op_priority(config)
+        assert priority.fused_add_rms_norm == ["musa", "native"]
 
     def test_native_safety_route_is_quantized_piecewise_only(self):
         from vllm.config import CUDAGraphMode
@@ -440,21 +479,29 @@ class TestMUSAPlatformBase:
             )
         )
 
+    def test_flash_attention_declares_nhd_layouts(self):
+        from vllm.v1.kv_cache_layout import KVCacheLayout
+
+        from vllm_musa.v1.attention.backends.flash_attn import MUSAFlashAttentionBackend
+
+        assert MUSAFlashAttentionBackend.supported_kv_cache_layouts() == (
+            KVCacheLayout.LBNHC,
+            KVCacheLayout.BLNHC,
+        )
+
     @pytest.mark.parametrize(
-        ("layout", "shape", "expected"),
+        ("shape", "expected"),
         [
-            ("NHD", (16, 8, 128), True),
-            ("NHD", (32, 8, 128), True),
-            ("NHD", (4, 1, 256), True),
-            ("NHD", (32, 2, 256), True),
-            ("HND", (32, 2, 256), False),
-            ("NHD", (32, 4, 256), False),
+            ((16, 8, 128), True),
+            ((32, 8, 128), True),
+            ((4, 1, 256), True),
+            ((32, 2, 256), True),
+            ((32, 4, 256), False),
         ],
     )
-    def test_qwen3_qk_rope_kv_provider_layout_gate(
+    def test_qwen3_qk_rope_kv_provider_shape_gate(
         self,
         monkeypatch,
-        layout: str,
         shape: tuple[int, int, int],
         expected: bool,
     ) -> None:
@@ -474,7 +521,6 @@ class TestMUSAPlatformBase:
             kv_sharing_target_layer_name=None,
         )
         monkeypatch.setattr(flash_attn, "get_flash_attn_version", lambda: 3)
-        monkeypatch.setattr(flash_attn, "get_kv_cache_layout", lambda: layout)
         assert (
             flash_attn.FlashAttentionImpl.qwen3_qk_rope_kvcache_supported(impl)
             is expected

@@ -16,8 +16,7 @@ _V1_ADAPTERS_REGISTERED = False
 
 
 def register_v1_adapters() -> None:
-    """Install idempotent MUSA v1 attention, executor, sampler, and spec-decode
-    hooks."""
+    """Install idempotent MUSA v1 attention, executor and sampler hooks."""
     global _V1_ADAPTERS_REGISTERED
     if _V1_ADAPTERS_REGISTERED:
         logger.debug("vllm_musa.v1 adapters already registered; skipping")
@@ -29,7 +28,6 @@ def register_v1_adapters() -> None:
     from vllm_musa.v1.attention.backends.mla import flashmla_sparse
     from vllm_musa.v1.executor import multiproc_executor
     from vllm_musa.v1.sample import topk_topp_sampler, uniform_sample_counts
-    from vllm_musa.v1.spec_decode import utils as spec_decode_utils
 
     adapters = (
         ("mla.common", mla_common),
@@ -38,7 +36,6 @@ def register_v1_adapters() -> None:
         ("multiproc_executor", multiproc_executor),
         ("topk_topp_sampler", topk_topp_sampler),
         ("uniform_sample_counts", uniform_sample_counts),
-        ("spec_decode.utils", spec_decode_utils),
     )
     for name, module in adapters:
         module.install_hooks()

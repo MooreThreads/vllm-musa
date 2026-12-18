@@ -15,6 +15,21 @@ import torch
 # isort: on
 from vllm.utils import deep_gemm
 
+
+def test_musa_deep_gemm_does_not_require_nvcc(monkeypatch):
+    monkeypatch.setattr(deep_gemm.current_platform, "is_musa", lambda: True)
+    monkeypatch.setattr(deep_gemm.current_platform, "support_deep_gemm", lambda: True)
+    monkeypatch.setattr(deep_gemm.envs, "VLLM_USE_DEEP_GEMM", True)
+    monkeypatch.setattr(deep_gemm, "has_deep_gemm", lambda: True)
+    monkeypatch.setattr(
+        deep_gemm, "_deep_gemm_nvcc_path", lambda: pytest.fail("unexpected NVCC probe")
+    )
+    probe = deep_gemm.is_deep_gemm_supported.__wrapped__
+    assert probe()
+    monkeypatch.setattr(deep_gemm, "has_deep_gemm", lambda: False)
+    assert not probe()
+
+
 GROUPED_WRAPPERS = (
     ("m_grouped_fp8_gemm_nt_contiguous", "_grouped_impl"),
     ("m_grouped_fp8_fp4_gemm_nt_contiguous", "_grouped_fp4_impl"),

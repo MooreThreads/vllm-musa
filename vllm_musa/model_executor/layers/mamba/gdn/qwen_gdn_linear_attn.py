@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import bisect
 import os
+from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -18,6 +19,7 @@ from vllm.config import (
 )
 from vllm.forward_context import get_forward_context
 from vllm.logger import init_logger
+from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
     QwenGatedDeltaNetAttention,
 )
@@ -124,6 +126,10 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
     routes the core recurrent path through MATE kernels when available.
     """
 
+    def get_cache_checkpoint_alignment(self) -> None:
+        """MATE writes only the final state, so split at cache boundaries."""
+        return None
+
     def __init__(
         self,
         config,
@@ -131,6 +137,12 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         prefix: str = "",
         gqa_interleaved_layout: bool = False,
         reduce_results: bool = True,
+        overlap_ba_proj: bool = False,
+        fused_gdn_gated_rms_norm: (
+            Callable[..., torch.Tensor | QuantizedActivation] | None
+        ) = None,
+        norm_eps: float | None = None,
+        a_log_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__(
             config,
@@ -138,6 +150,10 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             prefix,
             gqa_interleaved_layout,
             reduce_results=reduce_results,
+            overlap_ba_proj=overlap_ba_proj,
+            fused_gdn_gated_rms_norm=fused_gdn_gated_rms_norm,
+            norm_eps=norm_eps,
+            a_log_dtype=a_log_dtype,
         )
         # These v0.28 fast paths can hang with the v0.30 GDN metadata and
         # torch 2.11/MUSA 5.2. Keep them available for targeted validation,
@@ -157,8 +173,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         self._lora_enabled = vllm_config.lora_config is not None
         self._packed_qkvzba_weight: torch.Tensor | None = None
 
-    def process_weights_after_loading(self, act_dtype: torch.dtype) -> None:
-        del act_dtype
+    def process_weights_after_loading(self) -> None:
         existing = self._packed_qkvzba_weight
         if os.environ.get("MUSA_GDN_PACKED_PROJ", "1") == "0":
             self._packed_qkvzba_weight = None
@@ -365,14 +380,19 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
     def forward_cuda(
         self,
         hidden_states: torch.Tensor,
+        qkvz_input: QuantizedActivation | None = None,
     ) -> torch.Tensor:
         # MUSA: Qwen3.5 GDN forward with a single fused z/b/a split kernel
         # (contiguous z/b/a in one launch) replacing the strided-z output-proj
         # copy + b/a contiguous copies. mixed_qkv stays a strided view (conv/MATE
         # accept it) so the large qkv block is never materialized. Qwen3-Next's
         # interleaved layout and the replicated-ba TP path keep the upstream flow.
-        if self.gqa_interleaved_layout:
-            return super().forward_cuda(hidden_states)
+        if (
+            self.gqa_interleaved_layout
+            or qkvz_input is not None
+            or self._fused_gdn_gated_rms_norm is not None
+        ):
+            return super().forward_cuda(hidden_states, qkvz_input=qkvz_input)
 
         num_tokens = hidden_states.size(0)
         qkv_size = (self.key_dim * 2 + self.value_dim) // self.tp_size
@@ -502,10 +522,6 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             fused_sigmoid_gating_delta_rule_update,
         )
 
-        from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
-            musa_tilelang_causal_conv1d_update,
-        )
-
         non_spec_query_start_loc = attn_metadata.non_spec_query_start_loc
         non_spec_state_indices_tensor = attn_metadata.non_spec_state_indices_tensor
         assert non_spec_state_indices_tensor is not None
@@ -534,6 +550,10 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         # directly; keep the upstream path as a structural fallback.
         mixed_qkv_tilelang = None
         if getattr(self, "_musa_enable_tilelang_causal_conv", False):
+            from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
+                musa_tilelang_causal_conv1d_update,
+            )
+
             mixed_qkv_tilelang = musa_tilelang_causal_conv1d_update(
                 mixed_qkv,
                 conv_state,

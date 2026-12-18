@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/v1/worker/gpu/async_utils.py.patch
  1 file changed, 10 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
-index 0d6481585e..0304802b04 100644
+index ed4ea63d4e..b345a9e21d 100644
 --- a/vllm/v1/worker/gpu/async_utils.py
 +++ b/vllm/v1/worker/gpu/async_utils.py
-@@ -146,7 +146,16 @@ class AsyncOutput(AsyncModelRunnerOutput):
+@@ -160,7 +160,16 @@ class AsyncOutput(AsyncModelRunnerOutput):
              self.num_nans: np.ndarray | None = None
              if sampler_output.num_nans is not None:
                  self.num_nans = async_copy_to_np(sampler_output.num_nans)
@@ -27,6 +27,6 @@ index 0d6481585e..0304802b04 100644
 +                if host_num_sampled_tokens is None
 +                else host_num_sampled_tokens
 +            )
-             self.sampling_mask_tensors: SamplingMaskTensors | None = None
-             if sampler_output.sampling_mask_tensors is not None:
-                 self.sampling_mask_tensors = (
+             self.num_drafted_tokens_per_req_np = (
+                 async_copy_to_np(num_drafted_tokens_per_req)
+                 if num_drafted_tokens_per_req is not None

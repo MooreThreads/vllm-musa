@@ -133,13 +133,20 @@ def streams(monkeypatch, request):
     bindings = {"torch": torch, "threading": threading}
     path = VLLM / "utils/torch_utils.py"
     source = path.read_text()
-    functions = {
-        node.name: node
-        for node in ast.parse(source).body
-        if isinstance(node, ast.FunctionDef)
-    }
-    start = functions["make_tensor_with_pad"].end_lineno
-    end = functions["current_stream"].end_lineno
+    nodes = ast.parse(source).body
+    start = next(
+        node.lineno - 1
+        for node in nodes
+        if isinstance(node, ast.Assign)
+        and any(
+            getattr(target, "id", None) == "prev_set_stream" for target in node.targets
+        )
+    )
+    end = next(
+        node.end_lineno
+        for node in nodes
+        if isinstance(node, ast.FunctionDef) and node.name == "current_stream"
+    )
     section = "\n".join(source.splitlines()[start:end])
     exec("from __future__ import annotations\n" + section, bindings)
     return native, platform, cuda, bindings["current_stream"]
@@ -189,8 +196,9 @@ def test_all_gather_uses_current_stream_unless_stream_is_explicit(streams, mode)
     native, platform, cuda, current = streams
     device = object()
     dedicated = cuda.Stream.return_value
-    dedicated.cuda_stream = 31
-    supplied = SimpleNamespace(cuda_stream=42)
+    dedicated.native_handle = 31
+    dedicated.device = device
+    supplied = SimpleNamespace(native_handle=42, device=device)
     if mode == "cached":
         cuda.set_stream(supplied)
     gather = load_function(
@@ -203,8 +211,18 @@ def test_all_gather_uses_current_stream_unless_stream_is_explicit(streams, mode)
         ncclDataTypeEnum=SimpleNamespace(from_torch=int),
     )
     communicator = SimpleNamespace(
-        device=device, disabled=False, comm=object(), nccl=Mock()
+        device=device, disabled=False, comm=object(), nccl=Mock(), _stream_comms={}
     )
+    for method in ("_stream_handle", "_resolve_stream"):
+        implementation = load_function(
+            COMM / "pynccl.py",
+            method,
+            owner="PyNcclCommunicator",
+            torch=SimpleNamespace(Stream=(type(dedicated), type(supplied))),
+            current_stream=current,
+            cudaStream_t=int,
+        )
+        setattr(communicator, method, implementation.__get__(communicator))
     tensor = SimpleNamespace(
         device=device, data_ptr=lambda: 1, numel=lambda: 1, dtype=0
     )

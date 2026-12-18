@@ -2,18 +2,18 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt
- vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py
+ vllm/model_executor/kernels/linear/fp8/block_base.py
 
-Musa-Series: 01-components/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py.patch
+Musa-Series: 01-components/vllm/model_executor/kernels/linear/fp8/block_base.py.patch
 ---
- .../kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py | 8 ++++----
+ vllm/model_executor/kernels/linear/fp8/block_base.py | 8 ++++----
  1 file changed, 4 insertions(+), 4 deletions(-)
 
-diff --git a/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py b/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py
-index 865bebeada..ad323e3798 100644
---- a/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py
-+++ b/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py
-@@ -123,10 +123,10 @@ class Fp8BlockScaledMMLinearKernel(
+diff --git a/vllm/model_executor/kernels/linear/fp8/block_base.py b/vllm/model_executor/kernels/linear/fp8/block_base.py
+index bc28238f9c..d63b9f94b9 100644
+--- a/vllm/model_executor/kernels/linear/fp8/block_base.py
++++ b/vllm/model_executor/kernels/linear/fp8/block_base.py
+@@ -138,10 +138,10 @@ class Fp8BlockLinearKernel(MMLinearKernel[Fp8LinearLayerConfig, FP8BlockParams],
              q_input = input_2d
              # Provide a concrete placeholder so apply_block_scaled_mm args are
              # always Tensors. Subclasses with apply_input_quant=False must not

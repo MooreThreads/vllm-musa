@@ -6,17 +6,17 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py.patch
 ---
- .../common/ops/fused_compress_quant_cache.py  | 114 +++++++++++++++++-
- 1 file changed, 109 insertions(+), 5 deletions(-)
+ .../common/ops/fused_compress_quant_cache.py  | 112 +++++++++++++++++-
+ 1 file changed, 107 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py b/vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py
-index 50ca86558e..5191aab7b1 100644
+index 70cc9bded6..d59dabcb76 100644
 --- a/vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py
 +++ b/vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py
-@@ -43,6 +43,20 @@ else:
- from .fused_indexer_q import _fp32x2_to_fp4x2
- 
- 
+@@ -58,6 +58,18 @@ def _plain_fp8_store_kwargs(
+         "STORE_PLAIN_FP8": True,
+         "PLAIN_FP8_MAX": torch.finfo(kv_cache.dtype).max,
+     }
 +def _musa_deepseek_v4_compress_cache_pdl_kwargs(
 +    tensor: torch.Tensor,
 +    pdl_kwargs: dict | None,
@@ -29,14 +29,12 @@ index 50ca86558e..5191aab7b1 100644
 +    ):
 +        active_pdl_kwargs.pop("launch_pdl", None)
 +    return active_pdl_kwargs
-+
-+
+ 
+ 
  def compress_norm_rope_store_triton(
-     state_cache: torch.Tensor,
-     num_actual: int,
-@@ -72,6 +86,73 @@ def compress_norm_rope_store_triton(
-     Picks one of the three kernels in this module based on ``head_dim`` and
-     ``use_fp4_cache``. Identical launch signature for all three.
+@@ -90,6 +102,73 @@ def compress_norm_rope_store_triton(
+     Picks one of the three kernels in this module based on `head_dim` and
+     `use_fp4_cache`. Identical launch signature for all three.
      """
 +    if (
 +        head_dim == 128
@@ -107,8 +105,8 @@ index 50ca86558e..5191aab7b1 100644
 +
      if head_dim == 512:
          kernel = _fused_kv_compress_norm_rope_insert_sparse_attn
-         num_warps = 4
-@@ -89,7 +170,9 @@ def compress_norm_rope_store_triton(
+         # The (1 + overlap) * compress_ratio x 512 tile at 4 warps hangs the
+@@ -112,7 +191,9 @@ def compress_norm_rope_store_triton(
              cos_sin_cache=cos_sin_cache,
              kv_cache=kv_cache,
              k_cache_metadata=k_cache_metadata,
@@ -119,7 +117,7 @@ index 50ca86558e..5191aab7b1 100644
              head_dim=head_dim,
              rope_head_dim=rope_head_dim,
              compress_ratio=compress_ratio,
-@@ -139,7 +222,7 @@ def compress_norm_rope_store_triton(
+@@ -162,7 +243,7 @@ def compress_norm_rope_store_triton(
          KV_BLOCK_STRIDE=kv_cache.stride(0),
          num_warps=num_warps,
          **kernel_kwargs,
@@ -128,7 +126,7 @@ index 50ca86558e..5191aab7b1 100644
      )
  
  
-@@ -238,7 +321,14 @@ def _fused_kv_compress_norm_rope_insert_sparse_attn(
+@@ -267,7 +348,14 @@ def _fused_kv_compress_norm_rope_insert_sparse_attn(
          mask=combined_mask,
          other=float("-inf"),
      )
@@ -144,7 +142,7 @@ index 50ca86558e..5191aab7b1 100644
  
      kv = tl.load(
          row_base[:, None] + block[None, :],
-@@ -800,7 +890,14 @@ def _fused_kv_compress_norm_rope_insert_indexer_attn(
+@@ -907,7 +995,14 @@ def _fused_kv_compress_norm_rope_insert_indexer_attn(
          mask=combined_mask,
          other=float("-inf"),
      )
@@ -160,7 +158,7 @@ index 50ca86558e..5191aab7b1 100644
  
      kv = tl.load(
          row_base[:, None] + block[None, :],
-@@ -987,7 +1084,14 @@ def _fused_kv_compress_norm_rope_insert_indexer_mxfp4_attn(
+@@ -1098,7 +1193,14 @@ def _fused_kv_compress_norm_rope_insert_indexer_mxfp4_attn(
          mask=combined_mask,
          other=float("-inf"),
      )

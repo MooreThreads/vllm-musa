@@ -203,13 +203,11 @@ VLLM_STABLE_CSRC_SOURCES = [
     # but the bindings leave it unimplemented on MUSA.
     str(_VLLM_REPO.source_dir / "csrc/quantization/w8a8/fp8/common.cu"),
     str(_VLLM_REPO.source_dir / "csrc/quantization/w8a8/int8/scaled_quant.cu"),
-    str(_VLLM_REPO.source_dir / "csrc/mamba/selective_scan_fwd.cu"),
     str(_VLLM_REPO.source_dir / "csrc/cache_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/cache_kernels_fused.cu"),
     str(_VLLM_REPO.source_dir / "csrc/musa_cache_ops_reg.cu"),
     str(_VLLM_REPO.source_dir / "csrc/attention/merge_attn_states.cu"),
     str(_VLLM_REPO.source_dir / "csrc/sampler.cu"),
-    str(_VLLM_REPO.source_dir / "csrc/topk.cu"),
     str(
         _VLLM_REPO.source_dir
         / "csrc/quantization/fused_kernels/fused_silu_mul_block_quant.cu"
@@ -257,7 +255,12 @@ VLLM_MOE_CSRC_SOURCES = [
     # Upstream MoE kernels and libtorch-stable bindings built into vllm._moe_C.
     str(_VLLM_REPO.source_dir / "csrc/moe/moe_align_sum_kernels.cu"),
     str(_VLLM_REPO.source_dir / "csrc/moe/topk_softmax_kernels.cu"),
-    str(_VLLM_REPO.source_dir / "csrc/moe/topk_softplus_sqrt_kernels.cu"),
+    str(_VLLM_REPO.source_dir / "csrc/moe/topk_softplus_sqrt.cu"),
+    *(
+        str(_VLLM_REPO.source_dir / f"csrc/moe/topk_softplus_sqrt_{dtype}_{index}.cu")
+        for dtype in ("f32", "f16", "bf16")
+        for index in ("int32", "uint32", "int64")
+    ),
     str(_VLLM_REPO.source_dir / "csrc/moe/torch_bindings.cpp"),
 ]
 

@@ -13,22 +13,45 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLER_PATH = REPO_ROOT / "vllm_musa" / "v1" / "sample" / "topk_topp_sampler.py"
-PATCH_0082_PATH = (
-    REPO_ROOT
-    / "vllm_musa"
-    / "patches"
-    / "series"
-    / "00-foundation/vllm/v1/worker/gpu_input_batch.py.patch"
-)
-POLICY_PATH = REPO_ROOT / "vllm_musa" / "optimization_contract" / "policy.py"
 
 
-def test_patch_0082_includes_qwen25_152064_vocab_in_cpu_hints() -> None:
-    patch_text = PATCH_0082_PATH.read_text(encoding="utf-8")
-    policy_text = POLICY_PATH.read_text(encoding="utf-8")
-    assert "uniform_sampling_metadata_hints(" in patch_text
-    assert "vocab_size not in (151936, 152064, 248320)" in policy_text
-    assert "vocab_size in (151936, 248320)" not in policy_text
+def test_qwen25_v2_sampling_states_preserve_draft_scale_and_seed_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("torchada")
+    from vllm.sampling_params import SamplingParams
+
+    from vllm_musa.v1.sample import topk_topp_sampler as sampler
+
+    module = sampler.vllm_worker_states
+    states_cls = type("SamplingStates", (module.SamplingStates,), {})
+    monkeypatch.setattr(module, "SamplingStates", states_cls)
+    monkeypatch.setattr(
+        sampler.vllm_worker_sampler,
+        "Sampler",
+        type("Sampler", (sampler.vllm_worker_sampler.Sampler,), {}),
+    )
+    for target in (module, sampler.vllm_topk_topp_sampler, sampler.vllm_worker_sampler):
+        monkeypatch.setattr(target, "apply_top_k_top_p", target.apply_top_k_top_p)
+    sampler.install_hooks()
+    monkeypatch.setattr(
+        module,
+        "UvaBackedTensor",
+        lambda size, dtype: SimpleNamespace(
+            np=np.zeros(size), copy_to_uva=lambda: None
+        ),
+    )
+    states = states_cls(2, 152064, SimpleNamespace(draft_temperature_scale=0.5))
+    states.add_request(0, SamplingParams(seed=83, temperature=1.0, top_k=50))
+    assert states.has_user_seed is states.seeds_set
+    assert states.has_user_seed[0] and states.seeds.np[0] == 83
+    assert states.draft_temperature.np[0] == 0.5
+    assert states.top_k.np[0] == 50
+    states.musa_generators[0] = object()
+    states.add_request(0, SamplingParams(seed=None, temperature=0.0))
+    assert not states.has_user_seed[0] and 0 not in states.musa_generators
+    assert states.draft_temperature.np[0] == 0.0
+    assert states.top_k.np[0] == 152064
 
 
 def test_worker_sample_routes_seeded_batches_to_batched_gumbel_before_multinomial() -> (

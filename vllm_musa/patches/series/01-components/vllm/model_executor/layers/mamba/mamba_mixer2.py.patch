@@ -9,18 +9,18 @@ Musa-Series: 01-components/vllm/model_executor/layers/mamba/mamba_mixer2.py.patc
  1 file changed, 7 insertions(+)
 
 diff --git a/vllm/model_executor/layers/mamba/mamba_mixer2.py b/vllm/model_executor/layers/mamba/mamba_mixer2.py
-index 88170321fe..86042e389d 100644
+index dbd07b5553..62a798d15c 100644
 --- a/vllm/model_executor/layers/mamba/mamba_mixer2.py
 +++ b/vllm/model_executor/layers/mamba/mamba_mixer2.py
-@@ -696,6 +696,7 @@ class MambaMixer2(MambaBase, PluggableLayer):
-                     dt_softplus=True,
-                     dt_limit=(0.0, float("inf")),
-                     state_dtype=ssm_state_dtype,
+@@ -899,6 +899,7 @@ class MambaMixer2(MambaBase, PluggableLayer):
+                     final_state_indices=(
+                         final_state_indices if write_final_states else None
+                     ),
 +                    backend=self.mamba_config.backend.value,
                  )
              except Exception:
                  logger.warning(
-@@ -775,6 +776,11 @@ class MambaMixer2(MambaBase, PluggableLayer):
+@@ -1002,6 +1003,11 @@ class MambaMixer2(MambaBase, PluggableLayer):
          if attn_metadata is None:
              # V1 profile run -- warm up SSD kernels so that autotuning
              # completes before SSM cache allocation.
@@ -32,11 +32,11 @@ index 88170321fe..86042e389d 100644
              self._warmup_ssd_kernels(projected_states)
              hidden_states_B_C = (
                  hidden_states_B_C.transpose(0, 1).clone().transpose(0, 1)
-@@ -870,6 +876,7 @@ class MambaMixer2(MambaBase, PluggableLayer):
-                 dt_limit=(0.0, float("inf")),
-                 out=preallocated_ssm_out_p.view(num_prefill_tokens, -1, self.head_dim),
-                 state_dtype=ssm_state.dtype,
-+                backend=self.mamba_config.backend.value,
-             )
+@@ -1138,6 +1144,7 @@ class MambaMixer2(MambaBase, PluggableLayer):
+                     final_state_indices=None
+                     if has_checkpoints or ssm_state_quantized
+                     else state_indices_tensor_p,
++                    backend=self.mamba_config.backend.value,
+                 )
  
-             # update ssm states
+             if has_checkpoints:

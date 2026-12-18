@@ -5,16 +5,16 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/pp_cpu_broadcast.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/gpu/pp_cpu_broadcast.py.patch
 ---
- vllm/v1/worker/gpu/pp_cpu_broadcast.py | 288 +++++++++++++++++++++++++
- 1 file changed, 288 insertions(+)
+ vllm/v1/worker/gpu/pp_cpu_broadcast.py | 289 +++++++++++++++++++++++++
+ 1 file changed, 289 insertions(+)
  create mode 100644 vllm/v1/worker/gpu/pp_cpu_broadcast.py
 
 diff --git a/vllm/v1/worker/gpu/pp_cpu_broadcast.py b/vllm/v1/worker/gpu/pp_cpu_broadcast.py
 new file mode 100644
-index 0000000000..a0629896aa
+index 0000000000..02277ea1dd
 --- /dev/null
 +++ b/vllm/v1/worker/gpu/pp_cpu_broadcast.py
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,289 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +"""CPU Gloo feedback relay for V2 Model Runner Pipeline Parallelism."""
@@ -233,6 +233,7 @@ index 0000000000..a0629896aa
 +        input_batch: InputBatch,
 +        need_sampled_mask: np.ndarray,
 +        gen_at_receive_np: np.ndarray,
++        recv_drafts: bool,
 +    ) -> PendingRecv:
 +        num_reqs = input_batch.num_reqs
 +        slot_idx = self._ring_idx % len(self._cpu_ring)
@@ -246,7 +247,7 @@ index 0000000000..a0629896aa
 +        assert w1 is not None
 +        works = [w1]
 +        draft_cpu = None
-+        if self.num_speculative_steps > 0:
++        if recv_drafts:
 +            draft_cpu = torch.empty(
 +                (num_reqs, self.num_speculative_steps),
 +                dtype=torch.int64,

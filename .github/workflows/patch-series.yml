@@ -34,9 +34,9 @@ on:
       - 'tests/**'
   push:
     branches:
-      - 'v0.32.0-dev'
-      - 'upstream/v0.32.0-dev'
-      - 'vllm-upgrade-v032'
+      - 'v0.36.0-dev'
+      - 'upstream/v0.36.0-dev'
+      - 'vllm-upgrade-v036'
     paths:
       - '.agents/**'
       - '.claude/**'
@@ -83,7 +83,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install offline test runner
-        run: python -m pip install 'pytest>=8,<9' 'ruff==0.15.1' build packaging 'transformers==5.19.0'
+        run: |
+          python -m pip install 'pip>=26.3.1'
+          python -m pip install 'pytest==9.2.0' 'ruff==0.15.1' build packaging 'transformers==5.27.0'
       - name: Check public MUSA wheels at the default image build index
         shell: bash
         run: |
@@ -103,7 +105,8 @@ jobs:
             tests/test_musa_sync_upstream.py tests/test_manifest.py \
             tests/test_manifest_completeness.py tests/test_ordered_series_lineage.py \
             tests/test_git_proxy.py tests/test_pins.py \
-            tests/test_w4afp8_groupwise_policy.py
+            tests/test_w4afp8_groupwise_policy.py \
+            tests/test_fused_moe_dispatch_policy.py
           python -m pytest -q tests/test_patches.py -k TestBuildTimeSeries
           python tools/musa_sync.py report --metadata
           python tools/musa_sync.py check-series
@@ -169,7 +172,10 @@ jobs:
           python tools/musa_sync.py check-series --repo third_party/vllm --round-trip
       - name: Check applied-tree source, sparse-indexer, and mHC contracts
         run: |
-          python -m pytest -q tests/test_*source.py \
+          python -m pytest -q tests/test_*source.py tests/test_build_source_manifest.py \
+            tests/test_eagle3_draft_full_cudagraph.py \
+            tests/test_qwen4_exp_qsa_prewarm_scope.py \
+            tests/test_multi_connector_prom_metrics_patch.py \
             tests/test_deepseek_v4_long_prefill_indexer_patch.py \
             tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
             tests/test_deep_select_musa.py tests/test_glm53_prefill_deepselect.py \
@@ -181,10 +187,10 @@ jobs:
         env:
           PYTHONPATH: third_party/vllm
         run: |
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
-            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
+          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu \
+            -c third_party/vllm/requirements/test/cpu.txt torch triton
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
-            numpy psutil pyzmq urllib3 msgspec regex pydantic cbor2 \
+            torch numpy psutil pyzmq urllib3 msgspec regex pydantic cbor2 \
             aiohttp cachetools cloudpickle einops fastapi llguidance \
             openai opentelemetry-api oss-harmony partial-json-parser \
             pillow prometheus-client py-cpuinfo pybase64 requests \
@@ -196,7 +202,8 @@ jobs:
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
             tests/test_deepseek_ocr_tokenizer_registry.py \
-            tests/test_w4afp8_quantization.py
+            tests/test_w4afp8_quantization.py \
+            tests/test_qwen4_exp_qsa_warmup_gate.py
       - name: Test ShardQ mixed batches and Gloo exchange on CPU
         env:
           PYTHONPATH: third_party/vllm
@@ -209,13 +216,30 @@ jobs:
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt cbor2
           python -m pytest -q tests/test_platform_physical_capability.py \
             tests/test_p0_p1_scan_bugfixes.py
-      - name: Check DeepSeek-V4 IndexCache selection on CPU
+      - name: Check FP8 graph policy, DeepSeek-V4 IndexCache, adaptive verification and QSA on CPU
         env:
           PYTHONPATH: third_party/vllm:.
         run: |
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
-            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
-          python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
-            -r third_party/vllm/requirements/common.txt
           python tools/run_applied_tests.py -q \
-            tests/test_deepseek_v4_index_cache_selection.py
+            tests/test_musa.py::TestMUSAPlatformBase::test_fp8_ir_priority_before_graph_defaults \
+            tests/test_musa_gdn_metadata_builder.py \
+            tests/test_quantized_piecewise_native_scope.py \
+            tests/test_deepseek_v4_index_cache_selection.py \
+            tests/test_dsv41_adaptive_verification.py \
+            tests/test_qsa_musa_topk.py
+      - name: Check FP8 TP loading, logits, sequence parallelism and graph registration on CPU
+        env:
+          PYTHONPATH: third_party/vllm:.
+        run: |
+          python -m pip install --no-index --no-deps "$RUNNER_TEMP"/public-musa-wheels/torchada-*.whl
+          python tools/run_applied_tests.py -q -rs \
+            tests/test_fp8_moe_tp_loading.py \
+            tests/test_musa_logits_ipc_gather.py \
+            tests/test_musa_jit_custom_all_gather.py \
+            tests/test_musa_jit_custom_all_reduce_graph.py
+      - name: Check RoPE cache fusion against the applied FX operator schema
+        env:
+          PYTHONPATH: third_party/vllm:.
+        run: |
+          python tools/run_applied_tests.py -q -rs \
+            tests/test_qwen2_rope_kv_presplit.py tests/test_qwen3_qk_rope_kv_presplit.py

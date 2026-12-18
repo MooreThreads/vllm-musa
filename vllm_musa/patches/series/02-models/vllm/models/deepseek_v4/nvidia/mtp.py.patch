@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/mtp.py.patch
  1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/mtp.py b/vllm/models/deepseek_v4/nvidia/mtp.py
-index c0f3471dd5..e2f4965ed9 100644
+index e89061ec7c..a134cc854d 100644
 --- a/vllm/models/deepseek_v4/nvidia/mtp.py
 +++ b/vllm/models/deepseek_v4/nvidia/mtp.py
-@@ -412,10 +412,15 @@ class DeepSeekV4MTP(nn.Module):
+@@ -398,10 +398,15 @@ class DeepSeekV4MTP(nn.Module):
          # FP8 experts register ``..._weight_scale_inv`` (block_quant) while
          # FP4/MXFP4 experts register ``..._weight_scale``. Choose the suffix
          # for the rename below based on the model's expert dtype.

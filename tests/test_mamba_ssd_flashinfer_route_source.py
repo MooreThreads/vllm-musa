@@ -58,6 +58,11 @@ def test_route_member_forwards_the_order_sensitive_arguments_by_name():
     assert "dt_limit=dt_limit," in source
     assert "out=out," in source
     assert "state_dtype=state_dtype," in source
+    assert "+        varlen_states = flashinfer_ssd_combined_fwd_varlen(" in source
+    assert (
+        "+            final_states_out[final_state_indices] = varlen_states" in source
+    )
+    assert "+            return None\n+        return varlen_states" in source
 
 
 def test_route_member_is_not_switchable_by_an_environment_variable():

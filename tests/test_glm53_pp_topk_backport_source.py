@@ -146,7 +146,7 @@ def candidate_buffers(ns, c, buffer):
     init = next(
         n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"
     )
-    obj = NS(hidden_size=c.hidden_size)
+    obj = NS(hidden_size=c.hidden_size, use_sequence_parallel_moe=False)
     scope = dict(ns, self=obj, config=c, topk_indices_buffer=buffer)
     for attr in ("_pp_buffers", "make_empty_intermediate_tensors"):
         node = next(
@@ -234,7 +234,8 @@ def test_poisoned_receiver_multiframe_actual_forward(env):
         def __init__(self, fn):
             self.fn = fn
 
-        def __call__(self, *args):
+        def __call__(self, *args, input_is_sequence_parallel):
+            assert not input_is_sequence_parallel
             return self.fn(*args)
 
     tx.layers = [Layer(producer)]

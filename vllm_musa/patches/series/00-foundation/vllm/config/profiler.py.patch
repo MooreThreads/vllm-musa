@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/config/profiler.py.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/vllm/config/profiler.py b/vllm/config/profiler.py
-index 0ad920e21e..ce8c536017 100644
+index e3cef97120..c1602d2c2f 100644
 --- a/vllm/config/profiler.py
 +++ b/vllm/config/profiler.py
-@@ -13,7 +13,7 @@ from vllm.utils.hashing import safe_hash
+@@ -12,7 +12,7 @@ from vllm.logger import init_logger
  logger = init_logger(__name__)
  
  ProfilerKind = Literal["torch", "cuda", "proton"]

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/fused_moe/all2all_utils.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/all2all_utils.py.patch
+---
+ .../model_executor/layers/fused_moe/all2all_utils.py | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/vllm/model_executor/layers/fused_moe/all2all_utils.py b/vllm/model_executor/layers/fused_moe/all2all_utils.py
+index 6739a4e1ed..46069eb6f0 100644
+--- a/vllm/model_executor/layers/fused_moe/all2all_utils.py
++++ b/vllm/model_executor/layers/fused_moe/all2all_utils.py
+@@ -123,11 +123,6 @@ if current_platform.is_cuda_alike():
+     if has_mori():
+         from .prepare_finalize.mori import MoriPrepareAndFinalize
+         from .prepare_finalize.mori_epv2 import MoriEPv2PrepareAndFinalize
+-    if has_mooncake_ep():
+-        from .prepare_finalize.mooncake_ep import (
+-            MOONCAKE_EP_QUANT_BLOCK_SHAPE,
+-            MooncakeEPPrepareAndFinalize,
+-        )
+     if has_nixl_ep():
+         from .prepare_finalize.nixl_ep import (
+             NIXL_EP_QUANT_BLOCK_SHAPE,
+@@ -501,6 +496,13 @@ def maybe_make_prepare_finalize(
+         )
+ 
+     elif moe.use_mooncake_ep_kernels:
++        if not has_mooncake_ep():
++            raise RuntimeError("Mooncake EP requires a working mooncake.ep extension")
++        from .prepare_finalize.mooncake_ep import (
++            MOONCAKE_EP_QUANT_BLOCK_SHAPE,
++            MooncakeEPPrepareAndFinalize,
++        )
++
+         assert quant_config is not None
+         global_to_physical = physical_to_global = local_expert_global_ids = None
+         if routing_tables is not None:

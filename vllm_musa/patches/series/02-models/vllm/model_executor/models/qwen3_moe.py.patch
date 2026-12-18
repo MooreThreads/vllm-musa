@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/model_executor/models/qwen3_moe.py.patch
  1 file changed, 8 insertions(+)
 
 diff --git a/vllm/model_executor/models/qwen3_moe.py b/vllm/model_executor/models/qwen3_moe.py
-index 870a082d3a..22e418cfe9 100644
+index b7dc4d6f56..fd23597dd2 100644
 --- a/vllm/model_executor/models/qwen3_moe.py
 +++ b/vllm/model_executor/models/qwen3_moe.py
 @@ -56,6 +56,14 @@ from vllm.model_executor.layers.linear import (

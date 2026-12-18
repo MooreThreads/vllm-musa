@@ -5,13 +5,12 @@ import vllm.model_executor.layers.quantization.fp8 as vllm_fp8
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe import RoutedExperts
 from vllm.model_executor.layers.fused_moe.fused_moe import fused_experts
+from vllm.model_executor.layers.fused_moe.oracle.fp8 import (
+    pad_tp_shard_to_weight_blocks,
+)
 from vllm.platforms import current_platform
 
 logger = init_logger(__name__)
-
-
-def _round_up(value: int, multiple: int) -> int:
-    return ((value + multiple - 1) // multiple) * multiple
 
 
 def _zero_fp8_weight(weight: torch.Tensor) -> None:
@@ -41,37 +40,15 @@ def maybe_roundup_sizes(
         )
     )
 
-    if not (
+    if (
         current_platform.is_musa()
-        and getattr(self, "block_quant", False)
-        and getattr(moe_parallel_config, "tp_size", 1) > 1
+        and self.block_quant
+        and moe_parallel_config.tp_size > 1
     ):
-        return hidden_size, intermediate_size_per_partition
-
-    # Pad to the block grid the kernel uses: the refined grid when the
-    # checkpoint blocks were refined to fit the TP shard.
-    weight_block_size = getattr(self, "moe_block_shape", None) or getattr(
-        self, "weight_block_size", None
-    )
-    if weight_block_size is None:
-        return hidden_size, intermediate_size_per_partition
-
-    block_n, block_k = int(weight_block_size[0]), int(weight_block_size[1])
-    block_multiple = math.lcm(block_n, block_k)
-    padded_intermediate = _round_up(
-        intermediate_size_per_partition,
-        block_multiple,
-    )
-    if padded_intermediate != intermediate_size_per_partition:
-        logger.info_once(
-            "Padding MUSA FP8 MoE intermediate partition from %d to %d "
-            "for block_shape=[%d, %d].",
-            intermediate_size_per_partition,
-            padded_intermediate,
-            block_n,
-            block_k,
-        )
-    return hidden_size, padded_intermediate
+        block = math.lcm(*self.moe_block_shape)
+        if pad_tp_shard_to_weight_blocks(self.moe, [block, block]):
+            intermediate_size_per_partition = self.moe.intermediate_size_per_partition
+    return hidden_size, intermediate_size_per_partition
 
 
 def create_weights(

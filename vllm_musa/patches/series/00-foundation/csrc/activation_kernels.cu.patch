@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/csrc/activation_kernels.cu.patch
  1 file changed, 14 insertions(+), 2 deletions(-)
 
 diff --git a/csrc/activation_kernels.cu b/csrc/activation_kernels.cu
-index 9e28c3343b..531df6c6dd 100644
+index 0341236f77..d1a0da204e 100644
 --- a/csrc/activation_kernels.cu
 +++ b/csrc/activation_kernels.cu
 @@ -268,7 +268,8 @@ packed_gelu_tanh_kernel(const packed_t& val, const float /*alpha*/) {
@@ -70,11 +70,11 @@ index 9e28c3343b..531df6c6dd 100644
        });
  }
  
-+#ifndef USE_MUSA  // masked activation ops are CUDA-only on the MUSA path
- void masked_situ_and_mul(torch::stable::Tensor& out,    // [E, T, d]
-                          torch::stable::Tensor& input,  // [E, T, 2 * d]
-                          const torch::stable::Tensor& expert_num_tokens,
-@@ -1194,6 +1203,8 @@ void masked_moe_activation(
++#ifndef USE_MUSA
+ #define LAUNCH_MASKED_ACT_AND_MUL(KERNEL, ACT_FIRST, HAS_CLAMP, LIMIT, ALPHA, \
+                                   BETA)                                       \
+   vllm::masked_act_and_mul_kernel<scalar_t, KERNEL<scalar_t>, ACT_FIRST,      \
+@@ -1167,6 +1176,8 @@ void masked_moe_activation(
  // Fused SITU activation and block-FP8 quantization for Humming w2.
  // `num_valid_tokens` is the int32 DeepEP token count (psum[-1]); rows = it *
  // `topk`, so padding is excluded on-device and skipped rows receive scale 1.
@@ -83,7 +83,7 @@ index 9e28c3343b..531df6c6dd 100644
  void situ_and_mul_quant(torch::stable::Tensor& out,    // [..., d]  (fp8)
                          torch::stable::Tensor& scale,  // [..., 1 or d/128]
                          torch::stable::Tensor& input,  // [..., 2 * d]
-@@ -1373,7 +1384,8 @@ __global__ void activation_kernel(
+@@ -1346,7 +1357,8 @@ __global__ void activation_kernel(
      dim3 block(std::min(d / vec_size, 1024));                                  \
      if (CUDA_VERSION >= 12090 && cc_major >= 10 && num_tokens > 128) {         \
        VLLM_STABLE_DISPATCH_FLOATING_TYPES(dtype, "activation_kernel", [&] {    \

@@ -31,8 +31,10 @@ _FUSED_OP_SCHEMA = (
 _GRAPH_OP_SCHEMAS = (
     (
         "musa_rotary_embedding",
-        "musa_rotary_embedding(Tensor positions, Tensor(a!) query, Tensor(b!) key, "
-        "int head_size, Tensor cos_sin_cache, bool is_neox) -> ()",
+        (
+            "musa_rotary_embedding(Tensor positions, Tensor(a!) query, Tensor(b!) key, "
+            "int head_size, Tensor cos_sin_cache, bool is_neox) -> ()"
+        ),
     ),
     (
         "unified_kv_cache_update",
@@ -40,9 +42,11 @@ _GRAPH_OP_SCHEMAS = (
     ),
     (
         "unified_attention_with_output",
-        "unified_attention_with_output(Tensor query, Tensor key, Tensor value, "
-        "Tensor(a!) output, str layer_name, float scale, float output_scale, "
-        "Tensor? kv_cache_dummy_dep) -> Tensor",
+        (
+            "unified_attention_with_output(Tensor query, Tensor key, Tensor value, "
+            "Tensor(a!) output, str layer_name, float scale, float output_scale, "
+            "Tensor? kv_cache_dummy_dep) -> Tensor"
+        ),
     ),
 )
 
@@ -96,6 +100,7 @@ def _make_graph(
     q_heads: int = 16,
     extra_q_user: bool = False,
     hoisted_layer_name: bool = False,
+    ir_rms_norm: bool = False,
 ):
     kv_heads = 8
     q_width = q_heads * 128
@@ -130,14 +135,18 @@ def _make_graph(
         graph.call_method("view", args=(v_item, 1, kv_heads, 128)),
         (1, kv_heads, 128),
     )
-    q_norm = _meta(
-        graph.call_function(torch.rms_norm, args=(q_head, [128], q_weight, 1e-6)),
-        (1, q_heads, 128),
-    )
-    k_norm = _meta(
-        graph.call_function(torch.rms_norm, args=(k_head, [128], k_weight, 1e-6)),
-        (1, kv_heads, 128),
-    )
+
+    def norm(head: fx.Node, weight: fx.Node) -> fx.Node:
+        if ir_rms_norm:
+            from vllm.ir.ops import rms_norm
+
+            return graph.call_function(
+                rms_norm.torch_op, args=(head, weight, 1e-6, None)
+            )
+        return graph.call_function(torch.rms_norm, args=(head, [128], weight, 1e-6))
+
+    q_norm = _meta(norm(q_head, q_weight), (1, q_heads, 128))
+    k_norm = _meta(norm(k_head, k_weight), (1, kv_heads, 128))
     q_flat = _meta(
         graph.call_method("view", args=(q_norm, 1, q_width)),
         (1, q_width),
@@ -189,6 +198,20 @@ def test_plan_matches_qwen3_06b_and_8b_shapes():
         assert len(candidates) == 1
 
 
+@pytest.mark.parametrize("index, value", [(1, None), (2, 1e-5), (3, 64)])
+def test_plan_rejects_incompatible_ir_rms_norm(index, value):
+    graph_module = _make_graph(ir_rms_norm=True, hoisted_layer_name=True)
+    norm = next(
+        node
+        for node in graph_module.graph.nodes
+        if node.target is torch.ops.vllm_ir.rms_norm.default
+    )
+    norm.update_arg(index, value)
+    before = str(graph_module.graph)
+    assert plan_qwen3_qk_rope_kv_presplit(graph_module, 1) is None
+    assert str(graph_module.graph) == before
+
+
 def test_plan_matches_torch211_hoisted_layer_name():
     graph_module = _make_graph(hoisted_layer_name=True)
     candidates = plan_qwen3_qk_rope_kv_presplit(graph_module, 1)
@@ -218,7 +241,10 @@ def test_temporary_schema_is_order_isolated():
 
 
 @pytest.mark.parametrize("hoisted_layer_name", [False, True])
-def test_apply_replaces_norm_rope_and_cache(monkeypatch, hoisted_layer_name):
+@pytest.mark.parametrize("ir_rms_norm", [False, True])
+def test_apply_replaces_norm_rope_and_cache(
+    monkeypatch, hoisted_layer_name, ir_rms_norm
+):
     module_name = "vllm_musa.kernels.qwen3_qk_rope_kv"
     if module_name not in sys.modules:
         kernels_package = sys.modules.get("vllm_musa.kernels")
@@ -238,7 +264,9 @@ def test_apply_replaces_norm_rope_and_cache(monkeypatch, hoisted_layer_name):
         )
 
     with _temporary_schema(_FUSED_OP_NAME, _FUSED_OP_SCHEMA):
-        graph_module = _make_graph(hoisted_layer_name=hoisted_layer_name)
+        graph_module = _make_graph(
+            hoisted_layer_name=hoisted_layer_name, ir_rms_norm=ir_rms_norm
+        )
         layer_name = (
             next(node for node in graph_module.graph.nodes if node.name == "layer_name")
             if hoisted_layer_name

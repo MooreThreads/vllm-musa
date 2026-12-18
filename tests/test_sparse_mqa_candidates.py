@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import math
 import os
 import sys
 from bisect import bisect_left, bisect_right
@@ -1136,8 +1137,16 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
     )
     namespace = {
         "get_forward_context": lambda: context,
+        "get_current_vllm_config_or_none": lambda: None,
+        "math": math,
+        "round_up": lambda value, multiple: (
+            (value + multiple - 1) // multiple * multiple
+        ),
+        "dcp_decode_logits_width": lambda length, world, interleave: length,
+        "use_fused_mqa_topk": lambda **kwargs: False,
         "current_platform": SimpleNamespace(
             fp8_dtype=lambda: "fp8",
+            is_device_capability_family=lambda family: False,
             is_out_of_tree=lambda: True,
             is_musa=lambda: True,
         ),
@@ -1147,9 +1156,13 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
         "current_workspace_manager": lambda: SimpleNamespace(
             get_simultaneous=lambda *specs: None
         ),
-        "envs": SimpleNamespace(VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1),
+        "envs": SimpleNamespace(
+            VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=1,
+            VLLM_SPARSE_INDEXER_MAX_DECODE_LOGITS_MB=0,
+        ),
         "torch": SimpleNamespace(
             uint8="uint8",
+            float32=SimpleNamespace(itemsize=4),
             empty=Mock(return_value=object()),
             cuda=SimpleNamespace(is_current_stream_capturing=lambda: False),
         ),
@@ -1216,7 +1229,7 @@ def test_sparse_attn_indexer_forwards_row_shard_and_reserves_candidate_transient
     )
     assert [c.args[0] for c in reserve.call_args_list] == [topk_buf]
 
-    prefill_meta = SimpleNamespace(chunks=[], row_shard_sizes=[2, 2])
+    prefill_meta = SimpleNamespace(chunks=[object()], row_shard_sizes=[2, 2])
     context.attn_metadata = {
         "layer": SimpleNamespace(
             slot_mapping=_tensor((4,), "int32"),
@@ -1285,6 +1298,7 @@ def test_musa_long_prefill_row_shard_engages_via_builder() -> None:
         reuse_prefill_schedule=False,
         use_pcp=False,
         use_shardq=False,
+        fused_mqa_topk_eligible=False,
         dcp_world_size=1,
         dcp_rank=0,
         tp_size=8,
@@ -1399,6 +1413,15 @@ def test_update_draft_decode_metadata_refreshes_musa_schedule_metadata(
     namespace["update_draft_decode_metadata"](builder, metadata)
     get_meta.assert_called_once_with(squeezed, 64, 32)
     schedule.copy_.assert_called_once_with(refreshed)
+
+    get_meta.return_value = SimpleNamespace(shape=(1, 2))
+    namespace["update_draft_decode_metadata"](builder, metadata)
+    assert decode.schedule_metadata is None
+    schedule.copy_.assert_called_once_with(refreshed)
+    namespace["update_draft_decode_metadata"](builder, metadata)
+    assert get_meta.call_count == 2
+    namespace["logger"].warning_once.reset_mock()
+    decode.schedule_metadata = schedule
 
     # A refresh failure clears stale schedule_metadata so fallback engages safely.
     get_meta.side_effect = RuntimeError("refresh failed")

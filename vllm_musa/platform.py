@@ -230,6 +230,12 @@ class MUSAPlatformBase(Platform):
         return True
 
     @classmethod
+    def get_accelerator_view_from_cpu_tensor(
+        cls, cpu_tensor: torch.Tensor
+    ) -> torch.Tensor:
+        return torch.ops._C.get_cuda_view_from_cpu_tensor(cpu_tensor)
+
+    @classmethod
     def import_kernels(cls) -> None:
         """Import upstream vLLM and MUSA AOT C++ kernel extensions."""
         super().import_kernels()
@@ -452,71 +458,6 @@ class MUSAPlatformBase(Platform):
         # pin the diffusion backend before anything reads the attention config
         force_triton_attn_for_diffusion(vllm_config)
 
-        # when dflash spec-decode is active, coerce the draft-loop
-        # CUDAGraph capture to block-aligned FULL sizes (see below). The dflash
-        # source patch (DFlashProposer.dummy_run signature) is applied at BUILD
-        # time to the cloned vLLM
-        # (setup.py -> series/01-components/vllm/v1/spec_decode/dflash.py.patch),
-        # so the installed dflash.py the spawn workers import is already patched
-        # — no runtime source-patching is needed here.
-        spec_config = getattr(vllm_config, "speculative_config", None)
-        # Detect dflash via the STABLE `use_dflash()` API (the same predicate
-        # gpu_model_runner branches on) rather than the `method` string, whose
-        # representation can change across vLLM versions; fall back to the string
-        # only if use_dflash() is unavailable.
-        _use_dflash = getattr(spec_config, "use_dflash", None)
-        if spec_config is not None and (
-            _use_dflash()
-            if callable(_use_dflash)
-            else getattr(spec_config, "method", None) == "dflash"
-        ):
-            # the dflash draft-loop FULL CUDAGraph capture is
-            # default-on (opt out with VLLM_MUSA_DFLASH_FULL_WRAP=0). It makes
-            # the draft forward process a (1 + num_speculative_tokens)-token
-            # verify block, so every captured cudagraph size must be a whole
-            # multiple of that block. vLLM's default capture sizes
-            # ([1, 2, 4, 8, 16, ...]) are not block-aligned, and capturing the
-            # draft at a sub-block size raises "MUSA error: an illegal memory
-            # access". Coerce to pure FULL + the block-aligned subset of the
-            # configured sizes (default: the single BS=1 block). Multi-block
-            # (BS>1) draft capture is tracked separately.
-            import os as _df_os
-
-            if _df_os.environ.get("VLLM_MUSA_DFLASH_FULL_WRAP", "1") != "0":
-                _comp = getattr(vllm_config, "compilation_config", None)
-                _nspec = getattr(spec_config, "num_speculative_tokens", None)
-                if _comp is not None and _nspec:
-                    from vllm.config import CUDAGraphMode as _CGM
-
-                    _block = 1 + int(_nspec)
-                    # Capture exactly the single BS=1 verify block — the proven,
-                    # fast size (no padding). vLLM's default capture sizes are
-                    # either not block-aligned (1, 2, 4, 8, 16, ...) or far too
-                    # large (the only multiples of the block in the default set
-                    # are 72, 144, ... = BS>=8, which leave a BS=1 9-token decode
-                    # padded to 72 and running ~35 tok/s vs 48 at the exact
-                    # block). extends this to BS=1,2,4,8 = block-aligned
-                    # [9,18,36,72]; a BS=N decode uses the size-N*block graph exactly.
-                    _maxseq = (
-                        getattr(
-                            getattr(vllm_config, "scheduler_config", None),
-                            "max_num_seqs",
-                            8,
-                        )
-                        or 8
-                    )
-                    _comp.cudagraph_capture_sizes = [
-                        _block * k for k in (1, 2, 4, 8) if k <= max(1, _maxseq)
-                    ]
-                    _comp.max_cudagraph_capture_size = _comp.cudagraph_capture_sizes[-1]
-                    _comp.cudagraph_mode = _CGM.FULL
-                    logger.info(
-                        "dflash draft capture default-on; coerced "
-                        "cudagraph_mode=FULL, capture_sizes=%s (block=%d)",
-                        _comp.cudagraph_capture_sizes,
-                        _block,
-                    )
-
         # FP8 correctness under torch.compile + PIECEWISE CUDAGraph capture: the
         # MUSA RMSNorm / SiluAndMul / per-token-group FP8-quant custom-op kernels
         # (forward_oot) are opaque to Inductor's quant fusion and leave the quant's
@@ -576,8 +517,11 @@ class MUSAPlatformBase(Platform):
             parallel_config.worker_cls = "vllm_musa.worker.MTGPUWorker"
 
         cache_config = vllm_config.cache_config
-        if cache_config and cache_config.block_size is None:
-            cache_config.block_size = 16
+        if cache_config is not None:
+            if cache_config.enable_extensible_kv_cache is None:
+                cache_config.enable_extensible_kv_cache = False
+            if cache_config.block_size is None:
+                cache_config.block_size = 16
 
         # TODO(lucas): handle this more gracefully
         # Note: model_config may be None during testing

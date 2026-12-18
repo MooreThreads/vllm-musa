@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/indexer_topk.py.patch
  1 file changed, 21 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/model_executor/layers/indexer_topk.py b/vllm/model_executor/layers/indexer_topk.py
-index 02c4280ea0..cde82bd696 100644
+index 5c9ee61082..d16ff0bccb 100644
 --- a/vllm/model_executor/layers/indexer_topk.py
 +++ b/vllm/model_executor/layers/indexer_topk.py
-@@ -52,6 +52,14 @@ def is_deep_select_supported(input: torch.Tensor, topk: int) -> bool:
+@@ -61,6 +61,14 @@ def is_deep_select_supported(input: torch.Tensor, topk: int) -> bool:
          * input.element_size()
          % get_deep_select_stride_requirement()[0]
          == 0
@@ -27,9 +27,9 @@ index 02c4280ea0..cde82bd696 100644
      )
  
  
-@@ -153,8 +161,12 @@ class SparseIndexerTopk(torch.nn.Module):
+@@ -180,8 +188,12 @@ class SparseIndexerTopk(torch.nn.Module):
              )
-         self._backend = backend
+         self._gvr2_warmed: set[tuple[int, int, int]] = set()
          self._is_cuda = current_platform.is_cuda()
 -        self._has_deep_select = self._is_cuda and (
 -            current_platform.is_device_capability_family(100)
@@ -40,9 +40,9 @@ index 02c4280ea0..cde82bd696 100644
 +            # MUSA: DeepSelect's kernels are built for mp_31 (S5000).
 +            self._is_musa and current_platform.is_device_capability(31)
          )
-         self._has_flashinfer_topk = has_flashinfer()
-         self._cooperative_capable = self._is_cuda and (
-@@ -190,10 +202,14 @@ class SparseIndexerTopk(torch.nn.Module):
+         self._prefill_deep_select = (
+             self._has_deep_select
+@@ -231,10 +243,14 @@ class SparseIndexerTopk(torch.nn.Module):
                      f"topk_tokens must be in (512, 1024, 2048), got {topk_tokens}"
                  )
          elif self._backend == "deep_select":

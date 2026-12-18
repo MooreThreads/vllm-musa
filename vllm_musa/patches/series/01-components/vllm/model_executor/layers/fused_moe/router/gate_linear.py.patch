@@ -6,17 +6,19 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/router/gate_linear.py.patch
 ---
- .../layers/fused_moe/router/gate_linear.py    | 22 +++++++++++++++++++
- 1 file changed, 22 insertions(+)
+ .../layers/fused_moe/router/gate_linear.py    | 25 +++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/router/gate_linear.py b/vllm/model_executor/layers/fused_moe/router/gate_linear.py
-index 8c4961f269..7e4343a538 100644
+index ffac461506..c465d0a593 100644
 --- a/vllm/model_executor/layers/fused_moe/router/gate_linear.py
 +++ b/vllm/model_executor/layers/fused_moe/router/gate_linear.py
-@@ -228,6 +228,28 @@ class GateLinear(ReplicatedLinear):
+@@ -302,8 +302,29 @@ class GateLinear(ReplicatedLinear):
      def forward(
          self, x: torch.Tensor
      ) -> torch.Tensor | tuple[torch.Tensor, Parameter | None]:
+-        # Tier 1: cuteDSL ll_bf16_gemm (SM90+, bf16 in, fp32 out,
+-        # any dims w/ K divisible by 8)
 +        # Tier 0 (MUSA): parallel FP32 router gate.
 +        #
 +        # With force_fp32_compute the FP32 weight would reach Tier 6 and land on the
@@ -39,6 +41,7 @@ index 8c4961f269..7e4343a538 100644
 +        if output is not None:
 +            return output, None
 +
-         # Tier 1: cuteDSL ll_bf16_gemm (SM90+, any dims)
++        # Tier 1: cuteDSL ll_bf16_gemm (SM90+, any dims)
          if (
              self.allow_ll_bf16_gemm
+             and x.shape[0] <= self.LL_BF16_MAX_TOKENS

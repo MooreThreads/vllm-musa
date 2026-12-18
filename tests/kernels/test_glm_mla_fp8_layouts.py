@@ -30,6 +30,8 @@ def test_mla_projection_reload_and_v_up(torch, monkeypatch, packed):
         pack_mla_weights=packed, process_weights_after_loading=lambda dtype: None
     )
     model.is_amx_bmm_enabled = model.dcp_q_replicate = False
+    model.dcp_manager = None
+    model.act_dtype = torch.bfloat16
     model.is_aiter_triton_fp4_bmm_enabled = model.is_aiter_triton_fp8_bmm_enabled = (
         False
     )
@@ -42,7 +44,7 @@ def test_mla_projection_reload_and_v_up(torch, monkeypatch, packed):
         weights = torch.randn(512, 8, 448, **opts)
         k, v = weights.split((192, 256), dim=-1)
         model.kv_b_proj = (k, v)
-        mla.MLAAttention.process_weights_after_loading(model, torch.bfloat16)
+        mla.MLAAttention.process_weights_after_loading(model)
         assert torch.equal(model.W_UK_T, k.permute(1, 2, 0))
         assert torch.equal(model.W_UV, v.transpose(0, 1))
         if packed:
@@ -53,6 +55,14 @@ def test_mla_projection_reload_and_v_up(torch, monkeypatch, packed):
         previous = pointers
 
     x = torch.randn(5, 64, 512, **opts)[:, :8]
+
+    def apply_lora(inputs, destination, *, is_query):
+        assert not is_query
+        assert torch.equal(inputs, x.transpose(0, 1))
+        assert destination.shape == (5, 8, 256)
+        destination.add_(1)
+
+    model._apply_lora_projection = apply_lora
     outputs = torch.full((2, 7, 8 * 256), float("nan"), **opts)
     for direct, out in zip((False, True), outputs.unbind()):
         model.impl.direct_v_up = direct
@@ -60,6 +70,8 @@ def test_mla_projection_reload_and_v_up(torch, monkeypatch, packed):
     assert torch.isnan(outputs[:, 0]).all() and torch.isnan(outputs[:, -1]).all()
     assert torch.isfinite(outputs[:, 1:-1]).all()
     assert torch.equal(outputs[0, 1:-1], outputs[1, 1:-1])
+    reference = torch.bmm(x.transpose(0, 1), model.W_UV).transpose(0, 1)
+    assert torch.equal(outputs[0, 1:-1], (reference + 1).flatten(1))
 
 
 @pytest.mark.parametrize("rows,heads", [(1, 8), (7, 32), (16, 64)])

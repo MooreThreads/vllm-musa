@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/utils/mem_utils.py.patch
  1 file changed, 21 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/utils/mem_utils.py b/vllm/utils/mem_utils.py
-index 1b449058b2..db0b2e9223 100644
+index 0df866ad67..f04cdadea8 100644
 --- a/vllm/utils/mem_utils.py
 +++ b/vllm/utils/mem_utils.py
-@@ -226,6 +226,26 @@ class MemoryProfilingResult:
+@@ -242,6 +242,26 @@ class MemoryProfilingResult:
          )
  
  
@@ -36,10 +36,10 @@ index 1b449058b2..db0b2e9223 100644
 +    return result.total_consumed + result.transient_peak_headroom
 +
 +
- @contextlib.contextmanager
- def memory_profiling(
-     baseline_snapshot: MemorySnapshot,
-@@ -318,4 +338,4 @@ def memory_profiling(
+ class PeakTracker:
+     """Allocator peak of a measurement window, without the steps it excludes."""
+ 
+@@ -373,4 +393,4 @@ def memory_profiling(
      result.transient_peak_headroom = (
          result.after_profile.torch_peak - result.after_profile.torch_allocated
      )

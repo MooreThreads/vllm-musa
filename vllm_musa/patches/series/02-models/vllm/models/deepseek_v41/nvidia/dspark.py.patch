@@ -9,26 +9,27 @@ Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/dspark.py.patch
  1 file changed, 8 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/dspark.py b/vllm/models/deepseek_v41/nvidia/dspark.py
-index a09c3159c2..a3cee00f63 100644
+index 9880eb6822..46c7ed44d0 100644
 --- a/vllm/models/deepseek_v41/nvidia/dspark.py
 +++ b/vllm/models/deepseek_v41/nvidia/dspark.py
-@@ -50,12 +50,15 @@ from vllm.models.common.ops.sequence_parallel import (
-     sp_padding_mask,
-     sp_shard,
+@@ -55,6 +55,8 @@ from vllm.models.deepseek_v4.common.spec_decode import (
+     context_wkv_quant_config,
+     duplicate_context_wkv_weights,
  )
 +from vllm.models.deepseek_v41.attention import _musa_deepseek_v4_kv_rope_insert
 +from vllm.platforms import current_platform
  
  from ..common.mm_preprocess import IMAGE_SENTINEL_BASE_ID
  from .model import (
-     DeepseekV4DecoderLayer,
-     DeepseekV4Model,
+@@ -65,6 +67,7 @@ from .model import (
+     DeepseekV41LLMForCausalLM,
      _linear_scale_param_name,
+     _use_mega_gate,
 +    _resolve_expert_dtype,
      _use_sequence_parallel,
      make_deepseek_v4_expert_params_mapping,
      maybe_init_gemm_rs,
-@@ -265,6 +268,9 @@ def _insert_context_kv(
+@@ -329,6 +332,9 @@ def _insert_context_kv(
      # differ). block_size stays the layer's, so the op's size(1) check still
      # cross-checks the two rather than restating the tensor.
      cache = attn.swa_cache_layer.kv_cache
@@ -38,7 +39,7 @@ index a09c3159c2..a3cee00f63 100644
      torch.ops._C.fused_deepseek_v4_kv_rope_insert(
          kv,
          cache,
-@@ -292,7 +298,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
+@@ -358,7 +364,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
          self.config = self.draft_model_config.hf_config
          self.quant_config = vllm_config.quant_config
          self.linear_scale_name = _linear_scale_param_name(
@@ -47,7 +48,7 @@ index a09c3159c2..a3cee00f63 100644
          )
          self.pad_shared_expert = getattr(
              self.quant_config, "weight_block_size", None
-@@ -393,7 +399,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
+@@ -580,7 +586,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
              )
          expert_scale_suffix = (
              ".weight_scale"

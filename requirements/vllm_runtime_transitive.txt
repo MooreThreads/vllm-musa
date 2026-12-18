@@ -3,7 +3,7 @@ aiosignal
 async-timeout
 fastapi[standard]>=0.133.0,<0.137.0
 frozenlist
-multidict
+multidict>=6.9.1
 propcache
 yarl
 docstring-parser
@@ -25,35 +25,36 @@ opentelemetry-exporter-otlp-proto-grpc
 opentelemetry-exporter-otlp-proto-http
 opentelemetry-semantic-conventions
 mcp-types>=2,<3
-mcp>=2,<3
+mcp>=2.2.0,<3
 soundfile
 av
-# Pinned upstream vLLM v0.32 runtime dependencies. Keep this list in sync
+# Pinned upstream vLLM v0.36 runtime dependencies. Keep this list in sync
 # with third_party/vllm/requirements/common.txt while retaining numpy<2 for
 # the MUSA stack.
-aiohttp>=3.14.3
+aiohttp>=3.14.4
 anthropic>=0.71.0
 blake3
 cachetools
 cbor2
+certifi>=2026.10.19
 cloudpickle
-compressed-tensors==0.17.0
+compressed-tensors==0.20.1
 depyf==0.20.0
-filelock>=3.20.3
+filelock>=4.2.4
 ijson
 jsonschema>=4.23.0
 lark==1.2.2
 llguidance>=1.7.0,<1.8.0
-lm-format-enforcer==0.11.3
+meteorjson>=3.13.0,<4
 msgspec
-mistral_common[image]>=1.11.6
+mistral_common[image]>=1.13.0
 # Newer OpenCV wheels require NumPy 2 on Python 3.12.
 opencv-python-headless>=4.11,<4.12
 ninja
 oss-harmony>=0.0.11
 outlines_core==0.2.14
 partial-json-parser
-pillow>=12.3.0
+pillow>=13.0.0
 prometheus-fastapi-instrumentator>=8.0.0
 prometheus_client>=0.18.0
 protobuf>=5.29.6,!=6.30.*,!=6.31.*,!=6.32.*,!=6.33.0.*,!=6.33.1.*,!=6.33.2.*,!=6.33.3.*,!=6.33.4.*
@@ -73,11 +74,11 @@ tiktoken>=0.6.0
 tqdm
 typing_extensions>=4.10
 watchfiles
-xgrammar==0.2.8
+xgrammar==0.2.9
 model-hosting-container-standards >= 0.1.14, < 1.0.0
-opentelemetry-sdk >= 1.27.0
-opentelemetry-api >= 1.27.0
-opentelemetry-exporter-otlp >= 1.27.0
+opentelemetry-sdk >= 1.45.1
+opentelemetry-api >= 1.45.1
+opentelemetry-exporter-otlp >= 1.45.1
 opentelemetry-semantic-conventions-ai >= 0.4.1
 python-json-logger
 six>=1.16.0

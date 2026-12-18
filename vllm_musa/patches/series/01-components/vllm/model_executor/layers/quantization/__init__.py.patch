@@ -10,11 +10,11 @@ Musa-Series: 01-components/vllm/model_executor/layers/quantization/__init__.py.p
  1 file changed, 8 insertions(+)
 
 diff --git a/vllm/model_executor/layers/quantization/__init__.py b/vllm/model_executor/layers/quantization/__init__.py
-index 39e613a611..090346a8f2 100644
+index 61f4f86314..18c5b75d23 100644
 --- a/vllm/model_executor/layers/quantization/__init__.py
 +++ b/vllm/model_executor/layers/quantization/__init__.py
-@@ -48,6 +48,8 @@ QuantizationMethods = Literal[
-     "mxfp8",
+@@ -53,6 +53,8 @@ QuantizationMethods = Literal[
+     "mxfp4_hadamard32",
  ]
  QUANTIZATION_METHODS: list[str] = list(get_args(QuantizationMethods))
 +if current_platform.is_musa():
@@ -22,7 +22,7 @@ index 39e613a611..090346a8f2 100644
  
  DEPRECATED_QUANTIZATION_METHODS = [
      "fbgemm_fp8",
-@@ -112,6 +114,12 @@ def register_quantization_config(quantization: str):
+@@ -116,6 +118,12 @@ def register_quantization_config(quantization: str):
  def get_quantization_config(quantization: str) -> type[QuantizationConfig]:
      if quantization not in QUANTIZATION_METHODS:
          raise ValueError(f"Invalid quantization method: {quantization}")

@@ -152,19 +152,26 @@ def _split_sizes(node: fx.Node) -> tuple[int, ...] | None:
 
 
 def _rms_norm_parts(node: fx.Node) -> tuple[fx.Node, fx.Node] | None:
-    if not (_is_call(node, "aten::rms_norm") or _is_call(node, "torch::rms_norm")):
+    if _is_call(node, "vllm_ir::rms_norm"):
+        if _arg(node, 3, "variance_size", None) is not None:
+            return None
+        tensor = _arg(node, 0, "x")
+        weight = _arg(node, 1, "weight")
+        eps = _arg(node, 2, "epsilon", None)
+    elif _is_call(node, "aten::rms_norm") or _is_call(node, "torch::rms_norm"):
+        shape = _arg(node, 1, "normalized_shape")
+        if not isinstance(shape, (list, tuple)) or tuple(shape) != (128,):
+            return None
+        tensor = _arg(node, 0, "input")
+        weight = _arg(node, 2, "weight")
+        eps = _arg(node, 3, "eps", None)
+    else:
         return None
-    tensor = _arg(node, 0, "input")
-    normalized_shape = _arg(node, 1, "normalized_shape")
-    weight = _arg(node, 2, "weight")
-    eps = _arg(node, 3, "eps", None)
     if (
         not isinstance(tensor, fx.Node)
         or not isinstance(weight, fx.Node)
-        or not isinstance(normalized_shape, (list, tuple))
-        or tuple(normalized_shape) != (128,)
-        or eps is None
-        or float(eps) != 1e-6
+        or not isinstance(eps, float)
+        or eps != 1e-6
     ):
         return None
     return tensor, weight

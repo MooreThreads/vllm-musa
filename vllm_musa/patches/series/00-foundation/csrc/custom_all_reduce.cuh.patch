@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/csrc/custom_all_reduce.cuh.patch
  1 file changed, 476 insertions(+), 118 deletions(-)
 
 diff --git a/csrc/custom_all_reduce.cuh b/csrc/custom_all_reduce.cuh
-index 4bfa3b71dc..2f7d72a0ca 100644
+index 1a4d12ec32..13d95b4dea 100644
 --- a/csrc/custom_all_reduce.cuh
 +++ b/csrc/custom_all_reduce.cuh
 @@ -1,25 +1,292 @@
@@ -449,7 +449,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
    int tid = blockIdx.x * blockDim.x + threadIdx.x;
    int stride = gridDim.x * blockDim.x;
    using P = typename packed_t<T>::P;
-@@ -48,20 +437,18 @@ __global__ void __launch_bounds__(512, 1)
+@@ -50,20 +439,18 @@ __global__ void __launch_bounds__(512, 1)
      tmps[i] = get_tmp_buf<P>(sg.signals[target]);
    }
    auto tmp_out = tmps[0];
@@ -474,7 +474,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
    for (int idx = tid; idx < largest_part; idx += stride) {
  #pragma unroll
      for (int i = 0; i < ngpus; i++) {
-@@ -82,22 +469,22 @@ class CustomAllreduce {
+@@ -84,22 +471,22 @@ class CustomAllreduce {
   public:
    int rank_;
    int world_size_;
@@ -506,7 +506,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
    //
    // The overall process looks like this:
    // 1. Graph capture.
-@@ -115,34 +502,32 @@ class CustomAllreduce {
+@@ -117,34 +504,32 @@ class CustomAllreduce {
     * Signals are an array of ipc-enabled buffers from all ranks.
     * For each of the buffer, the layout is as follows:
     * | -- sizeof(Signal) -- | ------ a few MB ----- |
@@ -551,7 +551,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
        it->second = ipc_ptr;
      }
      return it->second;
-@@ -158,11 +543,9 @@ class CustomAllreduce {
+@@ -160,11 +545,9 @@ class CustomAllreduce {
        void* base_ptr;
        // note: must share the base address of each allocation, or we get wrong
        // address
@@ -565,7 +565,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
        offsets[i] = ((char*)ptr) - ((char*)base_ptr);
      }
      return std::make_pair(handles, offsets);
-@@ -171,8 +554,7 @@ class CustomAllreduce {
+@@ -173,8 +556,7 @@ class CustomAllreduce {
    void check_rank_data_capacity(size_t num = 1) {
      if (d_rank_data_base_ + num > d_rank_data_end_)
        throw std::runtime_error(
@@ -575,7 +575,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
    }
  
    /**
-@@ -185,21 +567,19 @@ class CustomAllreduce {
+@@ -187,21 +569,19 @@ class CustomAllreduce {
        data.ptrs[i] = ptrs[i];
      }
      auto d_data = d_rank_data_base_++;
@@ -605,7 +605,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
      auto num_buffers = graph_unreg_buffers_.size();
      check_rank_data_capacity(num_buffers);
      std::vector<RankData> rank_data(num_buffers);
-@@ -208,8 +588,7 @@ class CustomAllreduce {
+@@ -210,8 +590,7 @@ class CustomAllreduce {
        auto& rd = rank_data[i];
        for (int j = 0; j < world_size_; j++) {
          if (j != rank_) {
@@ -615,7 +615,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
            handle += offsets[j][i];
            rd.ptrs[j] = handle;
          } else {
-@@ -217,9 +596,8 @@ class CustomAllreduce {
+@@ -219,9 +598,8 @@ class CustomAllreduce {
          }
        }
      }
@@ -627,7 +627,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
      d_rank_data_base_ += num_buffers;
      graph_unreg_buffers_.clear();
    }
-@@ -227,15 +605,15 @@ class CustomAllreduce {
+@@ -229,15 +607,15 @@ class CustomAllreduce {
    /**
     * Performs allreduce, assuming input has already been registered.
     *
@@ -649,7 +649,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
      auto d = packed_t<T>::P::size;
      if (size % d != 0)
        throw std::runtime_error(
-@@ -243,13 +621,12 @@ class CustomAllreduce {
+@@ -245,13 +623,12 @@ class CustomAllreduce {
            "of " +
            std::to_string(d));
      if (block_limit > kMaxBlocks)
@@ -666,7 +666,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
      if (status == cudaStreamCaptureStatusActive) {
        ptrs = d_rank_data_base_ + graph_unreg_buffers_.size();
        graph_unreg_buffers_.push_back(input);
-@@ -257,67 +634,48 @@ class CustomAllreduce {
+@@ -259,67 +636,48 @@ class CustomAllreduce {
        auto it = buffers_.find(input);
        if (it == buffers_.end())
          throw std::runtime_error(
@@ -763,7 +763,7 @@ index 4bfa3b71dc..2f7d72a0ca 100644
              "gpus = " +
              std::to_string(world_size_));
      }
-@@ -348,7 +706,7 @@ class CustomAllreduce {
+@@ -350,7 +708,7 @@ class CustomAllreduce {
  
    ~CustomAllreduce() {
      for (auto [_, ptr] : ipc_handles_) {

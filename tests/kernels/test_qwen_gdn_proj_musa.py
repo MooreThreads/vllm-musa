@@ -162,7 +162,7 @@ def test_process_weights_after_loading_packs_and_shares_storage(
 
     monkeypatch.delenv("MUSA_GDN_PACKED_PROJ", raising=False)
     monkeypatch.setattr(envs, "VLLM_BATCH_INVARIANT", False)
-    layer.process_weights_after_loading(torch.bfloat16)
+    layer.process_weights_after_loading()
     assert layer._packed_qkvzba_weight is not None
     assert layer._packed_qkvzba_weight.shape == (2080, 512)
     packed_storage = layer._packed_qkvzba_weight.untyped_storage().data_ptr()
@@ -173,7 +173,7 @@ def test_process_weights_after_loading_packs_and_shares_storage(
 
     # Env disable leaves _packed_qkvzba_weight None
     monkeypatch.setenv("MUSA_GDN_PACKED_PROJ", "0")
-    layer.process_weights_after_loading(torch.bfloat16)
+    layer.process_weights_after_loading()
     assert layer._packed_qkvzba_weight is None
 
 
@@ -228,7 +228,7 @@ def test_process_weights_after_loading_preserves_cudagraph_ptr_on_reload(
     layer.in_proj_ba = ba_proj
     layer._packed_qkvzba_weight = None
 
-    layer.process_weights_after_loading(torch.bfloat16)
+    layer.process_weights_after_loading()
     assert layer._packed_qkvzba_weight is not None
     packed_ptr = layer._packed_qkvzba_weight.data_ptr()
 
@@ -246,7 +246,7 @@ def test_process_weights_after_loading_preserves_cudagraph_ptr_on_reload(
     new_ba_1 = torch.randn((32, 512), device="musa", dtype=torch.bfloat16) * 0.03
     qkvz_proj.weight.data.copy_(new_qkvz_1)
     ba_proj.weight.data.copy_(new_ba_1)
-    layer.process_weights_after_loading(torch.bfloat16)
+    layer.process_weights_after_loading()
     assert layer._packed_qkvzba_weight is not None
     assert layer._packed_qkvzba_weight.data_ptr() == packed_ptr
 
@@ -264,7 +264,7 @@ def test_process_weights_after_loading_preserves_cudagraph_ptr_on_reload(
     new_ba_2 = torch.randn((32, 512), device="musa", dtype=torch.bfloat16) * 0.04
     qkvz_proj.weight = torch.nn.Parameter(new_qkvz_2.clone(), requires_grad=False)
     ba_proj.weight = torch.nn.Parameter(new_ba_2.clone(), requires_grad=False)
-    layer.process_weights_after_loading(torch.bfloat16)
+    layer.process_weights_after_loading()
     assert layer._packed_qkvzba_weight is not None
     assert layer._packed_qkvzba_weight.data_ptr() == packed_ptr
     assert (
@@ -292,7 +292,7 @@ def test_fp8_qkvz_bf16_ba_proj_captures_dual_stream_under_compile(
 ) -> None:
     import vllm_musa.model_executor.kernels.linear.scaled_mm.deep_gemm as dg_mod
     from vllm.config import VllmConfig, set_current_vllm_config
-    from vllm.model_executor.kernels.linear import FP8ScaledMMLinearLayerConfig
+    from vllm.model_executor.kernels.linear import Fp8LinearLayerConfig
     from vllm.model_executor.layers.linear import (
         MergedColumnParallelLinear,
         UnquantizedLinearMethod,
@@ -325,7 +325,7 @@ def test_fp8_qkvz_bf16_ba_proj_captures_dual_stream_under_compile(
     )
     with set_current_vllm_config(VllmConfig()):
         fp8_kern = dg_mod.MUSADeepGemmFp8BlockScaledMMKernel(
-            FP8ScaledMMLinearLayerConfig(
+            Fp8LinearLayerConfig(
                 weight_quant_key=w_qkey,
                 activation_quant_key=kFp8Dynamic128Sym,
                 weight_shape=(1536, 512),

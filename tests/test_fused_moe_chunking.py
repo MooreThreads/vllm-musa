@@ -3,6 +3,7 @@
 """Regression tests for MUSA fused MoE chunked execution."""
 
 import json
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -34,6 +35,29 @@ def _patch_fake_moe_kernels(monkeypatch, fused_moe, top_k):
         fused_moe.musa_ops, "musa_fused_gemv_moe", fake_musa_fused_gemv_moe
     )
     monkeypatch.setattr(fused_moe.ops, "moe_sum", fake_moe_sum)
+
+
+@pytest.mark.parametrize("per_out_ch_quant", [False, True])
+def test_independent_output_channel_quant_routes_upstream(
+    monkeypatch, per_out_ch_quant
+):
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    kwargs = _deepgemm_gate_kwargs(torch)
+    kwargs.update(
+        per_channel_quant=not per_out_ch_quant,
+        per_out_ch_quant=per_out_ch_quant,
+        gemm1_clamp_limit=7.0,
+    )
+    original = Mock(return_value=object())
+    monkeypatch.setattr(
+        fused_moe._upstream_fused_moe, "_musa_original_fused_experts_impl", original
+    )
+    output = fused_moe._musa_fused_experts_impl_dispatch(**kwargs)
+    assert output is original.return_value
+    assert original.call_args.kwargs["per_channel_quant"] is not per_out_ch_quant
+    assert original.call_args.kwargs["per_out_ch_quant"] is per_out_ch_quant
+    assert original.call_args.kwargs["gemm1_clamp_limit"] == 7.0
 
 
 def test_musa_fused_experts_preserves_output_shape_across_chunks(monkeypatch):
@@ -525,6 +549,7 @@ def test_musa_dispatcher_routes_forced_backends(monkeypatch):
     assert native_calls[0][1] == {
         "inplace": False,
         "_allow_deepgemm_prefill": False,
+        "_swiglu_limit": None,
         "_gemv_block": (16, 8),
     }
 
@@ -546,13 +571,18 @@ def test_musa_dispatcher_routes_forced_backends(monkeypatch):
     assert grouped_calls[0]["inplace"] is False
 
 
-@pytest.mark.parametrize(("tokens", "expect_gemv"), [(5, True), (6, False)])
+@pytest.mark.parametrize(
+    ("block", "tokens", "expect_gemv"),
+    [(None, 12, True), (None, 13, False), ("32x8", 5, True), ("32x8", 6, False)],
+)
 def test_musa_dispatcher_auto_preserves_dsv4_fp8_gemv_threshold(
-    monkeypatch, tokens, expect_gemv
+    monkeypatch, block, tokens, expect_gemv
 ):
     from vllm_musa.model_executor.layers.fused_moe import fused_moe
 
     monkeypatch.delenv("VLLM_MUSA_GEMV_MOE_BLOCK", raising=False)
+    if block is not None:
+        monkeypatch.setenv("VLLM_MUSA_GEMV_MOE_BLOCK", block)
     kwargs = _deepgemm_gate_kwargs(torch)
     kwargs.update(
         hidden_states=torch.empty((tokens, 4096), device="meta", dtype=torch.bfloat16),
@@ -594,16 +624,23 @@ def test_musa_dispatcher_auto_preserves_dsv4_fp8_gemv_threshold(
     if expect_gemv:
         assert result is native_output
         assert len(native_calls) == 1
-        assert native_calls[0][1] == {
+        expected = {
             "inplace": False,
             "_allow_deepgemm_prefill": False,
-            "_gemv_block": (16, 8),
+            "_swiglu_limit": None,
         }
+        if block is None:
+            expected["_gemv_block"] = (16, 8)
+        assert native_calls[0][1] == expected
         assert not upstream_calls
     else:
         assert result is upstream_output
         assert not native_calls
         assert len(upstream_calls) == 1
+        assert upstream_calls[0][1] == {
+            "per_out_ch_quant": None,
+            "gemm1_clamp_limit": None,
+        }
 
 
 def test_musa_dispatcher_rejects_gemv_input_router_weighting(monkeypatch):
@@ -658,7 +695,10 @@ def test_musa_dispatcher_grouped_failure_and_capture_fall_back(monkeypatch):
     )
     assert fused_moe._musa_fused_experts_impl_dispatch(**kwargs) is fallback
     assert len(upstream_calls) == 1
-    assert upstream_calls[0][1] == {}
+    assert upstream_calls[0][1] == {
+        "per_out_ch_quant": None,
+        "gemm1_clamp_limit": None,
+    }
 
     monkeypatch.setattr(fused_moe, "_musa_stream_is_capturing", lambda: True)
     monkeypatch.setattr(

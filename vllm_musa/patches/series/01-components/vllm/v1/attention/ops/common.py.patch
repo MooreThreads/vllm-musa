@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/v1/attention/ops/common.py.patch
  1 file changed, 7 insertions(+)
 
 diff --git a/vllm/v1/attention/ops/common.py b/vllm/v1/attention/ops/common.py
-index 5c1677cac4..89ddc6f689 100644
+index 1fc7caa53a..11daf5e32e 100644
 --- a/vllm/v1/attention/ops/common.py
 +++ b/vllm/v1/attention/ops/common.py
-@@ -385,3 +385,10 @@ def unpack_seq_triton(
+@@ -392,3 +392,10 @@ def unpack_seq_triton(
  
  _PACK_SEQ_TRITON_KERNEL = PackSeqTritonKernel()
  _UNPACK_SEQ_TRITON_KERNEL = UnpackSeqTritonKernel()

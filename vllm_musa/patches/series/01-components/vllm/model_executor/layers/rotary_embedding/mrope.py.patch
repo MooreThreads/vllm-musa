@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.
  1 file changed, 5 insertions(+), 6 deletions(-)
 
 diff --git a/vllm/model_executor/layers/rotary_embedding/mrope.py b/vllm/model_executor/layers/rotary_embedding/mrope.py
-index 9bcc5a95e1..a0173e00fd 100644
+index d3ed12b05d..6e917aaf6e 100644
 --- a/vllm/model_executor/layers/rotary_embedding/mrope.py
 +++ b/vllm/model_executor/layers/rotary_embedding/mrope.py
-@@ -238,12 +238,11 @@ def apply_interleaved_rope(x: torch.Tensor, mrope_section: list[int]) -> torch.T
+@@ -237,12 +237,11 @@ def apply_interleaved_rope(x: torch.Tensor, mrope_section: list[int]) -> torch.T
      Reorganizes frequency layout from chunked [TTT...HHH...WWW] to
      interleaved [THWTHWTHW...TT], preserving frequency continuity.
      """

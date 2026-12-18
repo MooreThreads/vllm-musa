@@ -55,7 +55,6 @@ V1_ADAPTER_MODULES = (
     "vllm_musa/v1/executor/multiproc_executor.py",
     "vllm_musa/v1/sample/topk_topp_sampler.py",
     "vllm_musa/v1/sample/uniform_sample_counts.py",
-    "vllm_musa/v1/spec_decode/utils.py",
 )
 
 EXPLICIT_INSTALLER_MODULES = MODEL_EXECUTOR_ADAPTER_MODULES + V1_ADAPTER_MODULES
@@ -247,7 +246,6 @@ def test_all_compat_adapters_are_wired_into_package_registrars() -> None:
         '("multiproc_executor", multiproc_executor)',
         '("topk_topp_sampler", topk_topp_sampler)',
         '("uniform_sample_counts", uniform_sample_counts)',
-        '("spec_decode.utils", spec_decode_utils)',
     )
     for entry in v1_expected_entries:
         assert entry in v1_src, f"{entry} is not wired into register_v1_adapters()"
@@ -414,7 +412,7 @@ assert IrOp.registry["rms_norm"].impls["musa"].supported is True
 assert IrOp.registry["fused_add_rms_norm"].impls["musa"].supported is True
 assert IrOp.registry["gated_qkv_rms_norm_rope"].impls["musa_inductor"].supported is True
 
-# 5. All 14 compat adapters must have been installed by load_general_plugins().
+# 5. Compat adapters must have been installed by load_general_plugins().
 for mod_name in (
     "vllm_musa.model_executor.layers.fused_moe.fused_moe",
     "vllm_musa.model_executor.layers.fused_moe.router.fused_topk_bias_router",
@@ -428,15 +426,17 @@ for mod_name in (
     "vllm_musa.v1.attention.backends.turboquant",
     "vllm_musa.v1.executor.multiproc_executor",
     "vllm_musa.v1.sample.uniform_sample_counts",
-    "vllm_musa.v1.spec_decode.utils",
 ):
     mod = __import__(mod_name, fromlist=["_HOOKS_INSTALLED"])
     assert getattr(mod, "_HOOKS_INSTALLED", False) is True, (
         f"{mod_name}._HOOKS_INSTALLED is not True"
     )
-import vllm.v1.sample.ops.topk_topp_sampler as _vllm_topk_mod
-assert getattr(_vllm_topk_mod.TopKTopPSampler, "_musa_sampling_hooks_installed", """
-        """False) is True
+from vllm.v1.worker.gpu.sample.sampler import Sampler
+from vllm.v1.worker.gpu.sample.states import SamplingStates
+from vllm_musa.v1.sample import topk_topp_sampler
+assert SamplingStates.__init__ is topk_topp_sampler._sampling_states_init
+assert SamplingStates.add_request is topk_topp_sampler._sampling_states_add_request
+assert Sampler.sample is topk_topp_sampler._worker_sample
 print("PASS_RUNTIME_PLUGIN_STARTUP")
 """,
         env_overrides={"VLLM_PLUGINS": None},

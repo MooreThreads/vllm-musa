@@ -564,12 +564,15 @@ def qsa_prepare(
     main_slot_mapping: torch.Tensor,
     main_k_scale: float,
     main_v_scale: float,
+    main_nvfp4: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Normalize Q, compress K, then update the circular raw state.
 
     Also prepares the main attention (QK-norm/RoPE, gate copy, K/V cache write)
     and returns its Q and gate.
     """
+    if main_nvfp4:
+        raise NotImplementedError("MUSA QSA prepare cannot write NVFP4 KV cache")
     num_tokens = q.shape[0]
     main_head_dim = main_kv_cache.shape[-1] // 2
     num_main_kv_heads = main_kv_cache.shape[2]

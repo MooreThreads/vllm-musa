@@ -101,7 +101,7 @@ def test_report_doc(ms, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert out.lstrip().startswith("| id | cat |")
-    assert "vllm__v1__spec_decode__eagle" in out
+    assert "vllm__compilation__backends" in out
 
 
 def test_probe_upstream(ms, tmp_path):
@@ -113,7 +113,7 @@ def test_probe_upstream(ms, tmp_path):
 
 
 def test_read_pin(ms):
-    assert ms.read_pin("VLLM_TAG") == "v0.32.0"
+    assert ms.read_pin("VLLM_TAG") == "v0.36.0rc0"
     assert ms.read_pin("DOES_NOT_EXIST", "fallback") == "fallback"
 
 
@@ -281,10 +281,7 @@ def test_foundation_hook_imports_resolve_to_vllm_musa_callables():
     series_dir = ROOT / "vllm_musa" / "patches" / "series" / "00-foundation"
     if not series_dir.is_dir():
         pytest.skip("00-foundation directory not present")
-    import_re = re.compile(
-        r"^\+\s*from\s+(vllm_musa(?:\.[A-Za-z0-9_]+)+)\s+import\s*\(?([^)]*)\)?"
-    )
-    checked = 0
+    checked = set()
     missing: list[str] = []
     for patch_file in sorted(series_dir.rglob("*.py.patch")):
         added_code = "\n".join(
@@ -324,14 +321,21 @@ def test_foundation_hook_imports_resolve_to_vllm_musa_callables():
                 sym = part.strip().split(" as ")[0].strip()
                 if not sym:
                     continue
-                checked += 1
+                checked.add(sym)
                 if sym not in defined and "__all__" not in defined:
                     missing.append(
                         f"{patch_file.name}: {sym!r} not found in {mod_file}"
                     )
-    assert checked >= 8
+    assert {
+        "MusaAllReduceRMSNormFusionPass",
+        "MusaJitCustomAllreduce",
+        "extra_kv_cache_headroom_reserve_bytes",
+        "requires_eager_mccl_device_init",
+        "resolve_optimization_contract",
+        "select_candidate_graph",
+        "sparse_indexer_context_threshold",
+    } <= checked
     assert missing == [], "\n".join(missing)
-    _ = import_re
 
 
 def test_applied_tree_syntax_undefined_names_and_reverse_idempotency(ms, tmp_path):
@@ -615,11 +619,11 @@ def test_verify_rows_synthetic(ms, tmp_path):
     cat6 = {did: status for did, cat, status, _ in rows if cat == "6"}
     assert cat6 and all(s == "present" for s in cat6.values()), cat6
     # a cat-6 entry whose target is absent must report missing-target
-    missing = clone / "vllm" / "v1" / "spec_decode" / "eagle.py"
+    missing = clone / "vllm" / "compilation" / "backends.py"
     missing.unlink()
     rows2 = ms._verify_rows(clone)
     statuses = {did: s for did, cat, s, _ in rows2 if cat == "6"}
-    assert statuses["vllm__v1__spec_decode__eagle"] == "missing-target", statuses
+    assert statuses["vllm__compilation__backends"] == "missing-target", statuses
 
 
 def _series_fixture(tmp_path: Path, *names: str) -> Path:

@@ -4,7 +4,7 @@ mthreads-ml-py==2.4.4
 numpy<2
 openai>=2.25.0
 transformers==5.19.0
-huggingface_hub>=1.31.0,<2.0
+huggingface_hub>=2.6.0
 tokenizers==0.23.3
 einops
 ray>=2.47.1,<=2.48.0

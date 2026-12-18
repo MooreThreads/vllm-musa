@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/minimax_rms_norm/lamport_w
  1 file changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py b/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py
-index eac2a64a04..dbd8fcc8bc 100644
+index 035f322815..96841be173 100644
 --- a/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py
 +++ b/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py
-@@ -14,7 +14,15 @@ import torch
+@@ -15,7 +15,15 @@ from torch.distributed import ProcessGroup
  try:
      from cuda.bindings import runtime as cudart
  except ImportError:
@@ -30,10 +30,10 @@ index eac2a64a04..dbd8fcc8bc 100644
  
  _ALIGN = 1 << 21  # 2 MiB — CUDA IPC allocation alignment
  _IPC_HANDLE_SIZE = 64  # sizeof(cudaIpcMemHandle_t)
-@@ -188,6 +196,11 @@ class LamportWorkspace:
-     """
- 
-     def __init__(self, rank: int, world_size: int, comm_size: int, process_group=None):
+@@ -196,6 +204,11 @@ class LamportWorkspace:
+         comm_size: int,
+         process_group: ProcessGroup | None = None,
+     ):
 +        if cudart is None:
 +            raise RuntimeError(
 +                "Lamport workspace requires the cuda-python runtime bindings, "

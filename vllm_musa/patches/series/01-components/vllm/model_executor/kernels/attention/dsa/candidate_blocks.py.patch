@@ -10,15 +10,16 @@ Musa-Series: 01-components/vllm/model_executor/kernels/attention/dsa/candidate_b
  1 file changed, 19 insertions(+)
 
 diff --git a/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py b/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
-index b9cdc923b1..374f8e03d3 100644
+index cc1f245a3d..b64b2bedfc 100644
 --- a/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
 +++ b/vllm/model_executor/kernels/attention/dsa/candidate_blocks.py
-@@ -3,9 +3,14 @@
- 
- import torch
- 
+@@ -9,10 +9,15 @@ from vllm.model_executor.layers.indexer_topk import (
+     get_deep_select_stride_requirement,
+     is_deep_select_supported,
+ )
 +from vllm.platforms import current_platform
  from vllm.triton_utils import tl, triton
+ from vllm.utils.math_utils import round_up
  
  
 +def _is_musa_platform() -> bool:
@@ -28,7 +29,7 @@ index b9cdc923b1..374f8e03d3 100644
  @triton.jit
  def _max_with_nan(a, b):
      return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
-@@ -159,6 +164,20 @@ def select_candidate_blocks(
+@@ -176,6 +181,20 @@ def select_candidate_blocks(
      if not width:
          out.fill_(-1)
          return
@@ -47,5 +48,5 @@ index b9cdc923b1..374f8e03d3 100644
 +        )
 +        return
      nblocks = triton.cdiv(width, block_size)
-     scores = logits.new_empty((rows, nblocks))
-     _block_scores_kernel[(rows, triton.cdiv(nblocks, 128))](
+     score_dtype = score_dtype or logits.dtype
+     # Logits are max_model_len wide (CUDA-graph static) but rows are shorter:

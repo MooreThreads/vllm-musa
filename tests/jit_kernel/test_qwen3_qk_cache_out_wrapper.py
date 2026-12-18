@@ -216,7 +216,6 @@ def test_qwen3_hnd_runtime_falls_back_before_cache_view(monkeypatch) -> None:
         raise AssertionError("HND must not enter the flat-NHD cache-out provider")
 
     monkeypatch.setattr(norm, "fused_qk_rmsnorm_mrope_cache_out", fail_if_cache_out)
-    monkeypatch.setattr(flash_attn, "get_kv_cache_layout", lambda: "HND")
 
     updates: list[tuple[torch.Tensor, torch.Tensor]] = []
 
@@ -240,7 +239,7 @@ def test_qwen3_hnd_runtime_falls_back_before_cache_view(monkeypatch) -> None:
     cos_sin_cache = torch.cat((angles.cos(), angles.sin()), dim=-1).to(torch.bfloat16)
     q_out = torch.empty_like(q)
     k_out = torch.empty_like(k)
-    kv_cache = torch.empty((2, 4, 8, 64, 128), device=device, dtype=torch.bfloat16)
+    kv_cache = torch.empty((4, 8, 64, 256), device=device, dtype=torch.bfloat16)
     slot_mapping = torch.tensor([0, -1], device=device, dtype=torch.int32)
 
     flash_attn.FlashAttentionImpl.do_qwen3_qk_rope_and_kv_cache_update(

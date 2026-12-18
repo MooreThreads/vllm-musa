@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/v1/worker/gpu/sample/watermark.py.patch
  1 file changed, 15 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/sample/watermark.py b/vllm/v1/worker/gpu/sample/watermark.py
-index 216d189f8d..26e950131a 100644
+index c7e6390696..56c1c4d83d 100644
 --- a/vllm/v1/worker/gpu/sample/watermark.py
 +++ b/vllm/v1/worker/gpu/sample/watermark.py
-@@ -441,11 +441,21 @@ def draft_watermarking_mask(
+@@ -506,11 +506,21 @@ def draft_watermarking_mask(
      return active
  
  

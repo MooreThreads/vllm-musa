@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/config/attention.py.patch
  1 file changed, 13 insertions(+)
 
 diff --git a/vllm/config/attention.py b/vllm/config/attention.py
-index 67605f3c7e..d3c99c8dc2 100644
+index 2913fd4b6f..489cf6f05a 100644
 --- a/vllm/config/attention.py
 +++ b/vllm/config/attention.py
-@@ -112,6 +112,10 @@ class AttentionConfig:
+@@ -214,6 +214,10 @@ class AttentionConfig:
      use_non_causal: bool = False
      """Whether to use non-causal (bidirectional) attention."""
  
@@ -23,7 +23,7 @@ index 67605f3c7e..d3c99c8dc2 100644
      sparse_mla_force_mqa: bool = False
      """Force sparse MLA to use forward_mqa for all requests, including prefill.
      When False (default), pure prefill batches use forward_mha when implemented.
-@@ -126,6 +130,15 @@ class AttentionConfig:
+@@ -228,6 +232,15 @@ class AttentionConfig:
      for a full-length request's context-parallel shard. If None, 5 when
      `max_model_len` is at most 256K tokens, else 2."""
  

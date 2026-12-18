@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/tests/conftest.py.patch
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/tests/conftest.py b/tests/conftest.py
-index c23cc9568f..1d45881129 100644
+index 5ada3ae2a9..4e810e66e2 100644
 --- a/tests/conftest.py
 +++ b/tests/conftest.py
-@@ -946,6 +946,11 @@ def _default_block_size() -> int:
+@@ -1050,6 +1050,11 @@ def _default_block_size() -> int:
          return 64
      if current_platform.is_cpu():
          return 128
@@ -24,7 +24,7 @@ index c23cc9568f..1d45881129 100644
      return 16
  
  
-@@ -958,7 +963,8 @@ class VllmRunner:
+@@ -1061,7 +1066,8 @@ class VllmRunner:
      - `seed`: Set to `0` instead of `None` for test reproducibility.
      - `max_model_len`: Set to `1024` instead of `None` to reduce memory usage.
      - `block_size`: To reduce memory usage, set default to `64` if on XPU

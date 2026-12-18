@@ -2,8 +2,6 @@
 # ruff: noqa: I001
 """CPU-state contracts for MUSA V2 sampling fast paths."""
 
-import inspect
-from dataclasses import fields
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,9 +12,6 @@ import torchada  # noqa: F401
 import torch
 
 # isort: on
-
-from vllm.v1.sample.metadata import SamplingMetadata
-from vllm.v1.worker.gpu_input_batch import InputBatch
 
 from tests.qwen_contract_test_utils import qwen_sampler
 from vllm_musa.optimization_contract.policy import uniform_sampling_metadata_hints
@@ -77,15 +72,20 @@ def test_legacy_seeded_multinomial_is_limited_to_qwen_text_vocabs(
     )
 
 
-def test_uniform_sampler_metadata_patch_is_active_and_qwen_gated() -> None:
-    metadata_fields = {field.name for field in fields(SamplingMetadata)}
-    assert "uniform_top_k" in metadata_fields
-    assert "uniform_temperature" in metadata_fields
-    source = inspect.getsource(InputBatch._make_sampling_metadata)
-    assert "uniform_top_k" in source
-    assert "uniform_temperature" in source
-    assert "uniform_sampling_metadata_hints(" in source
-    assert "self.all_random" in source
+def test_temperature_gate_checks_active_worker_rows(monkeypatch) -> None:
+    module = sampler.vllm_worker_states
+    calls = []
+    monkeypatch.setattr(module, "apply_temperature", lambda *args: calls.append(args))
+    state = SimpleNamespace(
+        temperature=SimpleNamespace(np=np.array([0.0, 0.7, 1.0]), gpu=object())
+    )
+    logits = torch.empty(2, 4)
+    mapping = torch.tensor([2, 0])
+    module.SamplingStates.apply_temperature(state, logits, mapping, mapping.numpy())
+    assert not calls
+    mapping[1] = 1
+    module.SamplingStates.apply_temperature(state, logits, mapping, mapping.numpy())
+    assert calls == [(logits, mapping, state.temperature.gpu)]
 
 
 @pytest.mark.parametrize(

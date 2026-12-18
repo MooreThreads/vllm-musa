@@ -7,9 +7,9 @@ from enum import Enum
 import torch
 from vllm.config import get_current_vllm_config
 from vllm.logger import init_logger
-from vllm.model_executor.kernels.linear import FP8ScaledMMLinearLayerConfig
-from vllm.model_executor.kernels.linear.scaled_mm.triton import (
-    TritonFp8BlockScaledMMKernel,
+from vllm.model_executor.kernels.linear import Fp8LinearLayerConfig
+from vllm.model_executor.kernels.linear.fp8.triton import (
+    TritonFp8BlockLinearKernel,
 )
 from vllm.model_executor.layers.quantization.utils.fp8_utils import (
     _upcast_e8m0_to_fp32,
@@ -95,7 +95,7 @@ class _Fp8WeightBlockSize(Enum):
 _BLOCK128_N_ALIGNMENT = 64
 
 
-class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockScaledMMKernel):
+class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockLinearKernel):
     """MUSA block-FP8 linear for scale blocks finer than DeepGEMM's 128.
 
     Unconverted weights use block GEMV for small M, block GEMM for larger M,
@@ -114,7 +114,7 @@ class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockScaledMMKernel):
         return True, None
 
     @classmethod
-    def can_implement(cls, config: FP8ScaledMMLinearLayerConfig):
+    def can_implement(cls, config: Fp8LinearLayerConfig):
         can_implement_base, reason = super().can_implement(config)
         if not can_implement_base:
             return can_implement_base, reason

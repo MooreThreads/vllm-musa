@@ -10,7 +10,7 @@ Musa-Series: 00-foundation/vllm/distributed/device_communicators/custom_all_redu
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/distributed/device_communicators/custom_all_reduce.py b/vllm/distributed/device_communicators/custom_all_reduce.py
-index d249b5e2f0..9dcf206bde 100644
+index e118b475f1..9d563a3d53 100644
 --- a/vllm/distributed/device_communicators/custom_all_reduce.py
 +++ b/vllm/distributed/device_communicators/custom_all_reduce.py
 @@ -138,7 +138,7 @@ class CustomAllreduce:
@@ -22,7 +22,7 @@ index d249b5e2f0..9dcf206bde 100644
          max_all_gather_size=_DEFAULT_ALL_GATHER_MAX_SIZE,
          max_mnnvl_all_gather_size=None,
          max_reduce_scatter_size=_DEFAULT_REDUCE_SCATTER_MAX_SIZE,
-@@ -281,6 +281,7 @@ class CustomAllreduce:
+@@ -290,6 +290,7 @@ class CustomAllreduce:
          if (
              same_node
              and not current_platform.is_rocm()

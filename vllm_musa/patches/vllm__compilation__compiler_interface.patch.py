@@ -29,8 +29,10 @@ def apply() -> bool | None:
         return
 
     @wraps(original_get_config)
-    def get_existing_functorch_config() -> dict:
-        return filter_existing_config(original_get_config(), functorch_config)
+    def get_existing_functorch_config(use_aot_compile: bool = True) -> dict:
+        return filter_existing_config(
+            original_get_config(use_aot_compile), functorch_config
+        )
 
     get_existing_functorch_config._musa_filters_functorch_config = True
     compiler_interface._get_vllm_functorch_config = get_existing_functorch_config

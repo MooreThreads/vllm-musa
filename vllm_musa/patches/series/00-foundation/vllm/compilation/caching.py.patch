@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/compilation/caching.py.patch
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/compilation/caching.py b/vllm/compilation/caching.py
-index 5205c7404f..870f5a6ed1 100644
+index 0a915e9fd6..a979538876 100644
 --- a/vllm/compilation/caching.py
 +++ b/vllm/compilation/caching.py
-@@ -12,7 +12,16 @@ from unittest.mock import patch
+@@ -13,7 +13,16 @@ from unittest.mock import patch
  
  import torch
  from torch._subclasses import FakeTensorMode
@@ -30,7 +30,7 @@ index 5205c7404f..870f5a6ed1 100644
  from torch.utils import _pytree as pytree
  
  import vllm.envs as envs
-@@ -246,7 +255,7 @@ class VllmSerializableFunction(SerializableCallable):  # type: ignore[misc]
+@@ -270,7 +279,7 @@ class VllmSerializableFunction(SerializableCallable):  # type: ignore[misc]
              patch.object(GraphPickler, "reducer_override", _graph_reducer_override),
              patch_pytree_map_over_slice(),
          ):

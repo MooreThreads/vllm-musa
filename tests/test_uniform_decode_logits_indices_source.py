@@ -9,16 +9,15 @@ PATCH = (
     / "vllm_musa"
     / "patches"
     / "series"
-    / "00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
+    / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
 )
 CONTRACT = ROOT / "vllm_musa" / "optimization_contract" / "qwen.py"
-RUNNER = (
-    ROOT / "third_party" / "vllm" / "vllm" / "v1" / "worker" / "gpu_model_runner.py"
-)
+RUNNER = ROOT / "third_party/vllm/vllm/v1/worker/gpu/model_runner.py"
+SELECTOR = ROOT / "vllm_musa/v1/worker/qwen_identity_logits_view.py"
 
 
-def test_uniform_decode_patch_reuses_uploaded_request_indices() -> None:
-    source = PATCH.read_text()
+def test_uniform_decode_selector_requires_identity_indices() -> None:
+    source = SELECTOR.read_text()
     contract = CONTRACT.read_text()
 
     assert "current_platform.is_musa()" in source
@@ -34,17 +33,12 @@ def test_uniform_decode_patch_reuses_uploaded_request_indices() -> None:
     ):
         assert architecture in contract
     assert "VLLM_MUSA_QWEN_UNIFORM_DECODE_LOGITS_INDICES" not in source
-    assert "max_num_scheduled_tokens == 1" in source
-    assert "num_tokens_unpadded == num_reqs" in source
-    assert "torch.arange(self.max_num_reqs, dtype=torch.int32" in source
-    assert source.count("self._musa_uniform_decode_logits_indices[") == 1
-    assert "use_cached_decode_logits_indices: bool = False" in source
-    assert "+                logits_indices = query_start_loc[1:] - 1" in source
-    assert "+            if use_cached_decode_logits_indices:" in source
-    assert (
-        "+                logits_indices = "
-        "self._musa_uniform_decode_logits_indices[" in source
-    )
+    assert "OptimizationFeature.QWEN_UNIFORM_DECODE_VIEWS" in source
+    assert "input_batch.num_draft_tokens != 0" in source
+    assert "logits_indices.shape[0] != num_reqs" in source
+    assert "num_scheduled_tokens.shape != (num_reqs,)" in source
+    assert "not np.all(num_scheduled_tokens == 1)" in source
+    assert "return hidden_states[:num_reqs]" in source
 
 
 def test_uniform_decode_gate_is_exact_for_positive_query_lengths() -> None:
@@ -60,9 +54,7 @@ def test_uniform_decode_gate_is_exact_for_positive_query_lengths() -> None:
     )
 
     for query_lens in cases:
-        total = sum(query_lens)
-        num_reqs = len(query_lens)
-        use_fast_path = max(query_lens) == 1 and total == num_reqs
+        use_fast_path = all(length == 1 for length in query_lens)
 
         query_start_loc = [0]
         for query_len in query_lens:
@@ -84,39 +76,25 @@ def test_uniform_decode_gate_is_exact_for_positive_query_lengths() -> None:
 def test_uniform_decode_hidden_view_patch_preserves_fallbacks() -> None:
     source = PATCH.read_text()
 
-    assert source.count("+                if use_cached_decode_logits_indices:") == 2
+    assert 'getattr(self, "_musa_select_sample_hidden_states", None)' in source
     assert (
-        source.count(
-            "+                    sample_hidden_states = hidden_states[:num_reqs]"
-        )
-        == 2
+        "None if selector is None else selector(hidden_states, input_batch)" in source
     )
-    assert (
-        source.count(
-            "+                    sample_hidden_states = hidden_states[logits_indices]"
-        )
-        == 2
-    )
+    assert "GPUModelRunner._musa_select_sample_hidden_states =" in SELECTOR.read_text()
 
 
-def test_final_runner_selects_cached_and_fallback_hidden_rows() -> None:
+def test_final_runner_selects_identity_and_fallback_hidden_rows() -> None:
     source = RUNNER.read_text()
 
-    prepare_start = source.index("    def _prepare_inputs(")
-    prepare_end = source.index("    def ", prepare_start + 1)
-    prepare = source[prepare_start:prepare_end]
-    assert "use_cached_decode_logits_indices: bool = False" in prepare
-    assert "logits_indices = query_start_loc[1:] - 1" in prepare
-    assert "self._musa_uniform_decode_logits_indices[" in prepare
-    assert prepare.count("if use_cached_decode_logits_indices:") == 1
-
-    forward_start = source.index("    def execute_model(")
-    forward = source[forward_start:]
-    assert forward.count("if use_cached_decode_logits_indices:") == 2
-    assert forward.count("sample_hidden_states = hidden_states[:num_reqs]") == 2
-    assert forward.count("sample_hidden_states = hidden_states[logits_indices]") == 2
-    assert "max_num_scheduled_tokens == 1" in forward
-    assert "num_tokens_unpadded == num_reqs" in forward
+    select = source.index("selector(hidden_states, input_batch)")
+    fallback = source.index("if sample_hidden_states is None:", select)
+    gather = source.index(
+        "sample_hidden_states = hidden_states[input_batch.logits_indices]", fallback
+    )
+    project = source.index(
+        "self.model_state.compute_sample_logits(sample_hidden_states)", gather
+    )
+    assert select < fallback < gather < project
 
 
 def test_identity_hidden_selection_preserves_padding_and_fallback_semantics() -> None:

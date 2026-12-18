@@ -103,8 +103,6 @@ def test_series_classified_by_target(manifest, build_apply):
 def test_cat6_object_patches(manifest):
     cat6 = manifest.object_entries()
     assert {e.id for e in cat6} == {
-        "vllm__distributed__parallel_state",
-        "vllm__v1__spec_decode__eagle",
         # torch/vLLM config compat shims migrated to cat-6
         "torch___functorch__config",
         "torch___inductor__config",
@@ -115,8 +113,7 @@ def test_cat6_object_patches(manifest):
     for e in cat6:
         assert e.apply_phase == "runtime"
         assert (ROOT / e.path).is_file(), e.path
-    eagle = next(e for e in cat6 if e.id == "vllm__v1__spec_decode__eagle")
-    assert "vllm__distributed__parallel_state" in eagle.after
+    assert all(set(entry.after) <= {item.id for item in cat6} for entry in cat6)
 
 
 def test_entries_for_phase(manifest):

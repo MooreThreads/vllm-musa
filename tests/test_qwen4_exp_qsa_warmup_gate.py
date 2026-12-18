@@ -22,20 +22,17 @@ class _Probe:
         return True
 
 
-class _BlockTable:
-    def get_device_tensor(self, max_num_reqs: int) -> torch.Tensor:
-        return torch.zeros(1, dtype=torch.int32)
-
-
 class _Runner:
     def __init__(self) -> None:
         self.kv_cache_config = types.SimpleNamespace(
             kv_cache_groups=[types.SimpleNamespace(layer_names=["idx", "attn"])]
         )
-        self.input_batch = types.SimpleNamespace(block_table=[_BlockTable()])
+        self.block_tables = types.SimpleNamespace(
+            input_block_tables=[torch.zeros((1, 64), dtype=torch.int32)]
+        )
         self.max_num_reqs = 1
         self.max_num_tokens = 8
-        self.uniform_decode_query_len = 1
+        self.decode_query_len = 1
 
 
 class _Worker(nn.Module):
@@ -64,12 +61,12 @@ def _install_qsa_modules(monkeypatch):
     class Qwen4ExpQSAAttention(nn.Module):
         pass
 
-    qsa_module = types.ModuleType("vllm.models.qwen4_exp.nvidia.indexer_qsa")
+    qsa_module = types.ModuleType("vllm.models.qwen4_exp.nvidia.qsa_indexer")
     qsa_module.QSAIndexer = QSAIndexer
     attn_module = types.ModuleType("vllm.models.qwen4_exp.nvidia.qsa")
     attn_module.Qwen4ExpQSAAttention = Qwen4ExpQSAAttention
     monkeypatch.setitem(
-        sys.modules, "vllm.models.qwen4_exp.nvidia.indexer_qsa", qsa_module
+        sys.modules, "vllm.models.qwen4_exp.nvidia.qsa_indexer", qsa_module
     )
     monkeypatch.setitem(sys.modules, "vllm.models.qwen4_exp.nvidia.qsa", attn_module)
     return QSAIndexer, Qwen4ExpQSAAttention
@@ -95,7 +92,7 @@ def _stub_triton_warmups(monkeypatch, calls):
 
 def test_other_musa_models_do_not_build_the_qsa_topk(monkeypatch, probe):
     monkeypatch.delitem(
-        sys.modules, "vllm.models.qwen4_exp.nvidia.indexer_qsa", raising=False
+        sys.modules, "vllm.models.qwen4_exp.nvidia.qsa_indexer", raising=False
     )
     monkeypatch.delitem(sys.modules, "vllm.models.qwen4_exp.nvidia.qsa", raising=False)
 
@@ -120,16 +117,24 @@ def test_qwen4_exp_model_with_qsa_layers_warms_every_kernel(monkeypatch, probe):
     _stub_triton_warmups(monkeypatch, calls)
 
     worker = _Worker()
-    worker.use_v2_model_runner = False
+    worker.vllm_config = types.SimpleNamespace(
+        model_config=types.SimpleNamespace(max_model_len=4096)
+    )
     worker.model_runner = _Runner()
     worker.indexer = indexer_cls()
     worker.indexer.compressed_key_cache = types.SimpleNamespace(
-        prefix="idx", kv_cache=torch.ones(1)
+        prefix="idx", kv_cache=torch.ones((1, 16, 128))
     )
     worker.indexer.index_n_heads = 2
     worker.indexer.index_head_dim = 128
-    worker.indexer.output_width = 512
+    worker.indexer.block_topk = 512
+    worker.indexer.compress_ratio = 4
+    worker.indexer.topk_backend = "persistent"
     worker.attention = attention_cls()
+    worker.attention.impl = types.SimpleNamespace(is_nvfp4=False)
+    worker.attention.index_group = None
+    worker.attention.use_fused_qsa_prepare = False
+    worker.attention.use_fused_qk_norm_rope_gate = False
     worker.attention.layer_name = "attn"
     worker.attention.kv_cache = torch.ones(1)
     worker.attention.num_heads = 4

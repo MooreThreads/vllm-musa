@@ -21,7 +21,7 @@ series/
 ├── 00-foundation/           # 1:1 <vllm-path>.patch: csrc, platform, dist, compile, worker hooks
 ├── 01-components/           # 1:1 <vllm-path>.patch: attention, moe, quantization, mamba, spec_decode
 ├── 02-models/               # 1:1 <vllm-path>.patch: model-family adaptations (vllm/models/**, etc.)
-└── 99-upstream/             # multi-file upstream PR cherry-picks (auto-dropped on pin bump)
+└── 99-upstream/             # upstream backports, one PR or commit per entry
 ```
 
 Tier dependency & ownership contract:
@@ -33,6 +33,10 @@ Tier dependency & ownership contract:
   model-specific fast paths live in `vllm_musa/` behind generic runner hooks.
 - Run `python tools/musa_sync.py sync-files` after editing `third_party/vllm` to
   export/refresh the 1:1 file-mapped series and `series/series` manifest.
+- Before changing `third_party/PINS`, run `musa_sync.py upgrade-plan` against
+  the target commit. `rebase --drop-upstreamed` drops confirmed matches, not
+  `review` entries. Check local adaptations against the target implementation
+  before retiring a backport.
 
 Useful environment controls:
 - `VLLM_MUSA_NO_BUILD_PATCH=1` — skip build-time patch application.
@@ -51,9 +55,12 @@ Live-object monkey patches run in deterministic filename order via
 | `torch___inductor__config.patch.py` | Filters unknown `torch._inductor.config` keys in compile contexts. |
 | `vllm___custom_ops.patch.py` | Routes `vllm._custom_ops` RMSNorm/RoPE/FP8 calls to MUSA-safe implementations. |
 | `vllm__compilation__backends.patch.py` | Filters unsupported `torch.compile` kwargs and installs Qwen2 pre-split FX pass. |
-| `vllm__compilation__compiler_interface.patch.py` | Filters functorch config overrides for `torch_musa`. |
-| `vllm__distributed__parallel_state.patch.py` | Wires opt-in Eagle3 draft-at-TP=1 (`VLLM_MUSA_DRAFT_TP1=1`). |
-| `vllm__v1__spec_decode__eagle.patch.py` | Primes the MUSA-adapted Eagle3 draft Triton kernel before proposer binding. |
+| `vllm__compilation__compiler_interface.patch.py` | Forwards `use_aot_compile` and filters functorch config overrides for `torch_musa`. |
+
+Model Runner V2 uses `vllm/v1/worker/gpu/spec_decode/` instead of the V1
+Eagle proposer. The former Eagle kernel preload and opt-in
+`VLLM_MUSA_DRAFT_TP1` override no longer run. Do not rely on that environment
+variable to change the draft model's tensor-parallel group.
 
 Convention for an object patch file:
 
@@ -73,8 +80,8 @@ Set `VLLM_MUSA_STRICT_PATCHES=1` to fail fast on any required object-patch error
   metadata and real runtime execution status (`not-run`, `applied`, `skipped`,
   `load-failed`, `error`, `misplaced-source-patch`).
 - `vllm_musa/__init__.py` sets `TORCHADA_DYNAMO_TENSOR_IS_CUDA=1` by default
-  before `import torchada` (`torchada>=0.1.117`) so `Tensor.is_cuda` reports
-  `True` inside `torch.compile` on MUSA (matching eager). Set
+  before `import torchada` (version pinned in `requirements/common.txt`) so
+  `Tensor.is_cuda` reports `True` inside `torch.compile` on MUSA (matching eager). Set
   `TORCHADA_DYNAMO_TENSOR_IS_CUDA=0` before importing `vllm_musa` to disable.
 - `torch.cuda.is_available()` intentionally remains `False` by default so
   platform-disambiguating code (`current_platform`, `collect_env`, `tilelang`)

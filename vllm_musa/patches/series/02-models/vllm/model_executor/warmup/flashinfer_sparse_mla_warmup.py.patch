@@ -10,10 +10,10 @@ Musa-Series: 02-models/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.p
  1 file changed, 11 insertions(+)
 
 diff --git a/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py b/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py
-index 91ae7c44c2..46bb8f44a3 100644
+index aebe628de4..50eaa1844b 100644
 --- a/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py
 +++ b/vllm/model_executor/warmup/flashinfer_sparse_mla_warmup.py
-@@ -259,6 +259,17 @@ def deepseek_v4_sparse_mla_attention_warmup(worker: "Worker") -> None:
+@@ -310,6 +310,17 @@ def deepseek_v4_sparse_mla_attention_warmup(worker: "Worker") -> None:
      if runner.is_pooling_model or not _has_deepseek_v4_sparse_mla_backend(runner):
          return
  

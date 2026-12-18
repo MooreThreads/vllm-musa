@@ -1855,13 +1855,18 @@ class MusaJitCustomAllreduce:
     def custom_all_gather(
         self,
         input: torch.Tensor,
-        dim: int = -1,
+        dim: int = 0,
         output_dtype: torch.dtype | None = None,
     ) -> torch.Tensor | None:
+        """vLLM gathers token shards on dim 0; only logits opt into dim -1."""
         if self._jit_available and self._jit_comm.should_custom_all_gather(
             input, dim, output_dtype
         ):
             return self._jit_comm.custom_all_gather(input, dim, output_dtype)
+        return None
+
+    def custom_reduce_scatter(self, input: torch.Tensor) -> None:
+        """Defer sequence parallelism to vLLM's standard reduce-scatter."""
         return None
 
     def fused_allreduce_rmsnorm(

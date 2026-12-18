@@ -5,16 +5,16 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/ops/triton_unified_attention.py
 
 Musa-Series: 01-components/vllm/v1/attention/ops/triton_unified_attention.py.patch
 ---
- .../attention/ops/triton_unified_attention.py | 45 ++++++++++++-------
- 1 file changed, 30 insertions(+), 15 deletions(-)
+ .../attention/ops/triton_unified_attention.py | 56 +++++++++++--------
+ 1 file changed, 34 insertions(+), 22 deletions(-)
 
 diff --git a/vllm/v1/attention/ops/triton_unified_attention.py b/vllm/v1/attention/ops/triton_unified_attention.py
-index 63a9cdc7f9..8ff03931cf 100644
+index 71c9fd7c88..4ce5c80bda 100644
 --- a/vllm/v1/attention/ops/triton_unified_attention.py
 +++ b/vllm/v1/attention/ops/triton_unified_attention.py
-@@ -34,6 +34,21 @@ logger = init_logger(__name__)
- is_batch_invariant = envs.VLLM_BATCH_INVARIANT
- float8_info = torch.finfo(current_platform.fp8_dtype())
+@@ -151,6 +151,21 @@ def _gfx1100_split_kv_segments(head_size_padded, grid_fill, sliding_window):
+         segments *= 8
+     return min(segments, 128)
  
 +# Resolve the in-kernel tensor-descriptor builtin once at import. The TD load
 +# helpers reference this module-level name (not ``tl.make_tensor_descriptor``
@@ -34,7 +34,7 @@ index 63a9cdc7f9..8ff03931cf 100644
  
  @triton.jit
  def _cast_kv_tile(data, Q, tensor_scale, KV_QUANT_MODE: tl.constexpr):
-@@ -98,7 +113,7 @@ def _load_q_td(
+@@ -215,7 +230,7 @@ def _load_q_td(
          + (cur_batch_in_all_start_index + q_block_local_idx * BLOCK_Q) * query_stride_0
          + (kv_head_idx * num_queries_per_kv) * query_stride_1
      )
@@ -43,7 +43,7 @@ index 63a9cdc7f9..8ff03931cf 100644
          base=q_base,
          shape=(q_block_local_len, num_queries_per_kv * HEAD_SIZE),
          strides=(query_stride_0, 1),
-@@ -133,7 +148,7 @@ def _load_kv_tile_td(
+@@ -250,7 +265,7 @@ def _load_kv_tile_td(
          + physical_block_idx_scalar * stride_cache_0
          + kv_head_idx * stride_cache_2
      )
@@ -52,7 +52,7 @@ index 63a9cdc7f9..8ff03931cf 100644
          base=base,
          shape=(BLOCK_SIZE, HEAD_SIZE),
          strides=(stride_cache_1, stride_cache_3),
-@@ -163,7 +178,7 @@ def _store_output_td(
+@@ -280,7 +295,7 @@ def _store_output_td(
      are the same in both modes, so share one helper.
      """
      acc = acc.to(base_ptr.dtype.element_ty)
@@ -61,7 +61,7 @@ index 63a9cdc7f9..8ff03931cf 100644
          base=base_ptr,
          shape=(q_block_local_len, num_queries_per_kv, HEAD_SIZE),
          strides=(stride_token, stride_head, 1),
-@@ -261,12 +276,12 @@ def kernel_unified_attention(
+@@ -378,12 +393,12 @@ def kernel_unified_attention(
      # ``int | None`` is the only annotation that lets the wrapper pass
      # ``None`` here so Triton can skip materialising the strides when the
      # ``USE_PER_TOKEN_HEAD_SCALES`` branch is dead.
@@ -80,7 +80,25 @@ index 63a9cdc7f9..8ff03931cf 100644
      # KV cache quantization mode handled inside this kernel via constexpr
      # branches: NONE (0), FP8_PER_TENSOR (1), INT8_PER_TOKEN_HEAD (2),
      # FP8_PER_TOKEN_HEAD (3). Sub-byte INT4 (4) uses its own
-@@ -1156,12 +1171,12 @@ def unified_attention(
+@@ -436,13 +451,10 @@ def kernel_unified_attention(
+     # Apply a plain causal sliding window in the V load. At head size >= 256,
+     # masking the loaded V tile with tl.where keeps a second V tile in shared
+     # memory and lowers occupancy.
+-    MASK_V_IN_LOAD: tl.constexpr = (
+-        (SLIDING_WINDOW > 0)
+-        and USE_CAUSAL
+-        and not USE_PER_SEQ_CAUSAL
+-        and not USE_TD
+-        and HEAD_SIZE_PADDED >= 256
+-    )
++    CAUSAL_WINDOW: tl.constexpr = (SLIDING_WINDOW > 0) and USE_CAUSAL
++    STATIC_WINDOW: tl.constexpr = CAUSAL_WINDOW and not USE_PER_SEQ_CAUSAL
++    LARGE_V_LOAD: tl.constexpr = (not USE_TD) and HEAD_SIZE_PADDED >= 256
++    MASK_V_IN_LOAD: tl.constexpr = STATIC_WINDOW and LARGE_V_LOAD
+ 
+     if USE_TD:
+         tl.static_assert(
+@@ -1567,12 +1579,12 @@ def unified_attention(
          stride_v_cache_1=v.stride(1),
          stride_v_cache_2=v.stride(2),
          stride_v_cache_3=v.stride(3),

@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/attention/attention.py.pat
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/model_executor/layers/attention/attention.py b/vllm/model_executor/layers/attention/attention.py
-index bec1856d93..d5ed8eed15 100644
+index aefafd57cd..faa318b308 100644
 --- a/vllm/model_executor/layers/attention/attention.py
 +++ b/vllm/model_executor/layers/attention/attention.py
-@@ -495,6 +495,7 @@ class Attention(nn.Module, AttentionLayerBase):
+@@ -556,6 +556,7 @@ class Attention(nn.Module, AttentionLayerBase):
          # definition specify the output tensor shape.
          output_shape: torch.Size | None = None,
          output_dtype: torch.dtype | None = None,
@@ -20,7 +20,7 @@ index bec1856d93..d5ed8eed15 100644
      ) -> torch.Tensor:
          """The KV cache is stored inside this class and is accessed via
          `self.kv_cache`.
-@@ -524,7 +525,7 @@ class Attention(nn.Module, AttentionLayerBase):
+@@ -591,7 +592,7 @@ class Attention(nn.Module, AttentionLayerBase):
              # Handle both 2D [num_tokens, hidden] and
              # 3D [num_tokens, heads, head_dim] query
              num_tokens = query.shape[0]
@@ -29,7 +29,7 @@ index bec1856d93..d5ed8eed15 100644
          output = torch.empty(output_shape, dtype=output_dtype, device=query.device)
          hidden_size = output_shape[-1]
          # Reshape the query, key, and value tensors.
-@@ -536,7 +537,6 @@ class Attention(nn.Module, AttentionLayerBase):
+@@ -603,7 +604,6 @@ class Attention(nn.Module, AttentionLayerBase):
              key = key.view(-1, self.num_kv_heads, self.head_size)
          if value is not None:
              value = value.view(-1, self.num_kv_heads, self.head_size_v)
@@ -37,7 +37,7 @@ index bec1856d93..d5ed8eed15 100644
          if self.use_direct_call:
              # Skip this if sharing KV cache with an earlier attention layer.
              if (
-@@ -544,6 +544,7 @@ class Attention(nn.Module, AttentionLayerBase):
+@@ -611,6 +611,7 @@ class Attention(nn.Module, AttentionLayerBase):
                  and self.kv_sharing_target_layer_name is None
                  and key is not None
                  and value is not None
@@ -45,7 +45,7 @@ index bec1856d93..d5ed8eed15 100644
              ):
                  kv_cache_dummy_dep = unified_kv_cache_update(
                      key, value, self.layer_name
-@@ -564,6 +565,7 @@ class Attention(nn.Module, AttentionLayerBase):
+@@ -632,6 +633,7 @@ class Attention(nn.Module, AttentionLayerBase):
                  and self.kv_sharing_target_layer_name is None
                  and key is not None
                  and value is not None

@@ -256,7 +256,6 @@ def test_packed_weights_and_group128_scales_use_matching_loader_shards(
         "_load_model_weight_or_group_weight_scale",
         "_load_w13",
         "_load_w2",
-        "_tp_shard_indices",
         "_get_hidden_dim",
         "_narrow_expert_data_for_padding",
     }
@@ -268,7 +267,7 @@ def test_packed_weights_and_group128_scales_use_matching_loader_shards(
         if isinstance(node, ast.FunctionDef) and node.name in methods
     ]
     tree.body = [loader_class]
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, "copy_weight_": torch.Tensor.copy_}
     exec(compile(tree, str(path), "exec", flags=__future_annotations_flag()), namespace)
     loader = namespace["RoutedExperts"]()
     loader.moe_config = SimpleNamespace(

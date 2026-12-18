@@ -5,14 +5,14 @@ import os
 
 import torch
 from vllm import _custom_ops as ops
-from vllm.model_executor.kernels.linear.scaled_mm.pytorch import (
-    ChannelWiseTorchFP8ScaledMMLinearKernel,
-    PerTensorTorchFP8ScaledMMLinearKernel,
-    RowWiseTorchFP8ScaledMMLinearKernel,
+from vllm.model_executor.kernels.linear.fp8.pytorch import (
+    ChannelWiseTorchFp8LinearKernel,
+    PerTensorTorchFp8LinearKernel,
+    RowWiseTorchFp8LinearKernel,
     _get_num_tokens,
 )
-from vllm.model_executor.kernels.linear.scaled_mm.triton import (
-    TritonInt8ScaledMMLinearKernel,
+from vllm.model_executor.kernels.linear.int8.triton import (
+    TritonInt8LinearKernel,
 )
 from vllm.platforms import current_platform
 
@@ -42,18 +42,18 @@ class MUSATorchFP8ScaledMMKernelMixin:
 
 class MUSAPerTensorTorchFP8ScaledMMLinearKernel(
     MUSATorchFP8ScaledMMKernelMixin,
-    PerTensorTorchFP8ScaledMMLinearKernel,
+    PerTensorTorchFp8LinearKernel,
 ):
     pass
 
 
 class MUSARowWiseTorchFP8ScaledMMLinearKernel(
     MUSATorchFP8ScaledMMKernelMixin,
-    RowWiseTorchFP8ScaledMMLinearKernel,
+    RowWiseTorchFp8LinearKernel,
 ):
     """Fused rowwise ``torch._scaled_mm`` FP8 linear kernel on MUSA (mublasLt).
 
-    Eliminates ``ChannelWiseTorchFP8ScaledMMLinearKernel``'s per-call
+    Eliminates ``ChannelWiseTorchFp8LinearKernel``'s per-call
     ``torch.ones(1)`` allocation, ``[M, N]`` FP32 intermediate buffer, and three
     elementwise dequant/cast launches for per-token × per-channel FP8 layers.
     """
@@ -105,7 +105,7 @@ class MUSARowWiseTorchFP8ScaledMMLinearKernel(
 
 class MUSAChannelWiseTorchFP8ScaledMMLinearKernel(
     MUSATorchFP8ScaledMMKernelMixin,
-    ChannelWiseTorchFP8ScaledMMLinearKernel,
+    ChannelWiseTorchFp8LinearKernel,
 ):
     """Fallback for mixed per-tensor/per-channel scales or FP16 outputs."""
 
@@ -177,7 +177,7 @@ def _exact_int8_mm_i32(x_q: torch.Tensor, w_q: torch.Tensor) -> torch.Tensor:
     return acc
 
 
-class MUSATorchInt8ScaledMMLinearKernel(TritonInt8ScaledMMLinearKernel):
+class MUSATorchInt8ScaledMMLinearKernel(TritonInt8LinearKernel):
     """MUSA W8A8 INT8 linear kernel with exact ``int32`` tile accumulation."""
 
     @classmethod

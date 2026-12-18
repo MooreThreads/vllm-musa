@@ -102,7 +102,7 @@ def test_series_lists_block_gemv_between_deepgemm_and_triton() -> None:
             "+                MUSADeepGemmFp8BlockScaledMMKernel,\n"
             "+                MUSAFp8BlockGemvScaledMMKernel,"
         ),
-        text.index("+                TritonFp8BlockScaledMMKernel,\n+            ]"),
+        text.index("+                TritonFp8BlockLinearKernel,\n+            ]"),
     ]
     assert order == sorted(order)
 

@@ -5,16 +5,16 @@ Subject: [PATCH] MUSA: adapt csrc/musa_cache_ops_reg.cu
 
 Musa-Series: 00-foundation/csrc/musa_cache_ops_reg.cu.patch
 ---
- csrc/musa_cache_ops_reg.cu | 317 +++++++++++++++++++++++++++++++++++++
- 1 file changed, 317 insertions(+)
+ csrc/musa_cache_ops_reg.cu | 256 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 256 insertions(+)
  create mode 100644 csrc/musa_cache_ops_reg.cu
 
 diff --git a/csrc/musa_cache_ops_reg.cu b/csrc/musa_cache_ops_reg.cu
 new file mode 100644
-index 0000000000..55cff6457e
+index 0000000000..8853dfbbc4
 --- /dev/null
 +++ b/csrc/musa_cache_ops_reg.cu
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,256 @@
 +// MUSA: regular-ABI registration of the _C_cache_ops library.
 +//
 +// The cache/MLA kernels in cache_kernels{,_fused}.cu take
@@ -33,6 +33,8 @@ index 0000000000..55cff6457e
 +#include <torch/csrc/inductor/aoti_torch/utils.h>  // new_tensor_handle
 +#include <torch/csrc/stable/tensor.h>               // torch::stable::Tensor
 +
++#include "ops.h"
++
 +namespace stable = torch::stable;
 +
 +// Borrow an at::Tensor as a stable::Tensor. new_tensor_handle heap-allocates a
@@ -48,71 +50,6 @@ index 0000000000..55cff6457e
 +  if (!t.has_value()) return std::nullopt;
 +  return S(*t);
 +}
-+
-+// Real stable-ABI kernels (defined in cache_kernels{,_fused}.cu, same extension).
-+void swap_blocks(stable::Tensor& src, stable::Tensor& dst,
-+                 int64_t block_size_in_bytes,
-+                 const stable::Tensor& block_mapping);
-+void swap_blocks_batch(const stable::Tensor& src_ptrs,
-+                       const stable::Tensor& dst_ptrs,
-+                       const stable::Tensor& sizes, bool is_src_access_order_any);
-+void reshape_and_cache(stable::Tensor& key, stable::Tensor& value,
-+                       stable::Tensor& key_cache, stable::Tensor& value_cache,
-+                       stable::Tensor& slot_mapping,
-+                       const std::string& kv_cache_dtype,
-+                       stable::Tensor& k_scale, stable::Tensor& v_scale);
-+void reshape_and_cache_flash(stable::Tensor& key, stable::Tensor& value,
-+                             stable::Tensor& key_cache,
-+                             stable::Tensor& value_cache,
-+                             stable::Tensor& slot_mapping,
-+                             const std::string& kv_cache_dtype,
-+                             stable::Tensor& k_scale, stable::Tensor& v_scale);
-+void concat_and_cache_mla(stable::Tensor& kv_c, stable::Tensor& k_pe,
-+                          stable::Tensor& kv_cache, stable::Tensor& slot_mapping,
-+                          const std::string& kv_cache_dtype,
-+                          stable::Tensor& scale);
-+void concat_and_cache_mla_grouped(stable::Tensor& kv_c, stable::Tensor& k_pe,
-+                                  stable::Tensor& kv_cache_ptrs,
-+                                  stable::Tensor& slot_mapping,
-+                                  int64_t block_size, int64_t block_stride,
-+                                  int64_t entry_stride,
-+                                  std::optional<stable::Tensor> kv_scales,
-+                                  const std::string& kv_cache_dtype);
-+void concat_and_cache_mla_rope_fused(
-+    stable::Tensor& positions, stable::Tensor& q_pe, stable::Tensor& k_pe,
-+    stable::Tensor& kv_c, stable::Tensor& rope_cos_sin_cache, bool rope_is_neox,
-+    stable::Tensor& slot_mapping, stable::Tensor& kv_cache,
-+    const std::string& kv_cache_dtype, stable::Tensor& kv_cache_quant_scale);
-+void convert_fp8(stable::Tensor& dst_cache, stable::Tensor& src_cache,
-+                 const double scale, const std::string& kv_cache_dtype);
-+void gather_and_maybe_dequant_cache(
-+    stable::Tensor const& src_cache, stable::Tensor const& dst,
-+    stable::Tensor const& block_table, stable::Tensor const& cu_seq_lens,
-+    stable::Tensor const& token_to_seq, int64_t num_tokens,
-+    const std::string& kv_cache_dtype, stable::Tensor const& scale,
-+    std::optional<stable::Tensor> seq_starts);
-+void cp_gather_cache(stable::Tensor const& src_cache, stable::Tensor const& dst,
-+                     stable::Tensor const& block_table,
-+                     stable::Tensor const& cu_seq_lens, int64_t batch_size,
-+                     std::optional<stable::Tensor> seq_starts);
-+void cp_gather_and_upconvert_fp8_kv_cache(
-+    stable::Tensor const& src_cache, stable::Tensor const& dst,
-+    stable::Tensor const& block_table, stable::Tensor const& workspace_starts,
-+    int64_t batch_size, std::optional<stable::Tensor> seq_starts,
-+    std::optional<stable::Tensor> host_cache,
-+    std::optional<stable::Tensor> host_row_ids,
-+    std::optional<stable::Tensor> device_row_ids);
-+void indexer_k_quant_and_cache(stable::Tensor& k, stable::Tensor& kv_cache,
-+                               stable::Tensor& slot_mapping,
-+                               int64_t quant_block_size,
-+                               const std::string& scale_fmt);
-+void concat_mla_q(stable::Tensor& ql_nope, stable::Tensor& q_pe,
-+                  stable::Tensor& q_out);
-+void cp_gather_indexer_k_quant_cache(stable::Tensor const& kv_cache,
-+                                     stable::Tensor& dst_k,
-+                                     stable::Tensor& dst_scale,
-+                                     stable::Tensor const& block_table,
-+                                     stable::Tensor const& cu_seq_lens);
 +
 +// ---- at::Tensor bridge wrappers (regular ABI) ------------------------------
 +namespace musa_cache_bridge {
@@ -130,10 +67,10 @@ index 0000000000..55cff6457e
 +void reshape_and_cache(at::Tensor& key, at::Tensor& value, at::Tensor& kc,
 +                       at::Tensor& vc, at::Tensor& slot,
 +                       const std::string& dtype, at::Tensor& ks,
-+                       at::Tensor& vs) {
++                       at::Tensor& vs, bool interleaved_v) {
 +  auto a = S(key), b = S(value), c = S(kc), d = S(vc), e = S(slot), f = S(ks),
 +       g = S(vs);
-+  ::reshape_and_cache(a, b, c, d, e, dtype, f, g);
++  ::reshape_and_cache(a, b, c, d, e, dtype, f, g, interleaved_v);
 +}
 +void reshape_and_cache_flash(at::Tensor& key, at::Tensor& value, at::Tensor& kc,
 +                             at::Tensor& vc, at::Tensor& slot,
@@ -145,9 +82,9 @@ index 0000000000..55cff6457e
 +}
 +void concat_and_cache_mla(at::Tensor& kv_c, at::Tensor& k_pe, at::Tensor& cache,
 +                          at::Tensor& slot, const std::string& dtype,
-+                          at::Tensor& scale) {
++                          at::Tensor& scale, bool skip_scale) {
 +  auto a = S(kv_c), b = S(k_pe), c = S(cache), d = S(slot), e = S(scale);
-+  ::concat_and_cache_mla(a, b, c, d, dtype, e);
++  ::concat_and_cache_mla(a, b, c, d, dtype, e, skip_scale);
 +}
 +void concat_and_cache_mla_grouped(at::Tensor& kv_c, at::Tensor& k_pe,
 +                                  at::Tensor& cache_ptrs, at::Tensor& slot,
@@ -240,7 +177,8 @@ index 0000000000..55cff6457e
 +      "                  Tensor! key_cache, Tensor! value_cache,"
 +      "                  Tensor slot_mapping,"
 +      "                  str kv_cache_dtype,"
-+      "                  Tensor k_scale, Tensor v_scale) -> ()");
++      "                  Tensor k_scale, Tensor v_scale,"
++      "                  bool interleaved_v=False) -> ()");
 +  m.impl("reshape_and_cache", torch::kPrivateUse1, &mcb::reshape_and_cache);
 +
 +  m.def(
@@ -258,7 +196,8 @@ index 0000000000..55cff6457e
 +      "                     Tensor! kv_cache,"
 +      "                     Tensor slot_mapping,"
 +      "                     str kv_cache_dtype,"
-+      "                     Tensor scale) -> ()");
++      "                     Tensor scale,"
++      "                     bool skip_scale=False) -> ()");
 +  m.impl("concat_and_cache_mla", torch::kPrivateUse1,
 +         &mcb::concat_and_cache_mla);
 +

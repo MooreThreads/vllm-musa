@@ -33,6 +33,44 @@ def _patch_tp(monkeypatch, world_size: int = 2, rank: int = 0):
     )
 
 
+def test_lora_gathers_before_reordering_padded_shards(monkeypatch):
+    from vllm.lora.layers.logits_processor import LogitsProcessorWithLoRA
+
+    _patch_tp(monkeypatch)
+    processor = _processor(6)
+    monkeypatch.setattr(processor, "_use_musa_logits_all_reduce", lambda: True)
+    local = torch.tensor([[1.0, 2.0, 3.0, -1.0]])
+    remote = torch.tensor([[4.0, 5.0, 6.0, -1.0]])
+    monkeypatch.setattr(processor, "_apply_head", lambda *args: local)
+    monkeypatch.setattr(
+        custom_ar,
+        "maybe_musa_jit_logits_all_gather",
+        lambda tensor, dim, output_dtype: torch.cat([tensor, remote], dim=dim),
+    )
+    wrapper = SimpleNamespace(
+        base_layer=processor,
+        sharded_to_full_mapping_gpu=torch.tensor([0, 1, 2, 4, 5, 6, 3, 7]),
+        punica_wrapper=SimpleNamespace(add_lora_logits=lambda logits, *args: logits),
+        lora_a_stacked=None,
+        lora_b_stacked=None,
+    )
+    output = LogitsProcessorWithLoRA._get_logits(wrapper, local, SimpleNamespace())
+    assert torch.equal(output, torch.arange(1, 7, dtype=torch.float32).view(1, 6))
+
+
+def test_model_gather_override_keeps_single_argument(monkeypatch):
+    processor = _processor(6)
+    local = torch.arange(4, dtype=torch.float32).view(1, 4)
+    monkeypatch.setattr(processor, "_apply_head", lambda *args: local)
+    monkeypatch.setattr(
+        processor, "_gather_logits", lambda logits: torch.cat([logits, logits + 4], -1)
+    )
+    head = SimpleNamespace(tp_size=2)
+    output = processor._get_logits(local, head, None)
+    assert torch.equal(output, torch.arange(6, dtype=torch.float32).view(1, 6))
+    assert processor._get_logits(local, head, None, skip_gather=True) is local
+
+
 def test_tp1_logits_skip_collectives(monkeypatch):
     _patch_tp(monkeypatch, world_size=1)
     local_logits = torch.arange(32, dtype=torch.int32).to(torch.bfloat16).view(1, 32)
@@ -42,7 +80,7 @@ def test_tp1_logits_skip_collectives(monkeypatch):
         lambda input_tensor, dim: pytest.fail("TP1 must skip IPC gather"),
     )
 
-    output = _processor(151936)._musa_all_reduce_logits(local_logits, SimpleNamespace())
+    output = _processor(151936)._musa_all_reduce_logits(local_logits)
 
     assert output is local_logits
 
@@ -76,9 +114,7 @@ def test_supported_tp_logits_use_ipc_gather(monkeypatch, org_vocab_size, shape, 
         lambda input_tensor: pytest.fail("all-reduce fallback must not run"),
     )
 
-    output = _processor(org_vocab_size)._musa_all_reduce_logits(
-        local_logits, SimpleNamespace()
-    )
+    output = _processor(org_vocab_size)._musa_all_reduce_logits(local_logits)
     assert output is gathered
     assert len(calls) == 1
     assert calls[0][0] is local_logits
@@ -106,7 +142,7 @@ def test_standard_qwen_logits_request_float32_ipc_output(
     processor = _processor(151936)
     monkeypatch.setattr(processor, "_use_musa_logits_all_reduce", lambda: True)
 
-    output = processor._gather_logits(local_logits, SimpleNamespace())
+    output = processor._gather_logits(local_logits)
 
     assert output is gathered
     assert calls == [(local_logits, -1, torch.float32)]
@@ -126,7 +162,7 @@ def test_tp2_standard_qwen_logits_keep_same_dtype_ipc_output(monkeypatch):
     processor = _processor(151936)
     monkeypatch.setattr(processor, "_use_musa_logits_all_reduce", lambda: True)
 
-    output = processor._gather_logits(local_logits, SimpleNamespace())
+    output = processor._gather_logits(local_logits)
 
     assert output is gathered
     assert output_dtypes == [None]
@@ -151,7 +187,7 @@ def test_transformed_qwen_logits_keep_same_dtype_ipc_output(
     processor.soft_cap = soft_cap
     monkeypatch.setattr(processor, "_use_musa_logits_all_reduce", lambda: True)
 
-    output = processor._gather_logits(local_logits, SimpleNamespace())
+    output = processor._gather_logits(local_logits)
 
     assert output is gathered
     assert output_dtypes == [None]
@@ -183,7 +219,7 @@ def test_non_small_qwen_bf16_logits_keep_same_dtype_ipc_output(
     processor = _processor(org_vocab_size)
     monkeypatch.setattr(processor, "_use_musa_logits_all_reduce", lambda: True)
 
-    output = processor._gather_logits(local_logits, SimpleNamespace())
+    output = processor._gather_logits(local_logits)
 
     assert output is gathered
     assert output_dtypes == [None]
@@ -223,9 +259,7 @@ def test_unsupported_logits_preserve_all_reduce_fallback(
     monkeypatch.setattr(
         logits_processor, "tensor_model_parallel_all_reduce", all_reduce
     )
-    output = _processor(org_vocab_size)._musa_all_reduce_logits(
-        local_logits, SimpleNamespace()
-    )
+    output = _processor(org_vocab_size)._musa_all_reduce_logits(local_logits)
 
     assert output.shape == (*shape[:-1], shape[-1] * 2)
     assert torch.equal(output[..., : shape[-1]], local_logits)
@@ -247,7 +281,7 @@ def test_ipc_gather_declining_falls_back_to_all_reduce(monkeypatch):
         lambda input_tensor: input_tensor,
     )
 
-    output = _processor(64)._musa_all_reduce_logits(local_logits, SimpleNamespace())
+    output = _processor(64)._musa_all_reduce_logits(local_logits)
 
     assert output.shape == (2, 64)
     assert torch.equal(output[:, 32:64], local_logits)
@@ -267,7 +301,7 @@ def test_tp6_logits_preserve_all_reduce_fallback(monkeypatch):
         lambda input_tensor: input_tensor,
     )
 
-    output = _processor(248320)._musa_all_reduce_logits(local_logits, SimpleNamespace())
+    output = _processor(248320)._musa_all_reduce_logits(local_logits)
 
     assert output.shape == (1, 32 * 6)
     assert torch.equal(output[:, 32 * 3 : 32 * 4], local_logits)

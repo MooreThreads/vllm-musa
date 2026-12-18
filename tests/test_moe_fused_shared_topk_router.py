@@ -225,7 +225,7 @@ def _run_contract_checks() -> None:
 
 def test_router_contract_in_isolated_process() -> None:
     env = os.environ.copy()
-    env["VLLM_PLUGINS"] = ""
+    env["VLLM_PLUGINS"] = "musa"
     subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--child"],
         cwd=REPO_ROOT,

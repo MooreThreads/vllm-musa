@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/v1/attention/backends/gdn_attn.py.patch
  1 file changed, 32 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/gdn_attn.py b/vllm/v1/attention/backends/gdn_attn.py
-index 08369adcb1..0eb22520a0 100644
+index 9dc9ea9ba2..da2270d265 100644
 --- a/vllm/v1/attention/backends/gdn_attn.py
 +++ b/vllm/v1/attention/backends/gdn_attn.py
-@@ -60,6 +60,9 @@ class GDNAttentionMetadata:
+@@ -172,6 +172,9 @@ class GDNAttentionMetadata:
      non_spec_query_start_loc: torch.Tensor | None = (
          None  # shape: [batch - num_spec_decodes + 1,]
      )
@@ -22,7 +22,7 @@ index 08369adcb1..0eb22520a0 100644
  
      spec_state_indices_tensor: torch.Tensor | None = None  # shape: [batch, num_spec]
      non_spec_state_indices_tensor: torch.Tensor | None = (
-@@ -409,7 +412,12 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
+@@ -585,7 +588,12 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
                      query_lens,
                      output_size=query_start_loc_cpu[-1].item(),
                  )
@@ -36,14 +36,14 @@ index 08369adcb1..0eb22520a0 100644
                  num_non_spec_tokens = num_prefill_tokens + num_decode_tokens
                  non_spec_token_indx = index[:num_non_spec_tokens]
                  spec_token_indx = index[num_non_spec_tokens:]
-@@ -582,20 +590,30 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
+@@ -835,20 +843,30 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
              num_accepted_tokens[num_spec_decodes:].fill_(1)
  
          if self._stage_decode(num_prefills, num_decodes, num_spec_decodes):
 -            self.non_spec_state_indices_tensor[:num_decodes].copy_(
 -                non_spec_state_indices_tensor, non_blocking=True
 +            reuse_common_decode_tensors = (
-+                self.vllm_config.cache_config.mamba_cache_mode == "none"
++                not self.vllm_config.cache_config.enable_prefix_caching
 +                and num_decodes == batch_size
              )
 -            non_spec_state_indices_tensor = self.non_spec_state_indices_tensor[
@@ -79,7 +79,7 @@ index 08369adcb1..0eb22520a0 100644
  
          attn_metadata = GDNAttentionMetadata(
              num_prefills=num_prefills,
-@@ -615,6 +633,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
+@@ -871,6 +889,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
              aiter_prefill_metadata=aiter_prefill_metadata,
              spec_query_start_loc=spec_query_start_loc,
              non_spec_query_start_loc=non_spec_query_start_loc,

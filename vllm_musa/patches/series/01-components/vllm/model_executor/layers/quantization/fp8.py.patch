@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/quantization/fp8.py.patch
  1 file changed, 5 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/model_executor/layers/quantization/fp8.py b/vllm/model_executor/layers/quantization/fp8.py
-index b18ec0a0aa..784cdb52fc 100644
+index d5443205e0..d529c49f35 100644
 --- a/vllm/model_executor/layers/quantization/fp8.py
 +++ b/vllm/model_executor/layers/quantization/fp8.py
-@@ -7,7 +7,6 @@ import torch
+@@ -8,7 +8,6 @@ import torch
  
  import vllm.envs as envs
  from vllm.config import get_current_vllm_config
@@ -20,7 +20,7 @@ index b18ec0a0aa..784cdb52fc 100644
  from vllm.model_executor.kernels.linear import (
      fp8_scaled_mm_is_batch_invariant,
      init_fp8_linear_kernel,
-@@ -144,7 +143,7 @@ class Fp8Config(QuantizationConfig):
+@@ -147,7 +146,7 @@ class Fp8Config(QuantizationConfig):
  
      @classmethod
      def get_min_capability(cls) -> int:
@@ -29,7 +29,7 @@ index b18ec0a0aa..784cdb52fc 100644
  
      @classmethod
      def get_config_filenames(cls) -> list[str]:
-@@ -554,11 +553,10 @@ class Fp8MoEMethod(FusedMoEMethodBase):
+@@ -584,11 +583,10 @@ class Fp8MoEMethod(FusedMoEMethodBase):
              else:
                  # Use the refined block grid for the scale parameters; the
                  # loader upsamples the checkpoint scales accordingly.

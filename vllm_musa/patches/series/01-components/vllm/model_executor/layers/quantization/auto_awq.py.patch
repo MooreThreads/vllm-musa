@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/quantization/auto_awq.py.p
  1 file changed, 24 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/model_executor/layers/quantization/auto_awq.py b/vllm/model_executor/layers/quantization/auto_awq.py
-index e0eccc708e..7bb214943f 100644
+index 9aee06fc9f..14e6288e6c 100644
 --- a/vllm/model_executor/layers/quantization/auto_awq.py
 +++ b/vllm/model_executor/layers/quantization/auto_awq.py
-@@ -231,7 +231,12 @@ class AutoAWQConfig(QuantizationConfig):
+@@ -248,7 +248,12 @@ class AutoAWQConfig(QuantizationConfig):
  
      @classmethod
      def get_min_capability(cls) -> int:
@@ -27,7 +27,7 @@ index e0eccc708e..7bb214943f 100644
  
      @classmethod
      def get_config_filenames(cls) -> list[str]:
-@@ -299,12 +304,18 @@ class AutoAWQConfig(QuantizationConfig):
+@@ -316,12 +321,18 @@ class AutoAWQConfig(QuantizationConfig):
              ):
                  return UnquantizedLinearMethod()
  
@@ -48,10 +48,10 @@ index e0eccc708e..7bb214943f 100644
 +            ):
                  return AutoAWQMarlinLinearMethod(self)
  
-             # Check if Marlin is supported and not using batch invariant mode
-@@ -406,9 +417,15 @@ class AutoAWQMarlinLinearMethod(LinearMethodBase):
+             # On CUDA and ROCm, use it when Marlin-style kernels are supported
+@@ -422,9 +433,15 @@ class AutoAWQMarlinLinearMethod(LinearMethodBase):
+         self.quant_config = quant_config
          self.quant_type = scalar_types.uint4
-         self.input_dtype = None
  
 -        # Skip Marlin verification on CPU/XPU - they use dedicated WNA16
 -        # kernels (CPUWNA16LinearKernel / XPUwNa16LinearKernel) instead.

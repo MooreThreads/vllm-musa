@@ -9,7 +9,6 @@ consumer.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -417,14 +416,10 @@ def deepseek_v4_mtp_sparse_prefill_headroom_bytes(vllm_config: Any) -> int:
 def will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
     """Return whether ``vllm_config`` may capture PIECEWISE CUDA graphs.
 
-    Called from ``check_and_update_config`` (``VllmConfig.__post_init__``) before
-    vLLM finalizes ``compilation_config.backend``/``mode`` and ``cudagraph_mode``
-    defaults, as well as at layer construction once finalized. Exclude
-    ``enforce_eager``, ``mode == NONE``, or an explicitly non-piecewise
-    ``cudagraph_mode``; ``cudagraph_mode is None`` means not yet defaulted and
-    resolves to ``FULL_AND_PIECEWISE`` in V1, except when MUSA DFlash full-wrap
-    (``VLLM_MUSA_DFLASH_FULL_WRAP != "0"`` with positive speculative tokens)
-    coerces ``cudagraph_mode`` to ``FULL``.
+    vLLM installs platform IR priorities before resolving ``cudagraph_mode``.
+    Both ``RuntimeDefault()`` and ``None`` may resolve to ``FULL_AND_PIECEWISE``.
+    Once resolved, respect the target graph mode independently of MRV2 draft
+    graph selection.
     """
     if getattr(vllm_config.model_config, "enforce_eager", False):
         return False
@@ -440,19 +435,13 @@ def will_capture_piecewise_cudagraph(vllm_config: Any) -> bool:
         return False
     cg_mode = getattr(comp, "cudagraph_mode", None)
     if cg_mode is None:
-        spec_config = getattr(vllm_config, "speculative_config", None)
-        use_dflash = getattr(spec_config, "use_dflash", None)
-        is_dflash = spec_config is not None and (
-            use_dflash()
-            if callable(use_dflash)
-            else getattr(spec_config, "method", None) == "dflash"
-        )
-        return not (
-            is_dflash
-            and bool(getattr(spec_config, "num_speculative_tokens", None))
-            and os.environ.get("VLLM_MUSA_DFLASH_FULL_WRAP", "1") != "0"
-        )
-    return bool(cg_mode.has_piecewise_cudagraphs())
+        return True
+    if hasattr(cg_mode, "has_piecewise_cudagraphs"):
+        return bool(cg_mode.has_piecewise_cudagraphs())
+
+    from vllm.config.utils import is_runtime_default
+
+    return is_runtime_default(cg_mode)
 
 
 def _quant_config_may_use_fp8(vllm_config: Any) -> bool:
@@ -583,35 +572,6 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
         return False
     hf_config = getattr(vllm_config.model_config, "hf_config", None)
     return getattr(hf_config, "model_type", None) in ("qwen3_5", "qwen3_5_moe")
-
-
-def run_musa_pre_input_prep_warmup(
-    worker: Any, cudagraph_capture_sizes: list[int]
-) -> None:
-    """Warm MUSA model-specific decoder kernels before input-prep JIT warmup."""
-    import sys
-
-    kw = sys.modules.get("vllm.model_executor.warmup.kernel_warmup")
-    mhc_warmup = getattr(kw, "deepseek_v4_mhc_warmup", None)
-    if mhc_warmup is not None:
-        mhc_warmup(
-            worker.get_model(),
-            max_tokens=worker.scheduler_config.max_num_batched_tokens,
-            cudagraph_capture_sizes=cudagraph_capture_sizes,
-        )
-
-
-def run_musa_jit_kernel_warmup(worker: Any) -> None:
-    """Warm MUSA model-specific JIT kernels during input-prep warmup."""
-    import sys
-
-    kw = sys.modules.get("vllm.model_executor.warmup.kernel_warmup")
-    qsa_warmup = getattr(kw, "qwen4_exp_qsa_triton_warmup", None)
-    if qsa_warmup is not None:
-        qsa_warmup(worker)
-    sparse_mla_warmup = getattr(kw, "sparse_mla_triton_warmup", None)
-    if sparse_mla_warmup is not None:
-        sparse_mla_warmup(worker)
 
 
 def uniform_sampling_metadata_hints(

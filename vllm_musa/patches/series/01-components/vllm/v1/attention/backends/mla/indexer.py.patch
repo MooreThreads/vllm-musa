@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mla/indexer.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/mla/indexer.py.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 114 +++++++++++++++++++---
- 1 file changed, 98 insertions(+), 16 deletions(-)
+ vllm/v1/attention/backends/mla/indexer.py | 177 ++++++++++++++++++++--
+ 1 file changed, 165 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index 2d797ae662..aeea0d19ad 100644
+index 3c1a40d627..503a578c73 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
-@@ -1,6 +1,6 @@
+@@ -1,13 +1,13 @@
  # SPDX-License-Identifier: Apache-2.0
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 -from dataclasses import dataclass
@@ -20,7 +20,15 @@ index 2d797ae662..aeea0d19ad 100644
  from typing import Any
  
  import numpy as np
-@@ -56,6 +56,10 @@ logger = init_logger(__name__)
+ import torch
+ 
+ import vllm.envs as envs
+-from vllm.config import VllmConfig, get_current_vllm_config
++from vllm.config import CUDAGraphMode, VllmConfig, get_current_vllm_config
+ from vllm.distributed import get_dcp_group, get_pcp_group
+ from vllm.logger import init_logger
+ from vllm.model_executor.kernels.attention.dsa.fused_mqa_topk import (
+@@ -64,6 +64,10 @@ logger = init_logger(__name__)
  DSA_INDEXER_KV_DTYPES = ("fp8", "mxfp4")
  
  
@@ -31,38 +39,75 @@ index 2d797ae662..aeea0d19ad 100644
  def dsa_indexer_uses_fp4(vllm_config: VllmConfig) -> bool:
      """Whether the DeepSeek sparse indexer should use the MXFP4 K cache."""
      kv_dtype = vllm_config.attention_config.resolve_indexer_kv_dtype("fp8")
-@@ -206,6 +210,7 @@ class PrepareUniformDecodeKernel(
+@@ -218,6 +222,67 @@ class PrepareUniformDecodeKernel(
+         )
  
- # Below this many rows per rank, stay replicated (TP4 engages at 64K rows).
- MIN_TP_SHARD_ROWS_PER_RANK = 16_384
+ 
++# Below this many rows per rank, stay replicated (TP4 engages at 64K rows).
++MIN_TP_SHARD_ROWS_PER_RANK = 16_384
 +MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK = 256
- 
- 
- def balanced_prefill_row_shard(
-@@ -213,10 +218,12 @@ def balanced_prefill_row_shard(
-     query_lens_cpu: torch.Tensor,
-     compress_ratio: int,
-     tp_size: int,
++
++
++def balanced_prefill_row_shard(
++    seq_lens_cpu: torch.Tensor,
++    query_lens_cpu: torch.Tensor,
++    compress_ratio: int,
++    tp_size: int,
 +    *,
 +    min_rows_per_rank: int = MIN_TP_SHARD_ROWS_PER_RANK,
- ) -> list[int] | None:
-     """Return contiguous TP row counts balanced by indexer MQA work."""
-     num_rows = int(query_lens_cpu.sum())
--    if tp_size < 2 or num_rows < MIN_TP_SHARD_ROWS_PER_RANK * tp_size:
++) -> list[int] | None:
++    """Return contiguous TP row counts balanced by indexer MQA work."""
++    num_rows = int(query_lens_cpu.sum())
 +    if tp_size < 2 or num_rows < min_rows_per_rank * tp_size:
-         return None
- 
-     query_lens = query_lens_cpu.to(torch.int64)
-@@ -251,7 +258,7 @@ def tp_prefill_row_sharding_supported(
-     """Whether replicated prefill rows may be sharded across TP ranks."""
-     cudagraph_mode = vllm_config.compilation_config.cudagraph_mode or CUDAGraphMode.NONE
-     return (
--        current_platform.is_cuda()
++        return None
++
++    query_lens = query_lens_cpu.to(torch.int64)
++    first_key = torch.repeat_interleave(
++        seq_lens_cpu.to(torch.int64) - query_lens + 1, query_lens
++    )
++    row_in_request = torch.arange(num_rows) - torch.repeat_interleave(
++        torch.cumsum(query_lens, 0) - query_lens, query_lens
++    )
++    cost = torch.cumsum((first_key + row_in_request) // compress_ratio, 0)
++    total = int(cost[-1]) if cost.numel() else 0
++    if total <= 0:
++        return None
++
++    targets = torch.arange(1, tp_size) * total // tp_size
++    bounds = [0, *torch.searchsorted(cost, targets).tolist(), num_rows]
++    # Keep >= 1 row per rank (the floor above leaves ample room); this also
++    # handles repeated costs from pool compression.
++    for i in range(1, tp_size):
++        bounds[i] = max(bounds[i], bounds[i - 1] + 1)
++    for i in range(tp_size - 1, 0, -1):
++        bounds[i] = min(bounds[i], bounds[i + 1] - 1)
++    return [bounds[i + 1] - bounds[i] for i in range(tp_size)]
++
++
++def tp_prefill_row_sharding_supported(
++    vllm_config: VllmConfig,
++    dcp_world_size: int,
++    use_pcp: bool,
++    tp_size: int,
++) -> bool:
++    """Whether replicated prefill rows may be sharded across TP ranks."""
++    cudagraph_mode = vllm_config.compilation_config.cudagraph_mode or CUDAGraphMode.NONE
++    return (
 +        (current_platform.is_cuda() or _is_musa_platform())
-         and dcp_world_size == 1
-         and not use_pcp
-         and tp_size > 1
-@@ -476,6 +483,9 @@ class DeepseekV32IndexerPrefillChunkMetadata:
++        and dcp_world_size == 1
++        and not use_pcp
++        and tp_size > 1
++        and not envs.VLLM_DISABLE_PYNCCL
++        and not envs.VLLM_USE_NCCL_SYMM_MEM
++        and not envs.VLLM_BATCH_INVARIANT
++        and cudagraph_mode.mixed_mode() != CUDAGraphMode.FULL
++    )
++
++
+ class DeepseekV32IndexerBackend(AttentionBackend):
+     @classmethod
+     def supports_pcp(cls) -> bool:
+@@ -435,6 +500,9 @@ class DeepseekV32IndexerPrefillChunkMetadata:
      max_local_total_seq_lens: int = 0
  
      pcp_deinterleave_idx: torch.Tensor | None = None
@@ -72,7 +117,15 @@ index 2d797ae662..aeea0d19ad 100644
  
  
  class BuildPrefillChunkMetadataKernel(
-@@ -726,7 +736,7 @@ class DeepSeekV32IndexerDecodeMetadata:
+@@ -693,6 +761,7 @@ class BuildPrefillChunkMetadataKernel(
+ class DeepseekV32IndexerPrefillMetadata:
+     chunks: list[DeepseekV32IndexerPrefillChunkMetadata]
+     max_prefill_seq_len: int = -1
++    row_shard_sizes: list[int] | None = None
+     # Under ShardQ, the chunks cover the decode tokens and this TP rank's
+     # tokens, gathered compactly in the order their top-k is written: the
+     # indices of those tokens.
+@@ -715,7 +784,7 @@ class DeepSeekV32IndexerDecodeMetadata:
      seq_lens: torch.Tensor
      decode_lens: torch.Tensor
      requires_padding: bool
@@ -81,18 +134,18 @@ index 2d797ae662..aeea0d19ad 100644
      global_seq_lens: torch.Tensor | None = None
      per_req_decode_lens: torch.Tensor | None = None
      decode_is_uniform: bool = True
-@@ -938,6 +948,10 @@ def _supports_varlen_paged_mqa_logits() -> bool:
- 
- 
- def _supports_flattened_device_query_lens() -> bool:
+@@ -944,6 +1013,10 @@ def _supports_flattened_device_query_lens() -> bool:
+     # SM120 shares Hopper's fp32-scale MQA logits path (see
+     # `mqa_logits_use_mx_scales`, which is SM100-only), and DeepGEMM schedules
+     # any `next_n` on SM120 via multi-atom tiles (see `native_next_n_supported`).
 +    if _is_musa_platform():
 +        # MUSA: the decode kernels read the per-token rows built from device
 +        # metadata, so the flattened path accepts device-decided query lengths.
 +        return True
      return (
          current_platform.is_cuda()
-         and current_platform.is_device_capability_family(90)
-@@ -1006,6 +1020,18 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+         and (
+@@ -1035,12 +1108,25 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
          self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
          self.pcp_world_size = parallel_config.prefill_context_parallel_size
          self.use_pcp = self.pcp_world_size > 1
@@ -110,18 +163,25 @@ index 2d797ae662..aeea0d19ad 100644
 +            )
          self.pcp_rank = get_pcp_group().rank_in_group if self.use_pcp else 0
          self.cp_kv_cache_interleave_size = parallel_config.cp_kv_cache_interleave_size
-         # KV compression (DeepseekV4). Default to 1 for no compression.
-@@ -1486,6 +1512,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+         # Whether a main MLA layer reads these indexers' top-k token-sharded.
+         # Under DCP the MLA layer's gathered context plans them instead
+         # (vllm.v1.attention.ops.dcp_shardq).
+         layers = self.vllm_config.compilation_config.static_forward_context
++        self.tp_size = self.vllm_config.parallel_config.tensor_parallel_size
+         self.use_shardq = self.dcp_world_size == 1 and any(
+             getattr(layers.get(name), "use_shardq", False) for name in self.layer_names
+         )
+@@ -1610,6 +1696,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
  
          prefill_metadata = None
          if num_prefills > 0:
-+            use_row_shard = tp_prefill_row_sharding_supported(
++            use_row_shard = split is None and _is_musa_platform() and tp_prefill_row_sharding_supported(
 +                self.vllm_config, self.dcp_world_size, self.use_pcp, self.tp_size
 +            )
              compressed_seq_lens = (
                  seq_lens // self.compress_ratio if self.compress_ratio > 1 else seq_lens
              )
-@@ -1573,24 +1602,29 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1723,14 +1812,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  )
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
@@ -131,23 +191,20 @@ index 2d797ae662..aeea0d19ad 100644
 +            max_prefill_seq_len = (
 +                int(seq_lens_cpu[num_decodes:].max().item()) if num_prefills > 0 else 0
 +            )
-             row_shard_sizes = None
--            if tp_prefill_row_sharding_supported(
--                self.vllm_config, self.dcp_world_size, self.use_pcp, self.tp_size
--            ):
++            row_shard_sizes = None
 +            if use_row_shard:
 +                min_rows_per_rank = (
 +                    MUSA_LONG_PREFILL_MIN_TP_SHARD_ROWS_PER_RANK
 +                    if _is_musa_platform() and max_prefill_seq_len >= 32_768
 +                    else MIN_TP_SHARD_ROWS_PER_RANK
 +                )
-                 row_shard_sizes = balanced_prefill_row_shard(
-                     seq_lens_cpu[num_decodes:],
-                     prefill_query_lens_cpu,
-                     self.compress_ratio,
-                     self.tp_size,
++                row_shard_sizes = balanced_prefill_row_shard(
++                    seq_lens_cpu[num_decodes:],
++                    prefill_query_lens_cpu,
++                    self.compress_ratio,
++                    self.tp_size,
 +                    min_rows_per_rank=min_rows_per_rank,
-                 )
++                )
              prefill_metadata = DeepseekV32IndexerPrefillMetadata(
                  chunks,
 -                max_prefill_seq_len=(
@@ -156,10 +213,11 @@ index 2d797ae662..aeea0d19ad 100644
 -                    else 0
 -                ),
 +                max_prefill_seq_len=max_prefill_seq_len,
-                 row_shard_sizes=row_shard_sizes,
-             )
- 
-@@ -1739,9 +1773,36 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
++                row_shard_sizes=row_shard_sizes,
+                 shardq_gather_indices=shardq_gather_indices,
+                 shardq_split=split,
+                 shardq_query_start_loc_cpu=query_start_loc_cpu
+@@ -1900,9 +2005,36 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              if seq_lens.dim() == 1:
                  seq_lens = seq_lens.unsqueeze(-1)
  
@@ -199,33 +257,33 @@ index 2d797ae662..aeea0d19ad 100644
                  metadata = get_paged_mqa_logits_metadata(
                      seq_lens,
                      self.kv_cache_spec.num_states,
-@@ -1823,7 +1884,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1985,7 +2117,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              decode.seq_lens.view(-1).copy_(metadata.seq_lens)
          decode.decode_lens.fill_(1)
  
 -        if current_platform.is_cuda() and has_deep_gemm():
 +        if _is_musa_platform():
-+            if decode.schedule_metadata is not None:
-+                try:
-+                    from mate import deep_gemm as musa_deep_gemm
++            if decode.schedule_metadata is None:
++                return
++            try:
++                from mate import deep_gemm as musa_deep_gemm
 +
-+                    meta_lens = decode.seq_lens
-+                    if meta_lens.dim() == 2 and meta_lens.shape[-1] == 1:
-+                        meta_lens = meta_lens.squeeze(-1)
-+                    schedule_metadata = musa_deep_gemm.get_paged_mqa_logits_metadata(
-+                        meta_lens,
-+                        self.kv_cache_spec.num_states,
-+                        self.num_sms,
-+                    )
-+                    assert schedule_metadata.shape == decode.schedule_metadata.shape
-+                    decode.schedule_metadata.copy_(schedule_metadata)
-+                except Exception:
-+                    decode.schedule_metadata = None
-+                    logger.warning_once(
-+                        "MUSA sparse indexer could not refresh draft decode "
-+                        "paged MQA schedule metadata."
-+                    )
++                meta_lens = decode.seq_lens
++                if meta_lens.dim() == 2 and meta_lens.shape[-1] == 1:
++                    meta_lens = meta_lens.squeeze(-1)
++                schedule_metadata = musa_deep_gemm.get_paged_mqa_logits_metadata(
++                    meta_lens, self.kv_cache_spec.num_states, self.num_sms
++                )
++                if schedule_metadata.shape != decode.schedule_metadata.shape:
++                    raise ValueError("Unexpected draft decode schedule shape")
++                decode.schedule_metadata.copy_(schedule_metadata)
++            except Exception:
++                decode.schedule_metadata = None
++                logger.warning_once(
++                    "MUSA sparse indexer could not refresh draft decode "
++                    "paged MQA schedule metadata."
++                )
 +        elif current_platform.is_cuda() and has_deep_gemm():
+             # One slot per SM: drafts decode one token, so no KV multicast.
              schedule_metadata = get_paged_mqa_logits_metadata(
                  decode.seq_lens,
-                 self.kv_cache_spec.num_states,

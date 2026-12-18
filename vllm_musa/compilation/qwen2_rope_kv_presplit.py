@@ -54,7 +54,7 @@ class Qwen2RopeKVCandidate:
     positions: fx.Node
     cos_sin_cache: fx.Node
     is_neox: bool
-    layer_name: str
+    layer_name: str | fx.Node
 
 
 def _is_call(node: fx.Node, qualified_name: str) -> bool:
@@ -162,7 +162,7 @@ def plan_qwen2_rope_kv_presplit(
 
     candidates: list[Qwen2RopeKVCandidate] = []
     seen_rope: set[fx.Node] = set()
-    seen_layer_names: set[str] = set()
+    seen_layer_names: set[str | fx.Node] = set()
 
     for kv_update in all_kv:
         if len(kv_update.users) != 1:
@@ -179,7 +179,8 @@ def plan_qwen2_rope_kv_presplit(
         if (
             not all(isinstance(node, fx.Node) for node in (query, key, value))
             or dummy is not kv_update
-            or not isinstance(layer_name, str)
+            or not isinstance(layer_name, (str, fx.Node))
+            or (isinstance(layer_name, fx.Node) and layer_name.op != "placeholder")
             or _arg(kv_update, 0, "key") is not key
             or _arg(kv_update, 1, "value") is not value
             or _arg(kv_update, 2, "layer_name") != layer_name
@@ -286,8 +287,19 @@ def apply_qwen2_rope_kv_presplit(
                     "layer_name": candidate.layer_name,
                 },
             )
+            sources = (candidate.kv_update, candidate.query, candidate.key)
+            outputs = []
+            for index, source in enumerate(sources):
+                result = graph.call_function(operator.getitem, args=(fused, index))
+                result.meta = dict(source.meta)
+                candidate.attention.replace_input_with(source, result)
+                outputs.append(result)
         fused.meta = dict(candidate.kv_update.meta)
-        candidate.kv_update.replace_all_uses_with(fused)
+        for name in ("val", "example_value", "tensor_meta"):
+            if all(name in result.meta for result in outputs):
+                fused.meta[name] = tuple(result.meta[name] for result in outputs)
+            else:
+                fused.meta.pop(name, None)
         graph.erase_node(candidate.kv_update)
         if candidate.rope.users:
             raise RuntimeError("MUSA Qwen2 RoPE node gained an unexpected user")

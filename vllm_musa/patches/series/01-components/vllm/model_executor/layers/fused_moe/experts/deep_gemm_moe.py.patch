@@ -6,34 +6,38 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch
 ---
- .../layers/fused_moe/experts/deep_gemm_moe.py | 70 ++++++++++++++-----
- 1 file changed, 54 insertions(+), 16 deletions(-)
+ .../layers/fused_moe/experts/deep_gemm_moe.py | 78 ++++++++++++++-----
+ 1 file changed, 59 insertions(+), 19 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-index 0eef7a8335..23dd3a1f64 100644
+index 506d0d534e..0cfcf30a88 100644
 --- a/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py
-@@ -371,6 +371,10 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
-             )
-             and activation in (MoEActivation.SILU, MoEActivation.SWIGLUOAI_UNINTERLEAVE)
-         )
+@@ -427,6 +427,14 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+         grouped_input = align_used is not None
+         inv_perm = None
+         expert_ids = None
 +        threshold = self.moe_config.per_expert_gemm_token_threshold
 +        use_per_expert = (
-+            threshold is not None and not self.mxfp8 and topk_ids.size(0) > threshold
++            not grouped_input
++            and not use_psum_layout
++            and threshold is not None
++            and not self.mxfp8
++            and topk_ids.size(0) > threshold
 +        )
-         a1q, a1q_scale, grouped_layout, inv_perm, align_used = deepgemm_moe_permute(
-             aq=a1q,
-             aq_scale=a1q_scale,
-@@ -383,6 +387,7 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
-             # FP8-block keeps the default (128) alignment.
-             block_size=self.block_shape[1] if self.mxfp8 else None,
-             use_psum_layout=use_psum_layout,
-+            use_expert_counts=use_per_expert,
-         )
+         if grouped_input:
+             assert align_used is not None
+             assert topk_ids.size(1) == 1
+@@ -464,6 +472,7 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+                 # FP8-block keeps the default (128) alignment.
+                 block_size=self.block_shape[1] if self.mxfp8 else None,
+                 use_psum_layout=use_psum_layout,
++                use_expert_counts=use_per_expert,
+             )
          assert a1q.size(0) == M_sum
  
-@@ -402,34 +407,67 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
-         # under cudagraph replay.
+@@ -484,37 +493,68 @@ class DeepGemmExperts(mk.FusedMoEExpertsModular):
+         assert align_used is not None
          with mk_alignment_scope(align_used):
              mm1_out = _resize_cache(workspace2, (M_sum, N))
 -            m_grouped_fp8_gemm_nt_contiguous(
@@ -79,8 +83,12 @@ index 0eef7a8335..23dd3a1f64 100644
                  input=mm1_out.view(-1, N),
                  output=quant_out,
                  activation=activation,
+-                expert_ids=expert_ids
+-                if grouped_input and not use_psum_layout
+-                else None,
 -                expert_ends=grouped_layout if use_psum_layout else None,
 -                expert_alignment=align_used if use_psum_layout else 0,
++                expert_ids=expert_ids if grouped_input and not use_psum_layout else None,
 +                expert_ends=expert_ends,
 +                expert_alignment=align_used if expert_ends is not None else 0,
              )
@@ -114,5 +122,5 @@ index 0eef7a8335..23dd3a1f64 100644
 +                    **gemm_kwargs,
 +                )
  
-         if apply_router_weight_on_input:
-             topk_weights = torch.ones_like(topk_weights)
+         if self._uses_post_gemm2_hook(topk_ids.size(0)):
+             assert inv_perm is not None

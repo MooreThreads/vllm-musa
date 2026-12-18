@@ -12,7 +12,7 @@ from tests._series_test_utils import patch_section
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
 PATCH = SERIES / "01-components/vllm/v1/attention/backends/mla/indexer.py.patch"
-CAPTURE_PATCH = SERIES / "00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
+RUNNER = ROOT / "third_party/vllm/vllm/v1/worker/gpu/model_runner.py"
 
 HEADS, HEAD_DIM, BLOCK_SIZE, TOPK = 32, 128, 64, 512
 BLOCKS_PER_REQ = 32
@@ -35,12 +35,13 @@ def test_series_declares_the_flattened_indexer_trimmable_on_musa() -> None:
     assert "+        return True" in hook
 
 
-def test_series_profiles_adaptive_costs_only_in_the_real_capture() -> None:
-    text = CAPTURE_PATCH.read_text()
-    assert "-                    if self.adaptive_verification is not None:\n" in text
+def test_applied_profiles_adaptive_costs_only_in_the_real_capture() -> None:
+    capture = RUNNER.read_text().split("    def capture_model(", 1)[1]
+    capture = capture.split("\n    def ", 1)[0]
+    assert capture.count("self.profile_adaptive_verification()") == 1
     assert (
-        "+                    if self.adaptive_verification is not None and not "
-        "profile_only:\n" in text
+        "if self.adaptive_verification is not None and not profile_only:\n"
+        "                        self.profile_adaptive_verification()" in capture
     )
 
 
@@ -78,6 +79,7 @@ def test_capture_model_profiles_adaptive_costs_only_in_the_real_capture(
     runner = object.__new__(model_runner.GPUModelRunner)
     runner.cudagraph_manager = SimpleNamespace(
         needs_capture=lambda: True,
+        capture_stream=None,
         capture=lambda *args, **kwargs: None,
         captured_token_counts=lambda: [1, 2],
     )
@@ -86,7 +88,8 @@ def test_capture_model_profiles_adaptive_costs_only_in_the_real_capture(
     )
     runner.input_buffers = runner.model = runner.intermediate_tensors = None
     runner.block_tables = runner.kv_cache_config = runner.lora_config = None
-    runner.pcp_manager = runner.speculator = None
+    runner.pcp_manager = runner.pp_handler = runner.speculator = None
+    runner.maybe_setup_dummy_loras = lambda config: nullcontext()
     runner.attn_groups = []
     runner.use_aux_hidden_state_outputs = False
     runner.kv_connector = SimpleNamespace(reset_capture_state=lambda: None)
@@ -101,7 +104,7 @@ def test_capture_model_profiles_adaptive_costs_only_in_the_real_capture(
     else:
         assert calls == [
             ("batches", [1, 2]),
-            ("dummy", {"num_tokens": 2}),
+            ("dummy", {"num_tokens": 2, "skip_eplb": True}),
             ("curves", ["sample"]),
         ]
 

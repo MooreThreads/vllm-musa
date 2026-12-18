@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import ast
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,9 +28,7 @@ def test_mtml_platform_maps_logical_device_id_to_physical() -> None:
     assert "logger.warning(" in non_mtml
 
 
-def test_dflash_full_wrap_excluded_from_piecewise_before_config_coercion(
-    monkeypatch,
-) -> None:
+def test_dflash_draft_keeps_target_piecewise_policy() -> None:
     tree = ast.parse(POLICY.read_text(encoding="utf-8"))
     fn_node = next(
         node
@@ -39,7 +36,7 @@ def test_dflash_full_wrap_excluded_from_piecewise_before_config_coercion(
         if isinstance(node, ast.FunctionDef)
         and node.name == "will_capture_piecewise_cudagraph"
     )
-    ns = {"Any": object, "os": os}
+    ns = {"Any": object}
     exec(
         compile(ast.Module(body=[fn_node], type_ignores=[]), str(POLICY), "exec"),
         ns,
@@ -60,11 +57,13 @@ def test_dflash_full_wrap_excluded_from_piecewise_before_config_coercion(
             use_dflash=lambda: True, num_speculative_tokens=8
         ),
     )
-    monkeypatch.delenv("VLLM_MUSA_DFLASH_FULL_WRAP", raising=False)
-    assert will_capture(dflash_cfg) is False
-
-    monkeypatch.setenv("VLLM_MUSA_DFLASH_FULL_WRAP", "0")
     assert will_capture(dflash_cfg) is True
+    for piecewise in (True, False):
+        dflash_cfg.compilation_config.cudagraph_mode = SimpleNamespace(
+            has_piecewise_cudagraphs=lambda enabled=piecewise: enabled
+        )
+        assert will_capture(dflash_cfg) is piecewise
+    assert "VLLM_MUSA_DFLASH_FULL_WRAP" not in PLATFORM.read_text()
 
 
 def test_gated_qkv_uses_current_device_when_index_is_none() -> None:

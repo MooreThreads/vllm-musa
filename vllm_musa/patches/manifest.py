@@ -68,7 +68,7 @@ class DivSpec:
     version_range: str | None = None
     removal_condition: str | None = None
     intent: str = ""
-    after: tuple = ()  # ordering deps by id (e.g. eagle after parallel_state)
+    after: tuple = ()  # ordering deps by id
     upstream_commits: tuple = ()  # 99-upstream/ entries: the cherry-picked shas
 
     def __post_init__(self):
@@ -369,31 +369,8 @@ def upstream_pick(patch_path: Path) -> UpstreamPick:
 
 
 # Category 6 — live-object monkey patches; applied by apply_object_patches(), not
-# build_apply. No source-diff form. Ordering: eagle primes after parallel_state.
+# build_apply. No source-diff form.
 _CAT6: list[DivSpec] = [
-    DivSpec(
-        id="vllm__distributed__parallel_state",
-        category="6",
-        path="vllm_musa/patches/vllm__distributed__parallel_state.patch.py",
-        upstream_path="vllm/distributed/parallel_state.py",
-        apply_phase="runtime",
-        required=False,
-        intent="Eagle3 draft-at-TP=1 wiring (opt-in via VLLM_MUSA_DRAFT_TP1)",
-    ),
-    DivSpec(
-        id="vllm__v1__spec_decode__eagle",
-        category="6",
-        path="vllm_musa/patches/vllm__v1__spec_decode__eagle.patch.py",
-        upstream_path="vllm/v1/spec_decode/eagle.py",
-        apply_phase="runtime",
-        required=True,
-        after=("vllm__distributed__parallel_state",),
-        intent="Eagle3 draft kernel prime",
-    ),
-    # torch/vLLM config compat shims migrated from inline
-    # vllm_musa/__init__.py functions to cat-6 object patches (def apply(),
-    # loaded by apply_object_patches alongside the two above). torch.* targets
-    # use upstream_path=None (not probeable from the vLLM clone).
     DivSpec(
         id="torch___functorch__config",
         category="6",
@@ -498,7 +475,7 @@ _SHADOW_MODULES = [
     (
         "5",
         "vllm_musa/model_executor/kernels/linear/scaled_mm/deep_gemm.py",
-        "vllm/model_executor/kernels/linear/scaled_mm/deep_gemm.py",
+        "vllm/model_executor/kernels/linear/fp8/deep_gemm.py",
         "OOT subclass/register seam",
     ),
     (
@@ -620,12 +597,6 @@ _SHADOW_MODULES = [
         "vllm_musa/v1/sample/topk_topp_sampler.py",
         "vllm/v1/sample/ops/topk_topp_sampler.py",
         "shadow (sim 0.05)",
-    ),
-    (
-        "5",
-        "vllm_musa/v1/spec_decode/utils.py",
-        "vllm/v1/spec_decode/utils.py",
-        "shadow (sim 0.24)",
     ),
     (
         "5",

@@ -137,6 +137,7 @@ def _make_graph_size_64_metadata():
     return SimpleNamespace(
         num_reqs=64,
         num_actual_tokens=64,
+        is_prefilling=None,
         max_query_len=1,
         max_seq_len=4159,
         query_start_loc=torch.arange(65, dtype=torch.int32),
@@ -159,7 +160,9 @@ def test_builder_skips_aot_metadata_for_qwen_graph_size_64(monkeypatch) -> None:
     def unexpected_scheduler_call(**_kwargs):
         pytest.fail("direct graph-size-64 path called the AOT scheduler")
 
-    monkeypatch.setattr(flash_attn, "get_scheduler_metadata", unexpected_scheduler_call)
+    monkeypatch.setattr(
+        flash_attn, "get_scheduler_metadata", unexpected_scheduler_call, raising=False
+    )
     monkeypatch.setattr(
         fa3_metadata,
         "try_build_qwen_single_request_fa3_metadata",
@@ -189,7 +192,9 @@ def test_builder_keeps_aot_metadata_outside_qwen_allowlist(monkeypatch) -> None:
         calls += 1
         return torch.ones(1, dtype=torch.int32)
 
-    monkeypatch.setattr(flash_attn, "get_scheduler_metadata", scheduler_metadata)
+    monkeypatch.setattr(
+        flash_attn, "get_scheduler_metadata", scheduler_metadata, raising=False
+    )
     metadata = _make_graph_size_64_builder(is_qwen_family=False).build(
         common_prefix_len=0,
         common_attn_metadata=_make_graph_size_64_metadata(),

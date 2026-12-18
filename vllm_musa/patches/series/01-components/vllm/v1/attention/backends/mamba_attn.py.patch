@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/v1/attention/backends/mamba_attn.py.patch
  1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mamba_attn.py b/vllm/v1/attention/backends/mamba_attn.py
-index 3e7ae905a3..50e045e40b 100644
+index 31c87f7c3e..1803c6b85d 100644
 --- a/vllm/v1/attention/backends/mamba_attn.py
 +++ b/vllm/v1/attention/backends/mamba_attn.py
-@@ -81,6 +81,7 @@ class BaseMambaAttentionMetadata:
+@@ -92,6 +92,7 @@ class BaseMambaAttentionMetadata:
  
  
  class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
@@ -20,8 +20,8 @@ index 3e7ae905a3..50e045e40b 100644
      kv_cache_spec: MambaSpec
      metadata_cls: type[M]
      reorder_batch_threshold: int = 1
-@@ -191,7 +192,11 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
-             self.supports_update_block_table = False
+@@ -237,7 +238,11 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
+             assert num_accepted_tokens is None
  
      def build_for_cudagraph_capture(
 -        self, common_attn_metadata: CommonAttentionMetadata
@@ -33,7 +33,7 @@ index 3e7ae905a3..50e045e40b 100644
      ) -> M:
          """This method builds the metadata for full cudagraph capture.
          Currently, only decode is supported for full cudagraphs with Mamba.
-@@ -208,11 +213,15 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
+@@ -254,11 +259,15 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
  
          assert m.max_query_len == 1 + self.num_spec_tokens  # decode-only
  

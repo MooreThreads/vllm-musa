@@ -9,20 +9,21 @@ Musa-Series: 01-components/vllm/v1/attention/backends/mla/sparse_swa.py.patch
  1 file changed, 9 insertions(+), 5 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/sparse_swa.py b/vllm/v1/attention/backends/mla/sparse_swa.py
-index a691efe8bf..aba60b6acb 100644
+index c7c528fde1..66ebf3d74d 100644
 --- a/vllm/v1/attention/backends/mla/sparse_swa.py
 +++ b/vllm/v1/attention/backends/mla/sparse_swa.py
-@@ -32,8 +32,8 @@ from vllm.v1.attention.backends.mla.compressor_utils import (
+@@ -34,9 +34,9 @@ from vllm.v1.attention.backends.mla.compressor_utils import (
      get_dspark_swa_index_width,
  )
  from vllm.v1.attention.backends.utils import split_decodes_and_prefills
 -from vllm.v1.attention.ops.flashmla import FlashMLASchedMeta, get_mla_metadata
  from vllm.v1.attention.ops.metadata import compute_token_to_req_indices
+ from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 +from vllm_musa.v1.attention.ops.flashmla import FlashMLASchedMeta, get_mla_metadata
  from vllm.v1.kv_cache_interface import (
-     KVCacheSpec,
+     KVCacheLayerConfig,
      MLAAttentionSpec,
-@@ -440,6 +440,7 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
+@@ -457,6 +457,7 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
      reorder_batch_threshold: int | None = None
      _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.UNIFORM_BATCH
      supports_draft_decode_metadata_update = True
@@ -30,7 +31,7 @@ index a691efe8bf..aba60b6acb 100644
  
      def __init__(self, *args, **kwargs):
          super().__init__(*args, **kwargs)
-@@ -698,7 +699,10 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
+@@ -715,7 +716,10 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
          # Prefill SWA indices live in paged coordinates. `token_offset` lets
          # the kernel read is_valid_token / token_to_req_indices at absolute
          # prefill positions while writing output starting at index 0.
@@ -42,7 +43,7 @@ index a691efe8bf..aba60b6acb 100644
              has_image = prefill_left_visible is not None
              prefill_swa_indices = self.prefill_swa_indices[:num_prefill_tokens]
              prefill_swa_lens = self.prefill_swa_lens[:num_prefill_tokens]
-@@ -751,12 +755,12 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
+@@ -768,12 +772,12 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
              decode_swa_width=decode_swa_width,
              prefill_swa_indices=(
                  self.prefill_swa_indices[:num_prefill_tokens]
@@ -57,7 +58,7 @@ index a691efe8bf..aba60b6acb 100644
                  else None
              ),
              prefill_left_visible=prefill_left_visible,
-@@ -1062,7 +1066,7 @@ def _compute_swa_indices_and_lens_kernel(
+@@ -1079,7 +1083,7 @@ def _compute_swa_indices_and_lens_kernel(
      pid = tl.program_id(0)
      token_idx = pid + token_offset
      is_valid = tl.load(is_valid_token_ptr + token_idx)

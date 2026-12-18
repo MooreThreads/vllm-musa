@@ -10,7 +10,7 @@ Musa-Series: 02-models/vllm/models/deepseek_v41/common/ops/fused_compress_quant_
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/models/deepseek_v41/common/ops/fused_compress_quant_cache.py b/vllm/models/deepseek_v41/common/ops/fused_compress_quant_cache.py
-index 2ba9dbea3d..41efc75107 100644
+index 70ea32ed63..4e2e758bf8 100644
 --- a/vllm/models/deepseek_v41/common/ops/fused_compress_quant_cache.py
 +++ b/vllm/models/deepseek_v41/common/ops/fused_compress_quant_cache.py
 @@ -16,7 +16,12 @@ else:

@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/quantization/utils/fp8_uti
  1 file changed, 30 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/quantization/utils/fp8_utils.py b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
-index 00f9e5b92e..ed0db5bc7e 100644
+index d13bf63cbd..d44604c0d3 100644
 --- a/vllm/model_executor/layers/quantization/utils/fp8_utils.py
 +++ b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
-@@ -629,6 +629,19 @@ def _per_token_group_quant_fp8_colmajor(
+@@ -669,6 +669,19 @@ def _per_token_group_quant_fp8_colmajor(
      tl.store(y_s_ptr, y_s)
  
  
@@ -33,7 +33,7 @@ index 00f9e5b92e..ed0db5bc7e 100644
  def per_token_group_quant_fp8(
      x: torch.Tensor,
      group_size: int,
-@@ -702,8 +715,24 @@ def per_token_group_quant_fp8(
+@@ -742,8 +755,24 @@ def per_token_group_quant_fp8(
  
      # prefer CUDA/XPU kernel if available
      # TODO(bnell): this causes some fp8 moe test to fail.

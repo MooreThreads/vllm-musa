@@ -20,9 +20,8 @@ RUNTIME_OVERRIDES = {
     "numpy": ("", "<2"),
     "opencv-python-headless": (">=4.13.0", ">=4.11,<4.12"),
     # Keep the validated tokenizer and Transformers stack.
-    "transformers": (">=5.16.1,<5.20.0", "==5.19.0"),
-    "huggingface-hub": (">=1.31.0", ">=1.31.0,<2.0"),
-    "tokenizers": (">=0.23.2", "==0.23.3"),
+    "transformers": (">=5.18.0,<5.28.0", "==5.19.0"),
+    "tokenizers": (">=0.23.3", "==0.23.3"),
 }
 
 

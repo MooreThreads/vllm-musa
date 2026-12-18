@@ -320,8 +320,11 @@ comments in `docker/musa.Dockerfile`.
 ## Installing the wheel outside the image
 
 In the bundled runtime, `vllm --version` reports the `vllm-musa` distribution
-version, currently `0.1.32`. The distribution uses `0.1.<upstream minor>`.
-`vllm.__version__` reports the pinned upstream version, currently `0.32.0`.
+version from `pyproject.toml` (`0.1.36rc0` for this candidate). To check the
+upstream source instead, compare `vllm.__version__` and
+`vllm._version.__commit_id__` with `VLLM_TAG` (without the leading `v`) and
+`VLLM_COMMIT` in `third_party/PINS`. The published `v0.32.0` image does not
+include this upgrade.
 
 Build a source distribution with `python -m build --sdist` from a checkout or
 source export. To build a wheel from the unpacked archive, prepare the MUSA SDK

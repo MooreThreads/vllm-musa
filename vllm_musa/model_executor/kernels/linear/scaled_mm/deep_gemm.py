@@ -5,13 +5,8 @@ import torch
 import torch.nn.functional as F
 import vllm.envs as envs
 from vllm.model_executor.kernels.linear import (
-    Fp8BlockScaledMMLinearKernel,
-    FP8ScaledMMLinearLayerConfig,
-)
-from vllm.model_executor.kernels.linear.scaled_mm.deep_gemm import (
-    fp8_gemm_nt,
-    is_deep_gemm_supported,
-    should_use_deepgemm_for_fp8_linear,
+    Fp8BlockLinearKernel,
+    Fp8LinearLayerConfig,
 )
 from vllm.model_executor.layers.quantization.input_quant_fp8 import QuantFP8
 from vllm.model_executor.layers.quantization.utils.quant_utils import (
@@ -20,6 +15,11 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
 )
 from vllm.model_executor.utils import replace_parameter
 from vllm.platforms import current_platform
+from vllm.utils.deep_gemm import (
+    fp8_gemm_nt,
+    is_deep_gemm_supported,
+    should_use_deepgemm_for_fp8_linear,
+)
 from vllm.utils.torch_utils import direct_register_custom_op
 
 from vllm_musa.model_executor.layers.quantization.utils.fp8_utils import (
@@ -89,10 +89,10 @@ def _should_use_musa_fp8_small_m_gemv(
     return tuple(weight_scale.shape) == expected_scale_shape
 
 
-class MUSADeepGemmFp8BlockScaledMMKernel(Fp8BlockScaledMMLinearKernel):
+class MUSADeepGemmFp8BlockScaledMMKernel(Fp8BlockLinearKernel):
     apply_input_quant: ClassVar[bool] = False
 
-    def __init__(self, config: FP8ScaledMMLinearLayerConfig):
+    def __init__(self, config: Fp8LinearLayerConfig):
         super().__init__(config)
         self.use_deepseek_v4_shared_gate_up_gemv = False
         self.use_deep_gemm_e8m0 = False

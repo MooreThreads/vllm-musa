@@ -10,10 +10,10 @@ Musa-Series: 00-foundation/vllm/third_party/flash_linear_attention/ops/layernorm
  1 file changed, 5 insertions(+)
 
 diff --git a/vllm/third_party/flash_linear_attention/ops/layernorm_guard.py b/vllm/third_party/flash_linear_attention/ops/layernorm_guard.py
-index 997df5a173..09f6231a0f 100644
+index 253c8a759e..ed7243a1a1 100644
 --- a/vllm/third_party/flash_linear_attention/ops/layernorm_guard.py
 +++ b/vllm/third_party/flash_linear_attention/ops/layernorm_guard.py
-@@ -26,6 +26,7 @@ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
+@@ -27,6 +27,7 @@ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
      TritonWarmupTensor,
      triton_scalar_specialization_rep,
  )
@@ -21,7 +21,7 @@ index 997df5a173..09f6231a0f 100644
  from vllm.triton_utils import tl, triton
  from vllm.utils.math_utils import cdiv, next_power_of_2
  from vllm.utils.platform_utils import num_compute_units
-@@ -332,6 +333,10 @@ class LayerNormFwdKernel(VllmJitKernel["LayerNormFwdKernel.CompileKey"]):
+@@ -342,6 +343,10 @@ class LayerNormFwdKernel(VllmJitKernel["LayerNormFwdKernel.CompileKey"]):
  
      def compile(self, compile_key: CompileKey) -> None:
          warmup = getattr(self.kernel, "warmup", None)

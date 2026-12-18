@@ -1,23 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Sat, 10 Oct 2026 03:42:53 +0000
-Subject: [PATCH] MUSA: adapt vllm/config/model.py
+Date: Fri, 18 Dec 2026 05:20:00 +0000
+Subject: [PATCH] MUSA: order w4afp8 quantization override
 
 Musa-Series: 01-components/vllm/config/model.py.patch
 ---
- vllm/config/model.py | 2 ++
- 1 file changed, 2 insertions(+)
+ vllm/config/model.py | 1 +
+ 1 file changed, 1 insertion(+)
 
 diff --git a/vllm/config/model.py b/vllm/config/model.py
-index 87759f4606..2cd3a7b3a6 100644
+index 13a401ee48..b53b06ec8f 100644
 --- a/vllm/config/model.py
 +++ b/vllm/config/model.py
-@@ -740,6 +740,8 @@ class ModelConfig:
-                 self.tokenizer_mode = "kimi_audio"
-             elif arch == "KimiK3ForConditionalGeneration":
-                 self.tokenizer_mode = "kimi_k3"
-+            elif arch == "Qwen4MoeForConditionalGeneration":
-+                self.tokenizer_mode = "qwen4"
-             elif arch == "DeepseekV32ForCausalLM":
-                 self.tokenizer_mode = "deepseek_v32"
-             elif arch in (
+@@ -1530,6 +1530,7 @@ class ModelConfig:
+                 "mxfp4",
+                 "gpt_oss_mxfp4",
+                 "deepseek_v4_fp8",
++                "w4afp8",
+                 "humming",
+             ]
+             # if the user specifies humming, we should always use humming

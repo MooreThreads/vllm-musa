@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/compilation/piecewise_backend.py.patch
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/compilation/piecewise_backend.py b/vllm/compilation/piecewise_backend.py
-index 576cd941f6..3ef5898160 100644
+index 24106c8785..a88a577c4d 100644
 --- a/vllm/compilation/piecewise_backend.py
 +++ b/vllm/compilation/piecewise_backend.py
 @@ -6,6 +6,7 @@ import io

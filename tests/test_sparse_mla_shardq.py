@@ -18,23 +18,22 @@ def _offline_shardq_imports():
     if not os.environ.get("SHARDQ_OFFLINE_CPU"):
         yield
         return
-    import vllm
-
-    path = Path(vllm.__file__).parent / "v1/attention/backends/utils.py"
-    split = next(
-        node
-        for node in ast.parse(path.read_text()).body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "split_decodes_and_prefills"
+    split = _applied_function(
+        "v1/attention/backends/utils.py", "split_decodes_and_prefills", torch=torch
     )
-    scope = {"torch": torch, "CommonAttentionMetadata": object}
-    exec(compile(ast.Module([split], type_ignores=[]), str(path), "exec"), scope)
+    decode_len = _applied_function("v1/attention/backend.py", "max_decode_query_len")
     with (
         patch.dict(
             sys.modules,
             {
                 "vllm.v1.attention.backends.utils": SimpleNamespace(
-                    split_decodes_and_prefills=scope[split.name]
+                    split_decodes_and_prefills=split
+                ),
+                "vllm.v1.attention.backend": SimpleNamespace(
+                    max_decode_query_len=decode_len
+                ),
+                "vllm.v1.attention.ops.cp_common": SimpleNamespace(
+                    DirectCPWorkspace=object, direct_cp_enabled=lambda *_: False
                 ),
                 "vllm.v1.worker.ubatching": SimpleNamespace(
                     dbo_current_ubatch_id=Mock(
@@ -69,7 +68,10 @@ def _plan(
     )
     config = SimpleNamespace(
         speculative_config=None,
-        attention_config=SimpleNamespace(sparse_mla_shard_q_min_tokens=minimum),
+        compilation_config=None,
+        attention_config=SimpleNamespace(
+            sparse_mla_shard_q_min_tokens=minimum, hisparse_config=None
+        ),
         model_config=SimpleNamespace(hf_text_config=SimpleNamespace(index_topk=2048)),
     )
     with patch.object(
@@ -224,9 +226,57 @@ def _applied_function(
     return bindings[name]
 
 
+@pytest.mark.parametrize("direct_v_up", [True, False])
+@pytest.mark.parametrize("with_adapter", [True, False])
+def test_mla_value_projection_preserves_adapter_and_output_view(
+    direct_v_up, with_adapter
+):
+    project = _applied_function(
+        "v1/attention/backends/mla/common.py",
+        "_v_up_proj",
+        package="vllm_musa",
+        torch=torch,
+    )
+    apply_adapter = _applied_function(
+        "model_executor/layers/attention/mla_attention.py",
+        "_apply_lora_projection",
+        owner="MLAAttention",
+    )
+    source = torch.arange(72, dtype=torch.float32).view(3, 4, 6)[:, :2]
+    weights = torch.arange(48, dtype=torch.float32).view(6, 2, 4).transpose(0, 1)
+    output = torch.full((5, 8), torch.nan)
+    expected = torch.bmm(source.transpose(0, 1), weights).transpose(0, 1)
+
+    def adapter(values, result, *, qk_nope_head_dim, is_query, gather_dcp):
+        torch.testing.assert_close(values, source.transpose(0, 1))
+        assert (qk_nope_head_dim, is_query, gather_dcp) == (8, False, False)
+        assert result.shape == (3, 2, 4)
+        result.add_(1)
+
+    layer = SimpleNamespace(
+        num_heads=2,
+        kv_lora_rank=6,
+        v_head_dim=4,
+        qk_nope_head_dim=8,
+        W_UV=weights,
+        impl=SimpleNamespace(direct_v_up=direct_v_up),
+        is_aiter_triton_fp8_bmm_enabled=False,
+        kv_b_proj=SimpleNamespace(
+            apply_mla_absorbed_kv_b_lora=adapter if with_adapter else None
+        ),
+    )
+    layer._apply_lora_projection = apply_adapter.__get__(layer)
+    project(layer, source, output[1:-1])
+    torch.testing.assert_close(output[1:-1], expected.flatten(1) + int(with_adapter))
+    assert torch.isnan(output[[0, -1]]).all()
+
+
 def test_shardq_mixed_prefill_routes_through_owner_mqa():
     source = "model_executor/layers/attention/mla_attention.py"
-    use_sparse_mha = _applied_function(source, "_use_sparse_mha", owner="MLAAttention")
+    routes = SimpleNamespace(SPARSE_MQA=object(), DENSE_MHA=object())
+    use_sparse_mha = _applied_function(
+        source, "_use_sparse_mha", owner="MLAAttention", SparseMLAPrefillRoute=routes
+    )
     layer = SimpleNamespace(
         hisparse_cache=None,
         prefill_backend=None,
@@ -248,17 +298,24 @@ def test_shardq_mixed_prefill_routes_through_owner_mqa():
             is_sparse=True, dcp_world_size=1, supports_quant_query_input=False
         ),
         _v_up_proj=lambda values, out: out.copy_(values.flatten(1)),
+        kv_b_proj=None,
+        W_UV_dcp=None,
+        _fused_decode_query_heads=lambda metadata: None,
+        _prepare_mqa_query=lambda query, **kwargs: query,
     )
     layer._use_sparse_mha = use_sparse_mha.__get__(layer)
     metadata = SimpleNamespace(
-        prefill=SimpleNamespace(use_dense_mha=True),
+        prefill=SimpleNamespace(route=routes.DENSE_MHA),
         num_actual_tokens=3,
         num_decodes=1,
         num_decode_tokens=1,
         num_prefills=1,
     )
     assert layer._use_sparse_mha(metadata)
-    plan = metadata.shardq = SimpleNamespace(attn_metadata=object())
+    plan = metadata.shardq = SimpleNamespace(
+        attn_metadata=object(), gathered_context=None
+    )
+    metadata.prefill.route = routes.SPARSE_MQA
     assert not layer._use_sparse_mha(metadata)
 
     query = torch.arange(6, dtype=torch.float32).view(3, 1, 2)
@@ -283,7 +340,7 @@ def test_shardq_mixed_prefill_routes_through_owner_mqa():
     assert forward(layer, query, query, query, cache, metadata, output) is output
     shard.assert_called_once()
     projected, passed_plan = shard.call_args.args
-    torch.testing.assert_close(torch.cat(projected, dim=-1), query)
+    torch.testing.assert_close(projected, query)
     assert passed_plan is plan
     assert [entry.args for entry in layer.impl.forward_mqa.call_args_list] == [
         (decode_q, cache, metadata, layer),
@@ -324,7 +381,10 @@ def test_indexer_build_passes_original_causal_positions(
     )
     config = SimpleNamespace(
         speculative_config=None,
-        attention_config=SimpleNamespace(sparse_mla_shard_q_min_tokens=minimum),
+        compilation_config=None,
+        attention_config=SimpleNamespace(
+            sparse_mla_shard_q_min_tokens=minimum, hisparse_config=None
+        ),
         model_config=SimpleNamespace(hf_text_config=SimpleNamespace(index_topk=2048)),
     )
     monkeypatch.setattr(
@@ -341,6 +401,8 @@ def test_indexer_build_passes_original_causal_positions(
         use_flattening=False,
         supports_varlen=False,
         use_shardq=enabled,
+        use_sp_shardq=False,
+        fused_mqa_topk_eligible=False,
         reuse_prefill_schedule=reuse_schedule,
         device="cpu",
         dcp_rank=0,
@@ -350,23 +412,12 @@ def test_indexer_build_passes_original_causal_positions(
         max_prefill_buffer_size=8192,
         _prefill_split_seq_lens=lambda tensor: tensor,
         _split_indexer_prefill_chunks=_applied_function(
-            file, "_split_indexer_prefill_chunks"
+            file,
+            "_split_indexer_prefill_chunks",
+            dense_logits_rows=_applied_function(file, "dense_logits_rows"),
         ),
     )
     launch = Mock()
-    if enabled:
-        copy_to_gpu = _applied_function(
-            "v1/utils.py", "copy_to_gpu", owner="CpuGpuBuffer", PIN_MEMORY=False
-        )
-
-        def cpu_buffer(size):
-            host = torch.empty(size, dtype=torch.int32)
-            buffer = SimpleNamespace(cpu=host, gpu=torch.empty_like(host))
-            buffer.copy_to_gpu = copy_to_gpu.__get__(buffer)
-            return buffer
-
-        builder.shardq_gather_indices = cpu_buffer(common.num_actual_tokens)
-        builder.shardq_query_start_loc = cpu_buffer(common.num_reqs + 1)
     chunk = _applied_function(
         file,
         "build_prefill_chunk_metadata",
@@ -375,6 +426,17 @@ def test_indexer_build_passes_original_causal_positions(
         _BUILD_PREFILL_CHUNK_METADATA_KERNEL=launch,
     )
     old_row_policy = Mock(return_value=None)
+
+    def upload_to_cpu(tensor, device):
+        return torch.as_tensor(tensor, device=device)
+
+    upload = _applied_function(
+        file,
+        "upload_shardq_indices",
+        np=np,
+        torch=torch,
+        async_tensor_h2d=upload_to_cpu,
+    )
     build = _applied_function(
         file,
         "build",
@@ -384,6 +446,8 @@ def test_indexer_build_passes_original_causal_positions(
         split_decodes_and_prefills=split_decodes_and_prefills,
         build_shardq_split=shardq.build_shardq_split,
         build_prefill_chunk_metadata=chunk,
+        upload_shardq_indices=upload,
+        async_tensor_h2d=upload_to_cpu,
         DeepseekV32IndexerPrefillMetadata=lambda chunks, **kw: SimpleNamespace(
             chunks=chunks, **kw
         ),
@@ -479,7 +543,10 @@ def test_owner_positions_and_compact_topk(decodes, rank, monkeypatch):
     )
     config = SimpleNamespace(
         speculative_config=None,
-        attention_config=SimpleNamespace(sparse_mla_shard_q_min_tokens=1024),
+        compilation_config=None,
+        attention_config=SimpleNamespace(
+            sparse_mla_shard_q_min_tokens=1024, hisparse_config=None
+        ),
         model_config=SimpleNamespace(hf_text_config=SimpleNamespace(index_topk=2048)),
     )
     monkeypatch.setattr(
@@ -508,10 +575,9 @@ def test_owner_positions_and_compact_topk(decodes, rank, monkeypatch):
         np=np,
         replace=replace,
         ShardQMetadata=common.ShardQMetadata,
-        build_shardq_split=common.build_shardq_split,
         async_tensor_h2d=torch.as_tensor,
     )
-    plan = make_plan(metadata, config, batch, "cpu")
+    plan = make_plan(split, batch, "cpu")
     owner = plan.attn_metadata
     assert owner.num_decode_tokens == 0 and owner.topk_start == decodes
     assert torch.equal(owner.req_id_per_token, reqs)
@@ -805,6 +871,7 @@ def test_shardq_model_eligibility(device, is_v32, is_mtp, preferred, expected):
 @pytest.mark.parametrize("requested", [False, True])
 def test_shardq_respects_attention_config(requested):
     config = SimpleNamespace(
+        kv_transfer_config=None,
         attention_config=SimpleNamespace(
             sparse_mla_shard_q=requested, hisparse_config=None
         ),
@@ -1003,6 +1070,22 @@ def _pp_rank_transfer(rank, rendezvous, tp_size):
         )
         copy = _applied_function("model_executor/models/utils.py", "copy_pp_buffers")
         receive_block = _mrv2_receive_block()
+        handler = SimpleNamespace(sequence_parallel=set(), relay_positions=False)
+        for method in (
+            "copy_received",
+            "receive_positions",
+            "intermediate_tensor_inputs",
+            "prepare_intermediate_tensors",
+        ):
+            function = _applied_function(
+                "v1/worker/gpu/pp_utils.py",
+                method,
+                owner="PPHandler",
+                get_tp_group=lambda: tp,
+                cdiv=lambda rows, size: (rows + size - 1) // size,
+                IntermediateTensors=IntermediateTensors,
+            )
+            setattr(handler, method, function.__get__(handler))
         balanced = tuple((owner, 2 * tp_size - 1 - owner) for owner in range(tp_size))
         ragged = (*balanced[:-1], (*balanced[-1], 2 * tp_size))
         for decodes, owners, padding in [
@@ -1084,12 +1167,14 @@ def _pp_rank_transfer(rank, rendezvous, tp_size):
             assert torch.equal(received["hidden_states"], base)
             assert torch.equal(received["topk_indices"], expected)
             staging = torch.full((wire_rows + 1, width), -77, dtype=torch.int32)
-            model_inputs = {}
+            model_inputs = {"positions": torch.arange(rows)}
             exec(
                 receive_block,
                 {
                     "self": SimpleNamespace(
                         is_first_pp_rank=False,
+                        model=object(),
+                        pp_handler=handler,
                         intermediate_tensors=IntermediateTensors(
                             {
                                 "topk_indices": staging,
@@ -1097,7 +1182,10 @@ def _pp_rank_transfer(rank, rendezvous, tp_size):
                             }
                         ),
                     ),
-                    "input_batch": SimpleNamespace(num_tokens_after_padding=rows),
+                    "input_batch": SimpleNamespace(
+                        num_tokens=rows, num_tokens_after_padding=rows
+                    ),
+                    "requires_raw_input_tokens": lambda model: False,
                     "model_inputs": model_inputs,
                     "dummy_run": False,
                     "intermediate_tensors": IntermediateTensors(received),

@@ -5,22 +5,22 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu_worker.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/gpu_worker.py.patch
 ---
- vllm/v1/worker/gpu_worker.py | 136 +++++++++++++++++++++++++++++++++--
- 1 file changed, 129 insertions(+), 7 deletions(-)
+ vllm/v1/worker/gpu_worker.py | 109 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 106 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index 04feb5da02..f6d7af6e27 100644
+index e3544e3e09..8a18b0420a 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
-@@ -4,6 +4,7 @@
- 
+@@ -5,6 +5,7 @@
+ import copy
  import gc
  import os
 +import re
  import time
- from collections.abc import Callable
- from contextlib import AbstractContextManager, contextmanager, nullcontext
-@@ -114,6 +115,88 @@ from .utils import request_memory
+ from collections.abc import Iterable
+ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+@@ -155,6 +156,88 @@ from .utils import request_memory
  logger = init_logger(__name__)
  
  
@@ -106,10 +106,10 @@ index 04feb5da02..f6d7af6e27 100644
 +        set_settings(restore_conf)
 +
 +
- def _num_workspace_lanes(vllm_config: VllmConfig, use_v2_model_runner: bool) -> int:
-     spec_config = vllm_config.speculative_config
-     return (
-@@ -408,6 +491,8 @@ class Worker(WorkerBase):
+ def _bound_model_loader(model_runner: "GPUModelRunner") -> BaseModelLoader | None:
+     """The loader that loaded the runner's model, if it recorded itself."""
+     return get_bound_model_loader(getattr(model_runner, "model", None))
+@@ -451,6 +534,8 @@ class Worker(WorkerBase):
          """Limit CUDA/ROCm allocator splitting, restoring settings on exit."""
          if (
              not current_platform.is_cuda_alike()
@@ -118,7 +118,7 @@ index 04feb5da02..f6d7af6e27 100644
              or torch.cuda.memory.get_allocator_backend() != "native"
          ):
              yield
-@@ -434,7 +519,7 @@ class Worker(WorkerBase):
+@@ -477,7 +562,7 @@ class Worker(WorkerBase):
  
      @instrument(span_name="Init device")
      def init_device(self):
@@ -127,21 +127,9 @@ index 04feb5da02..f6d7af6e27 100644
              # This env var set by Ray causes exceptions with graph building.
              os.environ.pop("NCCL_ASYNC_ERROR_HANDLING", None)
              parallel_config = self.parallel_config
-@@ -701,7 +786,10 @@ class Worker(WorkerBase):
-         if (
-             current_platform.is_cuda_alike() or current_platform.is_xpu()
-         ) and self.vllm_config.compilation_config.cudagraph_mode != CUDAGraphMode.NONE:
--            cudagraph_memory_estimate = self.model_runner.profile_cudagraph_memory()
-+            with _musa_ordinary_segments():
-+                cudagraph_memory_estimate = (
-+                    self.model_runner.profile_cudagraph_memory()
-+                )
- 
-         # Respect the opt-in flag as originally designed.
-         cudagraph_memory_estimate_applied = (
-@@ -742,6 +830,23 @@ class Worker(WorkerBase):
+@@ -884,6 +969,23 @@ class Worker(WorkerBase):
              - profile_result.non_kv_cache_memory
-             - cudagraph_memory_estimate_applied
+             - cudagraph_memory_estimate
          )
 +        if current_platform.is_musa():
 +            from vllm_musa.optimization_contract.policy import (
@@ -163,32 +151,7 @@ index 04feb5da02..f6d7af6e27 100644
  
          unrequested_memory = self.init_snapshot.free_memory - self.requested_memory
          logger.debug(
-@@ -952,14 +1057,31 @@ class Worker(WorkerBase):
-         if self.use_v2_model_runner:  # noqa: SIM102
-             if self.vllm_config.kernel_config.enable_jit_warmup:
-                 # A workspace resize after capture frees what the graphs point at.
--                warmup_kernels(
--                    self.model_runner, self.execute_model, self.sample_tokens
--                )
-+                skip_musa_v2_warmup = False
-+                if self.device_config.device_type == "musa":
-+                    from vllm_musa.optimization_contract.policy import (
-+                        should_skip_v2_kernel_warmup,
-+                    )
-+
-+                    skip_musa_v2_warmup = should_skip_v2_kernel_warmup(
-+                        self.vllm_config
-+                    )
-+                if skip_musa_v2_warmup:
-+                    logger.warning_once(
-+                        "Skipping v2 dummy-decode kernel warmup on MUSA"
-+                    )
-+                elif os.environ.get("VLLM_SKIP_KERNEL_WARMUP") == "1":
-+                    logger.info_once("Skipping v2 warmup by VLLM_SKIP_KERNEL_WARMUP=1")
-+                else:
-+                    warmup_kernels(
-+                        self.model_runner, self.execute_model, self.sample_tokens
-+                    )
+@@ -1196,8 +1298,9 @@ class Worker(WorkerBase):
  
          cuda_graph_memory_bytes = 0
          if not self.model_config.enforce_eager:

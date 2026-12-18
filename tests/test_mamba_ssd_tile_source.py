@@ -50,11 +50,10 @@ def test_tile_selection_stays_shape_scoped():
     # the platform guard: the pruning and the widened key are for MUSA Triton 3.2
     # only, and every other stack keeps the upstream autotune key and search
     assert "if not is_musa_triton_32():" in body
-    assert (
-        '"key": ["chunk_size", "hdim", "dstate", "nheads_ngroups_ratio", "IS_CAUSAL"]'
-        in body
-    )
-    assert 'return {"key": ["chunk_size", "hdim", "dstate", "IS_CAUSAL"]}' in body
+    common = '"chunk_size", "hdim", "dstate"'
+    flags = '"IS_CAUSAL", "USE_TD"'
+    assert f'"key": [{common}, "nheads_ngroups_ratio", {flags}]' in body
+    assert f'return {{"key": [{common}, {flags}]}}' in body
     # the gate itself must stay, and so must the wiring that installs it
     assert "prune_configs_by" in body
     assert "**_ssd_autotune_kwargs()," in body

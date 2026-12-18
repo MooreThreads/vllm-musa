@@ -9,10 +9,10 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa.py.patch
  1 file changed, 16 insertions(+)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa.py b/vllm/models/qwen4_exp/nvidia/ops/qsa.py
-index 401048e02c..7cd87e6937 100644
+index 725527ac0b..81d35cdb9e 100644
 --- a/vllm/models/qwen4_exp/nvidia/ops/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa.py
-@@ -588,6 +588,10 @@ def _select_config(
+@@ -707,6 +707,10 @@ def _select_config(
      num_tiles = triton.cdiv(num_columns, BLOCK_N)
      # Never more splits than tiles, never empty.
      num_splits = min(target_splits, num_tiles)
@@ -23,8 +23,8 @@ index 401048e02c..7cd87e6937 100644
      return BLOCK_N, num_warps, num_tiles, num_splits
  
  
-@@ -669,6 +673,12 @@ def qsa_sparse_paged_attention(
- 
+@@ -871,6 +875,12 @@ def _qsa_sparse_paged_splitk(
+     is_fp8 = k_cache.dtype != torch.bfloat16
      group_size = q.shape[1] // k_cache.shape[2]
      block_m = triton.next_power_of_2(group_size)
 +    # MUSA Triton lowers BLOCK_M == 8 to mthreads_wmma, whose slice-layout
@@ -33,10 +33,10 @@ index 401048e02c..7cd87e6937 100644
 +    # padded rows stay masked, so results are unchanged.
 +    if block_m == 8:
 +        block_m = 16
-     selection_width = logical_indices.shape[1] - 1  # trailing column is the count
-     block_n, partial_warps, num_tiles, num_splits = _select_config(
-         q.shape[0], k_cache.shape[2], use_prefill_config, selection_width, is_fp8
-@@ -774,6 +784,12 @@ def warmup_qsa_sparse_paged_attention(
+     physical_indices = valid_counts is not None
+     if valid_counts is None:
+         assert positions is not None
+@@ -1013,6 +1023,12 @@ def warmup_qsa_sparse_paged_attention(
      num_kv_heads = key_cache.shape[2]
      group_size = num_query_heads // num_kv_heads
      block_m = triton.next_power_of_2(group_size)

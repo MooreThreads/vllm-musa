@@ -10,10 +10,10 @@ Musa-Series: 01-components/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.p
  1 file changed, 80 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py b/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
-index 237dd33b52..680f578b15 100644
+index 9706ba01f2..9e02db8e10 100644
 --- a/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
 +++ b/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
-@@ -35,8 +35,49 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
+@@ -44,8 +44,49 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
      ]
  
  
@@ -65,22 +65,22 @@ index 237dd33b52..680f578b15 100644
          [
              # =================================================================
              # Higher warp count configs for better latency hiding
-@@ -164,8 +205,21 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
+@@ -173,8 +214,21 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
                  num_warps=2,
              ),
          ]
 -    ),
--    key=["chunk_size", "hdim", "dstate", "IS_CAUSAL"],
+-    key=["chunk_size", "hdim", "dstate", "IS_CAUSAL", "USE_TD"],
 +    )
 +
 +
 +def _ssd_autotune_kwargs():
 +    if is_musa_triton_32():
 +        return {
-+            "key": ["chunk_size", "hdim", "dstate", "nheads_ngroups_ratio", "IS_CAUSAL"],
++            "key": ["chunk_size", "hdim", "dstate", "nheads_ngroups_ratio", "IS_CAUSAL", "USE_TD"],
 +            "prune_configs_by": {"early_config_prune": _musa_ssd_early_config_prune},
 +        }
-+    return {"key": ["chunk_size", "hdim", "dstate", "IS_CAUSAL"]}
++    return {"key": ["chunk_size", "hdim", "dstate", "IS_CAUSAL", "USE_TD"]}
 +
 +
 +@triton.autotune(
@@ -89,7 +89,7 @@ index 237dd33b52..680f578b15 100644
  )
  @triton.jit
  def _chunk_scan_fwd_kernel(
-@@ -222,6 +276,7 @@ def _chunk_scan_fwd_kernel(
+@@ -231,6 +285,7 @@ def _chunk_scan_fwd_kernel(
      stride_D_head: tl.constexpr,
      # Meta-parameters
      IS_CAUSAL: tl.constexpr,
@@ -97,7 +97,7 @@ index 237dd33b52..680f578b15 100644
      HAS_D: tl.constexpr,
      D_HAS_HDIM: tl.constexpr,
      HAS_Z: tl.constexpr,
-@@ -321,7 +376,11 @@ def _chunk_scan_fwd_kernel(
+@@ -363,7 +418,11 @@ def _chunk_scan_fwd_kernel(
              )
              prev_states = prev_states.to(C_ptr.dtype.element_ty)
  
@@ -110,7 +110,7 @@ index 237dd33b52..680f578b15 100644
  
      else:
          prev_states_ptrs = (
-@@ -348,7 +407,10 @@ def _chunk_scan_fwd_kernel(
+@@ -390,7 +449,10 @@ def _chunk_scan_fwd_kernel(
                      other=0.0,
                  )
                  prev_states = prev_states.to(C_ptr.dtype.element_ty)
@@ -122,7 +122,7 @@ index 237dd33b52..680f578b15 100644
              C_ptrs += BLOCK_SIZE_K
              prev_states_ptrs += BLOCK_SIZE_K
          acc *= scale_m[:, None]
-@@ -488,6 +550,16 @@ def _chunk_scan_fwd(
+@@ -598,6 +660,16 @@ def _chunk_scan_fwd(
          else (0, 0, 0, 0)
      )
  
@@ -136,10 +136,10 @@ index 237dd33b52..680f578b15 100644
 +    # Keep the BF16 dot lowering scoped to the affected MUSA Triton stack.
 +    is_musa = is_musa_triton_32()
 +
-     _chunk_scan_fwd_kernel[grid](
-         cb_ptr=cb,
-         x_ptr=x,
-@@ -499,7 +571,7 @@ def _chunk_scan_fwd(
+     launch_autotuned(
+         _chunk_scan_fwd_kernel,
+         grid,
+@@ -611,7 +683,7 @@ def _chunk_scan_fwd(
          C_ptr=C,
          states_ptr=states,
          D_ptr=D,
@@ -148,7 +148,7 @@ index 237dd33b52..680f578b15 100644
          cu_chunk_seqlens_ptr=cu_chunk_seqlens,
          chunk_size=chunk_size,
          hdim=headdim,
-@@ -538,6 +610,7 @@ def _chunk_scan_fwd(
+@@ -650,6 +722,7 @@ def _chunk_scan_fwd(
          stride_init_states_dstate=initial_states_strides[3],
          stride_D_head=D.stride(0) if D is not None else 0,
          IS_CAUSAL=True,

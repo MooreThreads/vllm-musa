@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/config/kernel.py
 
 Musa-Series: 01-components/vllm/config/kernel.py.patch
 ---
- vllm/config/kernel.py | 12 +++++++++++-
- 1 file changed, 11 insertions(+), 1 deletion(-)
+ vllm/config/kernel.py | 9 +++++++++
+ 1 file changed, 9 insertions(+)
 
 diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
-index fa3ecf5df9..a61c7a61e0 100644
+index 918035bdc8..f426198ea3 100644
 --- a/vllm/config/kernel.py
 +++ b/vllm/config/kernel.py
-@@ -32,6 +32,7 @@ class IrOpPriorityConfig:
+@@ -37,6 +37,7 @@ class IrOpPriorityConfig:
      """Priority list for vllm.ir.ops.rms_norm"""
  
      fused_add_rms_norm: list[str] = Field(default_factory=list)
@@ -20,10 +20,10 @@ index fa3ecf5df9..a61c7a61e0 100644
      """Priority list for vllm.ir.ops.fused_add_rms_norm"""
  
      gelu_and_mul_sparse: list[str] = Field(default_factory=list)
-@@ -330,12 +331,21 @@ class KernelConfig:
-                    running QDQ on activations.
+@@ -513,6 +514,14 @@ class KernelConfig:
+     BF16 decode uses PrimTS for MTP=3/Q=4 batches with at least 32 requests,
+     using the padded batch size for full CUDA graphs.
      """
- 
 +    enable_moe_per_expert_gemm: bool = True
 +    """Allow MATE per-expert GEMM for eligible MUSA FP8 MoE prefills."""
 +
@@ -32,14 +32,6 @@ index fa3ecf5df9..a61c7a61e0 100644
 +
 +    enable_moe_masked_fp8_row_split: bool = True
 +    """Split masked FP8 activation quantization by row for MUSA DeepEP low latency."""
-+
-     sparse_indexer_topk_backend: SparseIndexerTopkBackend = "auto"
-     """Backend for the DSA sparse indexer decode top-k kernel. Available options:
  
-     - "auto": The pre-existing chain (cooperative -> persistent -> per_row);
-       the other backends are opt-in
--    - "deep_select": Use DeepSelect kernels (SM100a/SM103a only)
-+    - "deep_select": Use DeepSelect kernels (CUDA SM100a/SM103a or MUSA mp_31)
-     - "cooperative": Use vLLM's cooperative_topk kernel
-     - "persistent": Use vLLM's persistent_topk kernel
-     - "per_row": Use vLLM's top_k_per_row_decode kernel
+     sparse_indexer_topk_backend: SparseIndexerTopkBackend = "auto"
+     """Backend for the DSA sparse indexer top-k kernel. Available options:

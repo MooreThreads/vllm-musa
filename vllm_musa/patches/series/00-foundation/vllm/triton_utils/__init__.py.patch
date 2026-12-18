@@ -9,10 +9,10 @@ Musa-Series: 00-foundation/vllm/triton_utils/__init__.py.patch
  1 file changed, 13 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/triton_utils/__init__.py b/vllm/triton_utils/__init__.py
-index 5c9006c05c..64f7f5932c 100644
+index 20eb7fb587..478e1e32f3 100644
 --- a/vllm/triton_utils/__init__.py
 +++ b/vllm/triton_utils/__init__.py
-@@ -12,9 +12,19 @@ if TYPE_CHECKING or HAS_TRITON:
+@@ -13,9 +13,19 @@ if TYPE_CHECKING or HAS_TRITON:
      import triton
      import triton.language as tl
      import triton.language.extra.libdevice as tldevice

@@ -99,6 +99,13 @@ def test_series_readme_count_matches_disk() -> None:
     assert int(upstream.group(1)) == upstream_disk
 
 
+def test_object_patch_readme_matches_disk() -> None:
+    readme = (PATCHES / "README.md").read_text(encoding="utf-8")
+    documented = re.findall(r"^\| `([^`]+\.patch\.py)` \|", readme, re.MULTILINE)
+    on_disk = sorted(path.name for path in PATCHES.glob("*.patch.py"))
+    assert sorted(documented) == on_disk
+
+
 def test_object_patches_have_cat6_entries(m):
     """Every patches/*.patch.py object patch has a cat-6 manifest entry."""
     on_disk = {p.name for p in PATCHES.glob("*.patch.py")}

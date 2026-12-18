@@ -226,6 +226,7 @@ def test_register_graph_buffers_populates_persistent_rank_data(monkeypatch):
         custom_ar.torch,
         "musa",
         SimpleNamespace(synchronize=lambda device: None),
+        raising=False,
     )
 
     inputs = list(impl._pending_graph_inputs)

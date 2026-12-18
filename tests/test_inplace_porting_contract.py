@@ -159,13 +159,13 @@ def _dockerfile_run_commands(dockerfile: str) -> list[str]:
     return commands
 
 
-def test_musa_image_caps_huggingface_hub():
+def test_musa_image_uses_upstream_huggingface_hub_floor():
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
     setup = (ROOT / "setup.py").read_text()
     verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
     pinned = (ROOT / "requirements" / "common.txt").read_text()
-    assert "huggingface_hub>=1.31.0,<2.0" in pinned, "the pin belongs in requirements/"
-    assert "huggingface_hub>=1.31.0" not in dockerfile, (
+    assert "huggingface_hub>=2.6.0" in pinned.splitlines()
+    assert not re.search(r"huggingface[-_]hub\s*[<>=]", dockerfile), (
         "no version belongs in the Dockerfile"
     )
     assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
@@ -192,7 +192,7 @@ def test_musa_image_runtime_dependency_contract():
     runtime_requirements = (
         (ROOT / "requirements" / "vllm_runtime_transitive.txt").read_text().splitlines()
     )
-    assert "mcp>=2,<3" in runtime_requirements
+    assert "mcp>=2.2.0,<3" in runtime_requirements
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
     verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
 

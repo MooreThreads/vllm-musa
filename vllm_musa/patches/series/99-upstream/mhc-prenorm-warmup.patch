@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Fri, 18 Dec 2026 16:12:01 +0800
+Subject: [PATCH] MUSA: adapt MHC prenorm GEMM warmup shapes
+
+Musa-Series: 99-upstream/mhc-prenorm-warmup.patch
+---
+ vllm/model_executor/kernels/mhc/warmup.py | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/model_executor/kernels/mhc/warmup.py b/vllm/model_executor/kernels/mhc/warmup.py
+index 8f076582fb..2632871e2b 100644
+--- a/vllm/model_executor/kernels/mhc/warmup.py
++++ b/vllm/model_executor/kernels/mhc/warmup.py
+@@ -141,8 +141,12 @@ class HCPrenormGemmKernel(VllmJitKernel["HCPrenormGemmKernel.CompileKey"]):
+         device = current_platform.device_type
+         x = torch.zeros((num_tokens, k), device=device, dtype=torch.bfloat16)
+         fn = torch.zeros((n, k), device=device, dtype=torch.float32)
+-        out = torch.empty((splits, num_tokens, n), device=device, dtype=torch.float32)
+-        sqr_sum = torch.empty((splits, num_tokens), device=device, dtype=torch.float32)
++        if splits == 1:
++            out = torch.empty((num_tokens, n), device=device, dtype=torch.float32)
++            sqr_sum = torch.empty((num_tokens,), device=device, dtype=torch.float32)
++        else:
++            out = torch.empty((splits, num_tokens, n), device=device, dtype=torch.float32)
++            sqr_sum = torch.empty((splits, num_tokens), device=device, dtype=torch.float32)
+         tf32_hc_prenorm_gemm(x, fn, out, sqr_sum, splits)
+         self._compiled_cache[compile_key] = True
+ 

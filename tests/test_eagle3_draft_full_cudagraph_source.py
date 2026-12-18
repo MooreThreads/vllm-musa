@@ -6,46 +6,36 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests._series_test_utils import patch_section
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERIES_DIR = REPO_ROOT / "vllm_musa" / "patches" / "series"
-PATCH_0026 = SERIES_DIR / "00-foundation/vllm/v1/cudagraph_dispatcher.py.patch"
-PATCH_0028 = SERIES_DIR / "01-components/vllm/v1/sample/rejection_sampler.py.patch"
-PATCH_0030 = SERIES_DIR / "01-components/vllm/v1/spec_decode/llm_base_proposer.py.patch"
-PATCH_0035 = (
+GPU = REPO_ROOT / "third_party/vllm/vllm/v1/worker/gpu"
+DEFAULT_STATE = (
     SERIES_DIR / "00-foundation/vllm/v1/worker/gpu/model_states/default.py.patch"
 )
 
 
 def test_eagle3_draft_full_cudagraph_patch_contracts() -> None:
-    p26 = PATCH_0026.read_text(encoding="utf-8")
-    assert "if self.for_draft_model and cudagraph_mode.has_full_cudagraphs():" in p26
-    assert "for key_set in self.cudagraph_keys.values():" in p26
-
-    p28 = patch_section(
-        PATCH_0028.read_text(encoding="utf-8"),
-        "vllm/v1/sample/rejection_sampler.py",
-    )
-    assert "if synthetic_conditional_rates is None:" not in p28
-
-    p30 = PATCH_0030.read_text(encoding="utf-8")
-    assert "VLLM_MUSA_DRAFT_FULL_WRAP" in p30
-    assert "self.model.concrete_cudagraph_entries.get(batch_desc)" in p30
-    assert "existing_entry is not None and existing_entry.cudagraph is not None" in p30
-
-    p35 = PATCH_0035.read_text(encoding="utf-8")
-    assert "vllm/v1/worker/gpu/model_states/default.py" in p35
-    assert "input_batch.prefill_runs_as_decode_np is not None" in p35
-    assert "input_batch.num_reqs < num_reqs" in p35
+    directory = GPU / "spec_decode/autoregressive"
+    speculator = (directory / "speculator.py").read_text()
+    assert "if cudagraph_mode.decode_mode() == CUDAGraphMode.FULL" in speculator
+    assert "self.decode_cudagraph_manager.capture(" in speculator
+    assert "self.decode_cudagraph_manager.run_fullgraph(batch_desc)" in speculator
+    manager = (directory / "cudagraph_utils.py").read_text()
+    assert "attn_metadata, slot_mappings = prepare_inputs_to_capture(" in manager
+    assert "full_cudagraph=desc.cg_mode == CUDAGraphMode.FULL" in manager
+    assert "super().capture(create_forward_fn, progress_bar_desc)" in manager
 
 
 def test_spec_decode_oot_padding_and_warmup_hook_contracts() -> None:
     flash_attn_src = (
         REPO_ROOT / "vllm_musa" / "v1" / "attention" / "backends" / "flash_attn.py"
     ).read_text(encoding="utf-8")
-    utils_src = (REPO_ROOT / "vllm_musa" / "v1" / "spec_decode" / "utils.py").read_text(
-        encoding="utf-8"
+    state = DEFAULT_STATE.read_text()
+    assert "input_batch.prefill_runs_as_decode_np is not None" in state
+    assert "input_batch.num_reqs < num_reqs" in state
+    assert (
+        "is_prefilling[: input_batch.num_reqs] = torch.from_numpy(is_prefilling_np)"
+        in state
     )
     assert "padded_is_prefilling = torch.zeros(" in flash_attn_src
-    assert "dispatcher.kernel = eagle_prepare_next_token_padded_kernel" in utils_src
+    assert "kernel_warmup(self)" in (GPU.parent / "gpu_worker.py").read_text()

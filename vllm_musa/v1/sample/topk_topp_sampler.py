@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 import torch
 import vllm.v1.sample.ops.topk_topp_sampler as vllm_topk_topp_sampler
-import vllm.v1.sample.sampler as vllm_sample_sampler
 import vllm.v1.worker.gpu.sample.sampler as vllm_worker_sampler
 import vllm.v1.worker.gpu.sample.states as vllm_worker_states
 from vllm.config.model import LogprobsMode
@@ -28,6 +27,7 @@ from vllm_musa.optimization_contract import (
 )
 
 logger = logging.getLogger(__name__)
+_upstream_apply_top_k_top_p = vllm_topk_topp_sampler.apply_top_k_top_p
 
 _SAMPLING_EPS = 1e-5
 _MUSA_QWEN_SAMPLER_VOCAB_SIZES = frozenset((151936, 152064, 248320))
@@ -364,7 +364,7 @@ def _apply_top_k_top_p(
         and logits.shape[0] >= 8
         and not current_platform.is_musa()
     ):
-        return vllm_topk_topp_sampler.apply_top_k_top_p_triton(logits, k, p)
+        return _upstream_apply_top_k_top_p(logits, k, p)
 
     return vllm_topk_topp_sampler.apply_top_k_top_p_pytorch(logits, k, p)
 
@@ -397,25 +397,6 @@ def forward_musa(
         return self.forward_native(logits, generators, k, p)
 
     return sample_from_logits(logits, k, p, min_p), None
-
-
-def _topk_topp_sampler_init(
-    self: Any,
-    logprobs_mode: LogprobsMode = "raw_logprobs",
-    use_fp64_gumbel: bool = False,
-):
-    original_init = vllm_topk_topp_sampler.TopKTopPSampler._musa_original_init
-    original_init(self, logprobs_mode, use_fp64_gumbel)
-    self._musa_optimization_contract = resolve_optimization_contract()
-    if (
-        logprobs_mode not in ("processed_logits", "processed_logprobs")
-        and current_platform.is_musa()
-    ):
-        vllm_topk_topp_sampler.logger.info_once(
-            "Using MUSA native ops for top-p/top-k/min-p sampling.",
-            scope="global",
-        )
-        self.forward = self.forward_musa
 
 
 def is_min_p_logits_processor(processor: Any) -> bool:
@@ -1147,55 +1128,12 @@ def _sample(
         return random_sampled, processed_logprobs
 
     sampled = torch.where(
-        sampling_metadata.temperature < vllm_sample_sampler._SAMPLING_EPS,
+        sampling_metadata.temperature < _SAMPLING_EPS,
         greedy_sampled,
         random_sampled,
         out=greedy_sampled,
     )
     return sampled, processed_logprobs
-
-
-def _sampler_forward(
-    self: Any,
-    logits: torch.Tensor,
-    sampling_metadata: Any,
-    predict_bonus_token: bool = False,
-    logprobs_mode_override: LogprobsMode | None = None,
-) -> Any:
-    original_forward = vllm_sample_sampler.Sampler._musa_original_forward
-    if logprobs_mode_override is None and can_use_qwen_legacy_unfiltered_gumbel(
-        logits,
-        sampling_metadata,
-        self.logprobs_mode,
-        predict_bonus_token,
-        self.use_fp64_gumbel,
-        prefers_optimization(self, OptimizationFeature.QWEN_LEGACY_GUMBEL),
-        sampler=self,
-    ):
-        sampled = sample_qwen_legacy_unfiltered_gumbel(self, logits)
-        if sampled is not None:
-            vllm_topk_topp_sampler.logger.info_once(
-                "Using the gated MUSA legacy-runner unfiltered Gumbel sampler "
-                "for Qwen requests.",
-                scope="global",
-            )
-            return vllm_sample_sampler.SamplerOutput(
-                sampled_token_ids=sampled.to(torch.int32).unsqueeze(-1),
-                logprobs_tensors=None,
-            )
-    if logprobs_mode_override is None:
-        return original_forward(
-            self, logits, sampling_metadata, predict_bonus_token, logprobs_mode_override
-        )
-
-    original_logprobs_mode = self.logprobs_mode
-    self.logprobs_mode = logprobs_mode_override
-    try:
-        return original_forward(
-            self, logits, sampling_metadata, predict_bonus_token, logprobs_mode_override
-        )
-    finally:
-        self.logprobs_mode = original_logprobs_mode
 
 
 def has_worker_user_seed(sampling_states: Any, idx_mapping_np: np.ndarray) -> bool:
@@ -1556,18 +1494,18 @@ def sample_worker_logits_qwen_v2_unfiltered_gumbel(
     return sampled, logits
 
 
-def _sampling_states_init(self: Any, max_num_reqs: int, vocab_size: int):
+def _sampling_states_init(
+    self: Any, max_num_reqs: int, vocab_size: int, speculative_config: Any = None
+):
     original_init = vllm_worker_states.SamplingStates._musa_original_init
-    original_init(self, max_num_reqs, vocab_size)
-    self.has_user_seed = np.zeros(self.max_num_reqs, dtype=np.bool_)
+    original_init(self, max_num_reqs, vocab_size, speculative_config)
+    self.has_user_seed = self.seeds_set
     self.musa_generators = {}
 
 
 def _sampling_states_add_request(self: Any, req_idx: int, sampling_params: Any) -> bool:
     original_add_request = vllm_worker_states.SamplingStates._musa_original_add_request
     needs_processing = original_add_request(self, req_idx, sampling_params)
-    seed = sampling_params.seed
-    self.has_user_seed[req_idx] = seed is not None
     # Evict any cached fallback generator on slot reuse; batched stateless
     # Gumbel reads ``self.seeds.gpu`` directly and only the multinomial
     # fallback lazily materializes a ``torch.Generator`` if reached.
@@ -1796,24 +1734,9 @@ def _worker_sample(
 
 
 def install_hooks() -> None:
-    topk_cls = vllm_topk_topp_sampler.TopKTopPSampler
-    if not getattr(topk_cls, "_musa_sampling_hooks_installed", False):
-        topk_cls._musa_original_init = topk_cls.__init__
-        topk_cls.__init__ = _topk_topp_sampler_init
-        topk_cls.forward_musa = forward_musa
-        topk_cls._musa_sampling_hooks_installed = True
-
     vllm_topk_topp_sampler.apply_top_k_top_p = _apply_top_k_top_p
     vllm_worker_states.apply_top_k_top_p = _apply_top_k_top_p
     vllm_worker_sampler.apply_top_k_top_p = _apply_top_k_top_p
-
-    sample_cls = vllm_sample_sampler.Sampler
-    if not getattr(sample_cls, "_musa_sampling_hooks_installed", False):
-        sample_cls._musa_original_sample = sample_cls.sample
-        sample_cls._musa_original_forward = sample_cls.forward
-        sample_cls.forward = _sampler_forward
-        sample_cls.sample = _sample
-        sample_cls._musa_sampling_hooks_installed = True
 
     states_cls = vllm_worker_states.SamplingStates
     if not getattr(states_cls, "_musa_sampling_hooks_installed", False):

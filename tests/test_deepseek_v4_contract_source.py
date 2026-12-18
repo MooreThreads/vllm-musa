@@ -90,13 +90,15 @@ def test_mtp_sparse_prefill_fixes_are_bound_at_the_dsv4_owner() -> None:
     assert "available_kv_cache_memory_bytes - sparse_prefill_reserve" in patch
     assert "current_platform.is_musa()" in patch
 
-    queue_fence = _source(
-        "vllm_musa/patches/series/00-foundation/vllm/v1/worker/gpu_model_runner.py.patch"
+    runner = _source(
+        "vllm_musa/patches/series/00-foundation/vllm/v1/worker/gpu/model_runner.py.patch"
     )
-    assert "async_prefill_queue_fence_fn" in queue_fence
-    assert "scheduled_spec_decode_tokens" not in queue_fence
-    assert "torch.musa.synchronize()" in queue_fence
-    assert "_musa_async_prefill_queue_fence" in queue_fence
+    assert "async_prefill_queue_fence_fn" not in runner
+    assert "torch.musa.synchronize()" not in runner
+    contract = _source("vllm_musa/optimization_contract/deepseek_v4.py")
+    assert (
+        "if execution.async_scheduling and not execution.v2_model_runner:" in contract
+    )
     policy = _source("vllm_musa/optimization_contract/policy.py")
     assert "deepseek_v4_mtp_prefill_step_requires_sync" in policy
     assert "extra_kv_cache_headroom_reserve_bytes" in policy
