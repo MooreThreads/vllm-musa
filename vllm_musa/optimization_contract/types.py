@@ -145,6 +145,7 @@ class ExecutionSignature:
     enable_dbo: bool = False
     v2_model_runner: bool = True
     prefill_context_parallel_size: int = 1
+    mega_mhc_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)

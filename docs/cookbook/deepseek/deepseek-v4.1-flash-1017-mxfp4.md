@@ -101,10 +101,10 @@ and add or replace these options in **DSpark Adaptive-5**:
 Look for `MATE MegaMoE executed` and `MATE MegaGate executed` in the worker logs.
 
 MegaMHC is independent of `moe_backend` and disabled by default. To enable it,
-set `MEGA_MHC_ENABLED = True` in `vllm_musa/optimization_contract/mega.py`
-before starting the workers. Eligible MXFP4 delayed post/pre operations with
-at least 257 **local** tokens log `MATE MegaMHC executed`. Smaller batches and
-DSpark auxiliary capture use the existing mHC path.
+add `--additional-config '{"musa_enable_mega_mhc":true}'` before starting the
+workers. Eligible MXFP4 delayed post/pre operations with at least 257
+**local** tokens log `MATE MegaMHC executed`. Smaller batches and DSpark
+auxiliary capture use the existing mHC path.
 
 ### DSpark Fixed-4
 

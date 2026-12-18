@@ -600,10 +600,8 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
 
 def use_mega_mhc(vllm_config: Any, num_tokens: int | None) -> bool:
     return (
-        mega.MEGA_MHC_ENABLED
-        and (num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS)
-        and prefers_feature(vllm_config, mega.MEGA_MHC)
-    )
+        num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS
+    ) and prefers_feature(vllm_config, mega.MEGA_MHC)
 
 
 def musa_forward_context(vllm_config: Any, num_tokens: int | None) -> dict[str, bool]:

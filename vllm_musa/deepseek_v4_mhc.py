@@ -668,8 +668,6 @@ def _mhc_pre_delayed_big_fuse(
 
 
 def _mega_mhc_enabled() -> bool:
-    if not mega.MEGA_MHC_ENABLED:
-        return False
     from vllm.forward_context import get_forward_context, is_forward_context_available
 
     return (

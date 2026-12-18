@@ -178,7 +178,7 @@ def resolve_deepseek_v41_contract(
             preferred.add(OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128)
 
     if (
-        mega.MEGA_MHC_ENABLED
+        execution.mega_mhc_enabled
         and mxfp4
         and _matches_dense_block128_execution(execution)
         and not execution.enable_dbo

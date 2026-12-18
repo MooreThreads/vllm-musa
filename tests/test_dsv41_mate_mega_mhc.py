@@ -19,12 +19,12 @@ from .test_deepseek_v41_optimization_contract import (
 
 
 @pytest.mark.parametrize("backend", ["auto", "packed_fp8_moe", "deep_gemm_mega_moe"])
-def test_mega_mhc_is_independent_of_moe_backend(monkeypatch, backend):
+def test_mega_mhc_is_independent_of_moe_backend(backend):
     config = _v41_mxfp4_config(speculative_method="dspark")
     config.kernel_config = SimpleNamespace(moe_backend=backend)
-    assert not mega.MEGA_MHC_ENABLED
+    assert not mega.mega_mhc_enabled(config)
     assert policy.musa_forward_context(config, 4096) == {}
-    monkeypatch.setattr(mega, "MEGA_MHC_ENABLED", True)
+    config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
     assert policy.musa_forward_context(config, 256) == {}
     assert policy.musa_forward_context(config, 257) == {mega.MEGA_MHC.value: True}
     assert not policy.use_mega_mhc(_v41_flash_config(), 512)
@@ -36,9 +36,10 @@ def test_mega_mhc_is_independent_of_moe_backend(monkeypatch, backend):
 
 
 def _enable_mega_mhc(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mega, "MEGA_MHC_ENABLED", True)
+    config = _v41_mxfp4_config()
+    config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
     context = SimpleNamespace(
-        additional_kwargs=policy.musa_forward_context(_v41_mxfp4_config(), 512)
+        additional_kwargs=policy.musa_forward_context(config, 512)
     )
     monkeypatch.setitem(
         sys.modules,
@@ -400,7 +401,7 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
     )
     policy.run_musa_pre_input_prep_warmup(worker, [320])
     assert warmed == []
-    monkeypatch.setattr(mega, "MEGA_MHC_ENABLED", True)
+    worker.vllm_config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
     policy.run_musa_pre_input_prep_warmup(worker, [4, 5, 10, 20, 40, 80, 160, 320])
     # Capture sizes <= 256 are excluded by default; >= 257 and <= 1024 are warmed.
     assert warmed == [257, 320, 512, 1024]
