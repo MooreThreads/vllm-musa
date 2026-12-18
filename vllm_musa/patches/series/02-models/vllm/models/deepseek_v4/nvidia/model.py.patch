@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/model.py.patch
 ---
- vllm/models/deepseek_v4/nvidia/model.py | 223 +++++++++++++++++-------
- 1 file changed, 163 insertions(+), 60 deletions(-)
+ vllm/models/deepseek_v4/nvidia/model.py | 219 +++++++++++++++++-------
+ 1 file changed, 159 insertions(+), 60 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/model.py b/vllm/models/deepseek_v4/nvidia/model.py
-index ec7c06de3d..fcf2c3dab7 100644
+index ec7c06de3d..7a0fd36188 100644
 --- a/vllm/models/deepseek_v4/nvidia/model.py
 +++ b/vllm/models/deepseek_v4/nvidia/model.py
 @@ -174,6 +174,12 @@ class DeepseekV4MLP(nn.Module):
@@ -175,20 +175,32 @@ index ec7c06de3d..fcf2c3dab7 100644
              shared_x_sf = symm_buffer.shared_l1_acts_sf
              shared_block_m = deep_gemm.get_block_m_for_mega_moe(
                  get_ep_group().world_size,
-@@ -714,10 +748,19 @@ class DeepseekV4MoE(nn.Module):
+@@ -658,6 +692,19 @@ class DeepseekV4MegaMoEExperts(nn.Module):
+ DeepseekV4MegaMoEExperts.weight_loader.supports_moe_loading = True  # type: ignore[attr-defined]
+ 
+ 
++def _resolve_expert_dtype(config, quant_config) -> str:
++    """Resolve routed expert storage independently of dense weight precision."""
++    if quant_config is not None and quant_config.get_name() == "w4afp8":
++        return "int4"
++    expert_dtype = getattr(config, "expert_dtype", None)
++    resolved = getattr(quant_config, "expert_dtype", None)
++    if resolved in ("fp4", "fp8") and (
++        expert_dtype is None or (expert_dtype == "fp4" and resolved == "fp8")
++    ):
++        return resolved
++    return expert_dtype or "fp4"
++
++
+ class DeepseekV4MoE(nn.Module):
+     def __init__(
+         self,
+@@ -714,10 +761,11 @@ class DeepseekV4MoE(nn.Module):
              raise NotImplementedError(
                  "DeepSeek V4 MegaMoE requires normalized top-k probabilities."
              )
 -        if self.use_native_mega_moe and getattr(config, "expert_dtype", "fp4") != "fp4":
-+        resolved_expert_dtype = getattr(config, "expert_dtype", None)
-+        resolved_quant_dtype = getattr(quant_config, "expert_dtype", None)
-+        if resolved_quant_dtype in ("fp4", "fp8") and (
-+            resolved_expert_dtype is None
-+            or (resolved_expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
-+        ):
-+            resolved_expert_dtype = resolved_quant_dtype
-+        if resolved_expert_dtype is None:
-+            resolved_expert_dtype = "fp4"
++        resolved_expert_dtype = _resolve_expert_dtype(config, quant_config)
 +        if self.use_native_mega_moe and resolved_expert_dtype != "fp4":
              raise NotImplementedError(
                  "DeepSeek V4 MegaMoE only supports fp4 experts; got expert_dtype="
@@ -197,7 +209,7 @@ index ec7c06de3d..fcf2c3dab7 100644
                  f"{moe_backend} for this checkpoint."
              )
  
-@@ -773,6 +816,16 @@ class DeepseekV4MoE(nn.Module):
+@@ -773,6 +821,16 @@ class DeepseekV4MoE(nn.Module):
                  requires_grad=False,
              )
  
@@ -214,7 +226,7 @@ index ec7c06de3d..fcf2c3dab7 100644
          if config.n_shared_experts is None:
              self.shared_experts = None
          else:
-@@ -828,7 +881,8 @@ class DeepseekV4MoE(nn.Module):
+@@ -828,7 +886,8 @@ class DeepseekV4MoE(nn.Module):
          # tokens. TP=1 is also naturally replicated. With PP+TP the shared MLP
          # remains tensor-sharded, so retain the serial path.
          fuse_shared_experts = bool(
@@ -224,7 +236,7 @@ index ec7c06de3d..fcf2c3dab7 100644
              and not envs.VLLM_DISABLE_DSV4_MEGAMOE_SHARED_EXPERT_FUSION
              and (self.use_sequence_parallel or self.tp_size == 1)
          )
-@@ -845,6 +899,10 @@ class DeepseekV4MoE(nn.Module):
+@@ -845,6 +904,10 @@ class DeepseekV4MoE(nn.Module):
              prefix=f"{prefix}.experts",
          )
          self.experts = DeepseekV4MegaMoEExperts(vllm_config, **expert_kwargs)
@@ -235,7 +247,7 @@ index ec7c06de3d..fcf2c3dab7 100644
  
      def _init_fused_moe_experts(
          self,
-@@ -870,9 +928,20 @@ class DeepseekV4MoE(nn.Module):
+@@ -870,9 +933,20 @@ class DeepseekV4MoE(nn.Module):
          self.physical_expert_start = self.experts_start_idx
          self.physical_expert_end = self.experts_end_idx
  
@@ -257,7 +269,7 @@ index ec7c06de3d..fcf2c3dab7 100644
              gate=self.gate,
              num_experts=self.n_routed_experts,
              top_k=self.n_activated_experts,
-@@ -894,6 +963,12 @@ class DeepseekV4MoE(nn.Module):
+@@ -894,6 +968,12 @@ class DeepseekV4MoE(nn.Module):
              num_redundant_experts=eplb_config.num_redundant_experts,
              is_sequence_parallel=self.use_sequence_parallel,
          )
@@ -270,7 +282,7 @@ index ec7c06de3d..fcf2c3dab7 100644
  
      def forward(
          self,
-@@ -920,10 +995,42 @@ class DeepseekV4MoE(nn.Module):
+@@ -920,10 +1000,42 @@ class DeepseekV4MoE(nn.Module):
          mega_backend = self.experts._backend
          # Small local padded batches favor GateLinear; 128-expert gates cross earlier.
          gate_threshold = 1 if self.gate.weight.shape[0] == 128 else 16
@@ -317,7 +329,7 @@ index ec7c06de3d..fcf2c3dab7 100644
              router_logits, _ = self.gate(hidden_states)
              topk_weights, topk_ids = fused_topk_bias(
                  hidden_states=hidden_states,
-@@ -938,27 +1045,10 @@ class DeepseekV4MoE(nn.Module):
+@@ -938,27 +1050,10 @@ class DeepseekV4MoE(nn.Module):
                  input_tokens=input_ids,
                  hash_indices_table=self.gate.tid2eid,
                  routed_scaling_factor=self.routed_scaling_factor,
@@ -346,7 +358,7 @@ index ec7c06de3d..fcf2c3dab7 100644
              topk_weights, topk_ids = mega_backend.bf16_mega_gate(
                  x=hidden_states,
                  weight=self.gate.weight,
-@@ -969,8 +1059,8 @@ class DeepseekV4MoE(nn.Module):
+@@ -969,8 +1064,8 @@ class DeepseekV4MoE(nn.Module):
                  bias=self.gate.e_score_correction_bias.data
                  if self.gate.e_score_correction_bias is not None
                  else None,
@@ -357,7 +369,7 @@ index ec7c06de3d..fcf2c3dab7 100644
                  fix_routing_mask=fix_routing_mask,
                  unmapped_topk_idx=unmapped_topk_idx,
              )
-@@ -1318,8 +1408,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+@@ -1318,8 +1413,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
          # DeepseekV4Attention._run_parallel_input_projections
          # (compressor kv_score, indexer.weights_proj, indexer.compressor
          # kv_score). fused_wqa_wkv stays on the default stream.
@@ -372,21 +384,12 @@ index ec7c06de3d..fcf2c3dab7 100644
          # Reserved topk indices buffer for all Indexer layers to reuse.
          self.topk_indices_buffer = torch.empty(
              vllm_config.scheduler_config.max_num_batched_tokens,
-@@ -1820,7 +1914,16 @@ class DeepseekV4ForCausalLM(
+@@ -1820,7 +1919,7 @@ class DeepseekV4ForCausalLM(
  
          config = vllm_config.model_config.hf_config
          self.config = config
 -        expert_dtype = getattr(config, "expert_dtype", "fp4")
-+        # Some converted FP8 checkpoints omit expert_dtype from hf_config.
-+        # The DeepSeek quant config resolves it from hf_overrides, so reuse that
-+        # authoritative value instead of silently selecting the FP4 mapper.
-+        expert_dtype = getattr(config, "expert_dtype", None)
-+        resolved_quant_dtype = getattr(vllm_config.quant_config, "expert_dtype", None)
-+        if resolved_quant_dtype in ("fp4", "fp8") and (
-+            expert_dtype is None
-+            or (expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
-+        ):
-+            expert_dtype = resolved_quant_dtype
++        expert_dtype = _resolve_expert_dtype(config, vllm_config.quant_config)
          if expert_dtype != "fp4":
              self.hf_to_vllm_mapper = _make_deepseek_v4_weights_mapper(expert_dtype)
  

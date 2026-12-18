@@ -122,9 +122,6 @@ def test_underflowing_block_scale_is_rejected(adapter):
 
 
 def test_mate_dispatch_and_routing_order(adapter, monkeypatch):
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_GATE", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_GATE_MIN_TOKENS", raising=False)
-
     ids = torch.tensor([[3, 4]])
     weights = torch.tensor([[0.75, 0.25]])
     gate = Mock(return_value=(ids, weights))
@@ -284,8 +281,6 @@ def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch
         intermediate_size=2048,
         w13_weight=torch.empty(0),
     )
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_GATE", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_GATE_MIN_TOKENS", raising=False)
     backend = adapter.MusaMegaMoEBackend(experts)
 
     x = _FakeGateTensor((4, 5120))
@@ -313,18 +308,14 @@ def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch
         image_bias=_FakeGateTensor((256,), torch.float32),
         image_token_mask=None,
     )
-    # Environment toggle and threshold.
-    monkeypatch.setenv("VLLM_MUSA_MEGA_GATE_MIN_TOKENS", "8")
-    assert not backend.can_use_bf16_mega_gate(x=x, weight=w)
-    assert backend.can_use_bf16_mega_gate(x=_FakeGateTensor((8, 5120)), weight=w)
-
-    monkeypatch.setenv("VLLM_MUSA_USE_MEGA_GATE", "0")
-    assert not backend.supports_bf16_mega_gate()
-    assert not backend.can_use_bf16_mega_gate(x=_FakeGateTensor((8, 5120)), weight=w)
+    for rows in (1, 1 << 20):
+        assert backend.can_use_bf16_mega_gate(x=_FakeGateTensor((rows, 5120)), weight=w)
+    for rows in (0, (1 << 20) + 1):
+        assert not backend.can_use_bf16_mega_gate(
+            x=_FakeGateTensor((rows, 5120)), weight=w
+        )
 
     # Static MegaGate limits: hidden % 256 != 0 or experts > 512 disables MegaGate.
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_GATE", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_GATE_MIN_TOKENS", raising=False)
     unaligned_hidden_experts = SimpleNamespace(
         **{**experts.__dict__, "hidden_size": 5248}
     )

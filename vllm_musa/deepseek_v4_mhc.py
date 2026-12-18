@@ -12,8 +12,8 @@ from vllm_musa.kernels.mhc_config import (
     MHC_PRE_DECODE_NORM_FUSE_MAX_TOKENS,
     mhc_decode_norm_fuse_supports_tokens,
     mhc_delayed_prefill_mixes_only,
-    mhc_mega_mhc_supports_tokens,
 )
+from vllm_musa.optimization_contract import mega
 
 logger = init_logger(__name__)
 
@@ -667,13 +667,15 @@ def _mhc_pre_delayed_big_fuse(
     )
 
 
-def _resolve_mate_mega_mhc():
-    """Return MATE's ``mega_mhc`` callable when installed."""
-    try:
-        from mate import mega_mhc
-    except (ImportError, OSError):
-        return None
-    return mega_mhc if callable(mega_mhc) else None
+def _mega_mhc_enabled() -> bool:
+    if not mega.MEGA_MHC_ENABLED:
+        return False
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    return (
+        is_forward_context_available()
+        and get_forward_context().additional_kwargs.get(mega.MEGA_MHC.value, False)
+    )
 
 
 def _fn_is_16byte_aligned(fn: torch.Tensor) -> bool:
@@ -699,15 +701,14 @@ def _can_use_mate_mega_mhc_delayed(
         return False
     num_tokens, hc_mult, hidden_size = residual.shape
     if (
-        hc_mult != 4
-        or hidden_size not in (3072, 4096, 5120)
-        or not mhc_mega_mhc_supports_tokens(num_tokens)
+        hc_mult != mega.MEGA_MHC_STREAMS
+        or hidden_size not in mega.MEGA_MHC_HIDDEN_SIZES
+        or not mega.mega_mhc_supports_tokens(num_tokens)
     ):
         return False
     hc_mult3 = hc_mult * (2 + hc_mult)
     return (
         residual.device.type == "musa"
-        and num_tokens <= (1 << 20)
         and _fn_is_16byte_aligned(fn)
         and x.device == residual.device
         and post_layer_mix.device == residual.device
@@ -779,7 +780,7 @@ def _try_mhc_shifted_post_pre_mate_mega_mhc(
     ]
     | None
 ):
-    if not _can_use_mate_mega_mhc_delayed(
+    if not _mega_mhc_enabled() or not _can_use_mate_mega_mhc_delayed(
         x,
         residual,
         post_layer_mix,
@@ -791,9 +792,6 @@ def _try_mhc_shifted_post_pre_mate_mega_mhc(
         norm_weight,
         capture_aux,
     ):
-        return None
-    mega_mhc_fn = _resolve_mate_mega_mhc()
-    if mega_mhc_fn is None:
         return None
 
     assert pre_mix is not None and norm_weight is not None
@@ -812,7 +810,9 @@ def _try_mhc_shifted_post_pre_mate_mega_mhc(
         post_layer_mix.unsqueeze(-1) if post_layer_mix.dim() == 2 else post_layer_mix
     )
     try:
-        mega_mhc_fn(
+        from mate import mega_mhc
+
+        mega_mhc(
             x=x,
             residual=residual,
             shifted_prev_mix=shifted_prev,
@@ -2056,8 +2056,7 @@ def warmup_mate_mega_mhc_for_model(
     cudagraph_capture_sizes: list[int] | None = None,
 ) -> None:
     """Pre-compile MATE ``mega_mhc`` Triton / muDNN buckets for DSV4.1 layers."""
-    mega_mhc_fn = _resolve_mate_mega_mhc()
-    if mega_mhc_fn is None or max_tokens <= 0:
+    if max_tokens < mega.MEGA_MHC_MIN_TOKENS:
         return
 
     sample_layer = next(
@@ -2065,7 +2064,7 @@ def warmup_mate_mega_mhc_for_model(
             module
             for module in model.modules()
             if isinstance(getattr(module, "hc_attn_fn", None), torch.Tensor)
-            and getattr(module, "hc_mult", None) == 4
+            and getattr(module, "hc_mult", None) == mega.MEGA_MHC_STREAMS
             and getattr(module, "attn_norm", None) is not None
         ),
         None,
@@ -2076,9 +2075,9 @@ def warmup_mate_mega_mhc_for_model(
     fn = sample_layer.hc_attn_fn
     if fn.device.type != "musa":
         return
-    hc_mult = 4
+    hc_mult = mega.MEGA_MHC_STREAMS
     hidden_size = int(getattr(sample_layer, "hidden_size", fn.shape[-1] // hc_mult))
-    if hidden_size not in (3072, 4096, 5120):
+    if hidden_size not in mega.MEGA_MHC_HIDDEN_SIZES:
         return
 
     if getattr(sample_layer, "use_sequence_parallel", False):
@@ -2089,20 +2088,11 @@ def warmup_mate_mega_mhc_for_model(
                 (size + tp_size - 1) // tp_size for size in cudagraph_capture_sizes
             ]
 
-    candidates = {
-        16,
-        32,
-        64,
-        128,
-        256,
-        min(max_tokens, 257),
-        min(max_tokens, 512),
-        min(max_tokens, 4096),
-    }
+    candidates = {min(max_tokens, size) for size in mega.MEGA_MHC_WARMUP_TOKENS}
     if cudagraph_capture_sizes:
         candidates.update(int(s) for s in cudagraph_capture_sizes if int(s) > 0)
     buckets = sorted(
-        t for t in candidates if t <= max_tokens and mhc_mega_mhc_supports_tokens(t)
+        t for t in candidates if t <= max_tokens and mega.mega_mhc_supports_tokens(t)
     )
     if not buckets:
         return
@@ -2133,8 +2123,10 @@ def warmup_mate_mega_mhc_for_model(
     sinkhorn_iters = int(getattr(sample_layer, "hc_sinkhorn_iters", 20))
 
     try:
+        from mate import mega_mhc
+
         for tokens in buckets:
-            mega_mhc_fn(
+            mega_mhc(
                 x=x_buf[:tokens],
                 residual=res_buf[:tokens],
                 shifted_prev_mix=prev_buf[:tokens],

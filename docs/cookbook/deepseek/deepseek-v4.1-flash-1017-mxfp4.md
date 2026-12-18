@@ -83,8 +83,9 @@ but expands routed experts to E4M3 with FP32 block scales in memory. Loading
 fails if the weights cannot be represented exactly. This path uses more GPU
 memory than the default packed FP4 path. Shared experts run separately.
 
-Use a MATE build providing `mega_mhc`, `mega_moe` and `mega_gate` (tested
-with `0.2.8.post2` and `0.2.9`). For a single 512K-token prompt plus 1K output tokens on
+With the pinned MATE `0.2.9`, selecting `deep_gemm_mega_moe` enables MegaMoE
+and eligible MegaGate calls. Both are off by default. For a single 512K-token
+prompt plus 1K output tokens on
 eight 80 GiB S5000s, set `PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True`
 and add or replace these options in **DSpark Adaptive-5**:
 
@@ -97,13 +98,13 @@ and add or replace these options in **DSpark Adaptive-5**:
   --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":6,"cudagraph_capture_sizes":[4,6],"cudagraph_copy_inputs":false}'
 ```
 
-Look for `MATE MegaMoE executed`, `MATE MegaGate executed` and
-`MATE MegaMHC executed` in the worker logs. MegaMHC is selected independently
-for eligible delayed post/pre operations with at least 257 local tokens by
-default (384 per rank for a full 3,072-token TP8 chunk). Smaller batches use
-the existing mHC path. Set `VLLM_MUSA_USE_MEGA_MHC=0` to disable MegaMHC or
-`VLLM_MUSA_USE_MEGA_GATE=0` (`VLLM_MUSA_MEGA_GATE_MIN_TOKENS=<N>`) to disable
-or raise the token threshold for MegaGate.
+Look for `MATE MegaMoE executed` and `MATE MegaGate executed` in the worker logs.
+
+MegaMHC is independent of `moe_backend` and disabled by default. To enable it,
+set `MEGA_MHC_ENABLED = True` in `vllm_musa/optimization_contract/mega.py`
+before starting the workers. Eligible MXFP4 delayed post/pre operations with
+at least 257 **local** tokens log `MATE MegaMHC executed`. Smaller batches and
+DSpark auxiliary capture use the existing mHC path.
 
 ### DSpark Fixed-4
 

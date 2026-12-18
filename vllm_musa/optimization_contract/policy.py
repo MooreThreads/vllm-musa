@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from . import mega
 from .resolver import config_attr, resolve_optimization_contract
 from .types import ModelFamily, MusaOptimizationContract, OptimizationFeature
 
@@ -597,6 +598,18 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
     return getattr(hf_config, "model_type", None) in ("qwen3_5", "qwen3_5_moe")
 
 
+def use_mega_mhc(vllm_config: Any, num_tokens: int | None) -> bool:
+    return (
+        mega.MEGA_MHC_ENABLED
+        and (num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS)
+        and prefers_feature(vllm_config, mega.MEGA_MHC)
+    )
+
+
+def musa_forward_context(vllm_config: Any, num_tokens: int | None) -> dict[str, bool]:
+    return {mega.MEGA_MHC.value: True} if use_mega_mhc(vllm_config, num_tokens) else {}
+
+
 def run_musa_pre_input_prep_warmup(
     worker: Any, cudagraph_capture_sizes: list[int]
 ) -> None:
@@ -613,6 +626,9 @@ def run_musa_pre_input_prep_warmup(
             max_tokens=max_tokens,
             cudagraph_capture_sizes=cudagraph_capture_sizes,
         )
+
+    if not use_mega_mhc(worker.vllm_config, max_tokens):
+        return
 
     from vllm_musa.deepseek_v4_mhc import warmup_mate_mega_mhc_for_model
 

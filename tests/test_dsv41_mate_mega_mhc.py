@@ -3,40 +3,51 @@
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from vllm_musa.optimization_contract import mega, policy
 
-def test_mega_mhc_token_threshold_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    from vllm_musa.kernels.mhc_config import (
-        DEFAULT_MEGA_MHC_MIN_TOKENS,
-        mhc_mega_mhc_min_tokens,
-        mhc_mega_mhc_supports_tokens,
+from .test_deepseek_v41_optimization_contract import (
+    _v41_flash_config,
+    _v41_mxfp4_config,
+    _v41_w4afp8_config,
+)
+
+
+@pytest.mark.parametrize("backend", ["auto", "packed_fp8_moe", "deep_gemm_mega_moe"])
+def test_mega_mhc_is_independent_of_moe_backend(monkeypatch, backend):
+    config = _v41_mxfp4_config(speculative_method="dspark")
+    config.kernel_config = SimpleNamespace(moe_backend=backend)
+    assert not mega.MEGA_MHC_ENABLED
+    assert policy.musa_forward_context(config, 4096) == {}
+    monkeypatch.setattr(mega, "MEGA_MHC_ENABLED", True)
+    assert policy.musa_forward_context(config, 256) == {}
+    assert policy.musa_forward_context(config, 257) == {mega.MEGA_MHC.value: True}
+    assert not policy.use_mega_mhc(_v41_flash_config(), 512)
+    assert not policy.use_mega_mhc(_v41_w4afp8_config(), 512)
+    assert not policy.use_mega_mhc(_v41_mxfp4_config(tp=4), 512)
+    assert not mega.mega_mhc_supports_tokens(256)
+    assert mega.mega_mhc_supports_tokens(257)
+    assert not mega.mega_mhc_supports_tokens((1 << 20) + 1)
+
+
+def _enable_mega_mhc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mega, "MEGA_MHC_ENABLED", True)
+    context = SimpleNamespace(
+        additional_kwargs=policy.musa_forward_context(_v41_mxfp4_config(), 512)
     )
-
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_MHC", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", raising=False)
-    assert DEFAULT_MEGA_MHC_MIN_TOKENS == 257
-    assert mhc_mega_mhc_min_tokens() == 257
-    assert not mhc_mega_mhc_supports_tokens(0)
-    assert not mhc_mega_mhc_supports_tokens(256)
-    assert mhc_mega_mhc_supports_tokens(257)
-    assert mhc_mega_mhc_supports_tokens(4096)
-
-    monkeypatch.setenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", "1")
-    assert mhc_mega_mhc_min_tokens() == 1
-    assert mhc_mega_mhc_supports_tokens(1)
-
-    monkeypatch.setenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", "0")
-    assert mhc_mega_mhc_min_tokens() == 0
-    assert not mhc_mega_mhc_supports_tokens(512)
-
-    monkeypatch.setenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", "257")
-    monkeypatch.setenv("VLLM_MUSA_USE_MEGA_MHC", "0")
-    assert mhc_mega_mhc_min_tokens() == 0
-    assert not mhc_mega_mhc_supports_tokens(512)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.forward_context",
+        SimpleNamespace(
+            is_forward_context_available=lambda: True,
+            get_forward_context=lambda: context,
+        ),
+    )
 
 
 class _FakeMusaDevice:
@@ -133,12 +144,9 @@ def _make_fake_seam(tokens: int = 32, hidden: int = 5120):
     return x, residual, post, comb, fn, scales, bases, pre_mix, norm_w
 
 
-def test_mate_mega_mhc_eligibility_gates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mate_mega_mhc_eligibility_gates() -> None:
     torch = pytest.importorskip("torch")
     import vllm_musa.deepseek_v4_mhc as mhc
-
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_MHC", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", raising=False)
 
     x, residual, post, comb, fn, scales, bases, pre_mix, norm_w = _make_fake_seam(512)
     assert mhc._can_use_mate_mega_mhc_delayed(
@@ -184,8 +192,7 @@ def test_mhc_fused_post_pre_delayed_dispatches_to_mate_mega_mhc(
     torch = pytest.importorskip("torch")
     import vllm_musa.deepseek_v4_mhc as mhc
 
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_MHC", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", raising=False)
+    _enable_mega_mhc(monkeypatch)
 
     x, residual, post, comb, fn, scales, bases, pre_mix, norm_w = _make_fake_seam(512)
     recorded: dict[str, Any] = {}
@@ -200,7 +207,7 @@ def test_mhc_fused_post_pre_delayed_dispatches_to_mate_mega_mhc(
         raise AssertionError("mhc_post_musa should not run when mega_mhc succeeds")
 
     monkeypatch.setattr(torch, "empty_like", fake_empty_like)
-    monkeypatch.setattr(mhc, "_resolve_mate_mega_mhc", lambda: fake_mega_mhc)
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(mega_mhc=fake_mega_mhc))
     monkeypatch.setattr(mhc, "mhc_post_musa", forbid_post)
 
     out_res, out_post, out_comb, out_y, out_next_pre, out_aux = (
@@ -241,7 +248,7 @@ def test_mhc_fused_post_pre_delayed_dispatches_to_mate_mega_mhc(
     assert out_aux.shape == (0, 5120)
 
 
-def test_mhc_fused_post_pre_delayed_falls_back_when_mate_unavailable_or_capture_aux(
+def test_mhc_fused_post_pre_delayed_falls_back_when_disabled_or_kernel_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     torch = pytest.importorskip("torch")
@@ -258,7 +265,6 @@ def test_mhc_fused_post_pre_delayed_falls_back_when_mate_unavailable_or_capture_
         fallback_calls.append("pre")
         return post, comb, x, pre_mix
 
-    monkeypatch.setattr(mhc, "_resolve_mate_mega_mhc", lambda: None)
     monkeypatch.setattr(mhc, "mhc_post_musa", fake_post)
     monkeypatch.setattr(mhc, "mhc_pre_delayed_musa", fake_pre)
 
@@ -288,7 +294,8 @@ def test_mhc_fused_post_pre_delayed_falls_back_when_mate_unavailable_or_capture_
     def broken_mega_mhc(**kwargs: Any) -> None:
         raise RuntimeError("synthetic kernel failure")
 
-    monkeypatch.setattr(mhc, "_resolve_mate_mega_mhc", lambda: broken_mega_mhc)
+    _enable_mega_mhc(monkeypatch)
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(mega_mhc=broken_mega_mhc))
     monkeypatch.setattr(
         torch,
         "empty_like",
@@ -320,9 +327,6 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
 ) -> None:
     torch = pytest.importorskip("torch")
     import vllm_musa.deepseek_v4_mhc as mhc
-
-    monkeypatch.delenv("VLLM_MUSA_USE_MEGA_MHC", raising=False)
-    monkeypatch.delenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", raising=False)
 
     dev = _FakeMusaDevice("musa", 0)
     real_fn = torch.empty((24, 20480), dtype=torch.float32)
@@ -361,7 +365,7 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
     def fake_mega_mhc(**kwargs: Any) -> None:
         warmed.append(kwargs["x"].shape[0])
 
-    monkeypatch.setattr(mhc, "_resolve_mate_mega_mhc", lambda: fake_mega_mhc)
+    monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(mega_mhc=fake_mega_mhc))
     monkeypatch.setattr(
         torch,
         "zeros",
@@ -389,11 +393,15 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
         lambda t: _SliceableFakeTensor(t.shape, t.dtype, t.device),
     )
 
-    mhc.warmup_mate_mega_mhc_for_model(
-        _FakeModel(),  # type: ignore[arg-type]
-        max_tokens=1024,
-        cudagraph_capture_sizes=[4, 5, 10, 20, 40, 80, 160, 320],
+    worker = SimpleNamespace(
+        vllm_config=_v41_mxfp4_config(),
+        get_model=_FakeModel,
+        scheduler_config=SimpleNamespace(max_num_batched_tokens=1024),
     )
+    policy.run_musa_pre_input_prep_warmup(worker, [320])
+    assert warmed == []
+    monkeypatch.setattr(mega, "MEGA_MHC_ENABLED", True)
+    policy.run_musa_pre_input_prep_warmup(worker, [4, 5, 10, 20, 40, 80, 160, 320])
     # Capture sizes <= 256 are excluded by default; >= 257 and <= 1024 are warmed.
     assert warmed == [257, 320, 512, 1024]
 
@@ -417,9 +425,6 @@ def test_mate_mega_mhc_hardware_parity_and_graph_replay(
     import torchada  # noqa: F401
 
     import vllm_musa.deepseek_v4_mhc as mhc
-
-    if mhc._resolve_mate_mega_mhc() is None:
-        pytest.skip("requires MATE with mega_mhc")
 
     gen = torch.Generator().manual_seed(100 + tokens)
     hidden = 5120
@@ -456,11 +461,10 @@ def test_mate_mega_mhc_hardware_parity_and_graph_replay(
         capture_aux=False,
     )
 
-    monkeypatch.setenv("VLLM_MUSA_USE_MEGA_MHC", "0")
     ref_outputs = mhc.mhc_fused_post_pre_delayed_musa(*args, **kwargs)
 
-    monkeypatch.setenv("VLLM_MUSA_USE_MEGA_MHC", "1")
-    monkeypatch.setenv("VLLM_MUSA_MEGA_MHC_MIN_TOKENS", "1")
+    _enable_mega_mhc(monkeypatch)
+    monkeypatch.setattr(mega, "MEGA_MHC_MIN_TOKENS", 1)
 
     def forbid_post(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("expected MATE mega_mhc path")

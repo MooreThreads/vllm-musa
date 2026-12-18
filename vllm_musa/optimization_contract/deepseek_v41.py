@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from . import mega
 from .types import (
     ExecutionSignature,
     ModelFamily,
@@ -175,6 +176,16 @@ def resolve_deepseek_v41_contract(
             and not execution.enable_expert_parallel
         ):
             preferred.add(OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128)
+
+    if (
+        mega.MEGA_MHC_ENABLED
+        and mxfp4
+        and _matches_dense_block128_execution(execution)
+        and not execution.enable_dbo
+        and not execution.enable_eplb
+    ):
+        supported.add(mega.MEGA_MHC)
+        preferred.add(mega.MEGA_MHC)
 
     pcp = execution.prefill_context_parallel_size
     tp = execution.tensor_parallel_size

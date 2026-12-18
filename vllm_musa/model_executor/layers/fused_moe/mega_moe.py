@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import torch
@@ -12,6 +11,12 @@ from vllm.model_executor.layers.fused_moe.deep_gemm_mega_moe import (
     DeepGemmMegaMoEBackend,
 )
 from vllm.model_executor.layers.quantization.utils.quant_utils import kFp8Dynamic128Sym
+
+from vllm_musa.optimization_contract.mega import (
+    MEGA_MAX_TOKENS,
+    MEGA_MOE_EXPANSION_EXPERT_CHUNK,
+    mega_gate_supports_shape,
+)
 
 logger = init_logger(__name__)
 
@@ -33,23 +38,8 @@ _E2M1_LUT_VALUES = (
     -4.0,
     -6.0,
 )
-_EXPANSION_EXPERT_CHUNK = 8
-_MEGA_GATE_MAX_ROWS = 1 << 20
-_MEGA_GATE_MAX_EXPERTS = 512
-_MEGA_GATE_MAX_TOPK = 32
-_MEGA_GATE_HIDDEN_ALIGNMENT = 256
 _SUPPORTED_ACTIVATIONS = ("swiglu", "situ")
 _ACTIVATION_ALIASES = {"silu": "swiglu"}
-
-
-def mega_gate_min_tokens() -> int:
-    """Minimum token count routed to MATE ``mega_gate`` (0 disables)."""
-    if os.environ.get("VLLM_MUSA_USE_MEGA_GATE", "1") == "0":
-        return 0
-    raw = os.environ.get("VLLM_MUSA_MEGA_GATE_MIN_TOKENS")
-    if raw is None or raw.strip() == "":
-        return 1
-    return max(0, int(raw))
 
 
 def expand_mxfp4_for_mega_moe(
@@ -80,8 +70,8 @@ def expand_mxfp4_for_mega_moe(
     lut = torch.tensor(_E2M1_LUT_VALUES, device=packed.device, dtype=torch.float32)
     invalid = (maximum == 255).any() | (block_scale == 0).any()
 
-    for start in range(0, experts, _EXPANSION_EXPERT_CHUNK):
-        end = min(start + _EXPANSION_EXPERT_CHUNK, experts)
+    for start in range(0, experts, MEGA_MOE_EXPANSION_EXPERT_CHUNK):
+        end = min(start + MEGA_MOE_EXPANSION_EXPERT_CHUNK, experts)
         chunk = end - start
         raw = packed[start:end].view(torch.uint8)
         indices = torch.stack((raw & 15, raw >> 4), dim=-1)
@@ -152,12 +142,8 @@ class MusaMegaMoEBackend(DeepGemmMegaMoEBackend):
         self._num_experts = int(experts.num_experts)
         self._top_k = int(experts.top_k)
         self._hidden_size = int(experts.hidden_size)
-        self._static_mega_gate_supported = (
-            self._hidden_size > 0
-            and self._hidden_size % _MEGA_GATE_HIDDEN_ALIGNMENT == 0
-            and 4 <= self._num_experts <= _MEGA_GATE_MAX_EXPERTS
-            and self._num_experts % 4 == 0
-            and 0 < self._top_k <= min(self._num_experts, _MEGA_GATE_MAX_TOPK)
+        self._static_mega_gate_supported = mega_gate_supports_shape(
+            self._hidden_size, self._num_experts, self._top_k
         )
 
     def supports_shared_experts(self, deep_gemm: Any = None) -> bool:
@@ -223,7 +209,7 @@ class MusaMegaMoEBackend(DeepGemmMegaMoEBackend):
         )
 
     def supports_bf16_mega_gate(self) -> bool:
-        return self._static_mega_gate_supported and mega_gate_min_tokens() > 0
+        return self._static_mega_gate_supported
 
     def can_use_bf16_mega_gate(
         self,
@@ -236,13 +222,12 @@ class MusaMegaMoEBackend(DeepGemmMegaMoEBackend):
         unmapped_topk_idx: torch.Tensor | None = None,
     ) -> bool:
         """Check per-step MATE ``mega_gate`` tensor alignment and mask pairing."""
-        min_tokens = mega_gate_min_tokens()
-        if not self._static_mega_gate_supported or min_tokens <= 0:
+        if not self._static_mega_gate_supported:
             return False
         if x.ndim != 2 or weight.ndim != 2:
             return False
         rows, hidden = x.shape
-        if not (min_tokens <= rows <= _MEGA_GATE_MAX_ROWS):
+        if not 0 < rows <= MEGA_MAX_TOKENS:
             return False
         if (
             hidden != self._hidden_size
