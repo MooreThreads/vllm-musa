@@ -249,7 +249,18 @@ jobs:
             'mate==0.2.9' \
             'tilelang-musa==0.1.12+musa.5' \
             'apache-tvm-ffi==0.1.11.post1+musa.1'
-          python -m pip install 'click>=8.0' 'jinja2' 'packaging>=24' 'requests'
+          python -m pip install \
+            'click>=8.0' \
+            'cloudpickle' \
+            'jinja2' \
+            'ml-dtypes' \
+            'numpy<2' \
+            'packaging>=24' \
+            'psutil' \
+            'requests' \
+            'tqdm>=4.62.3' \
+            'typing-extensions>=4.10.0' \
+            'z3-solver>=4.13.0,<4.15.5'
       - name: Check MATE Mega exports and adapters
         env:
           MATE_MUSA_ARCH_LIST: '3.1'
