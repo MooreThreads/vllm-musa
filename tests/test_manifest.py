@@ -220,9 +220,56 @@ def test_apply_patch_series_stamp_makes_overlapping_patches_idempotent(
         ["git", "-C", str(repo), "reset", "-q", "--hard", base], check=True, env=env
     )
 
+    dry_run = build_apply.apply_patch_series(repo, sdir, check_only=True)
+    assert [s for _, s in dry_run] == ["would-apply", "would-apply"]
+    assert (repo / "f.txt").read_text() == "base\n"
+    assert not (repo / ".git" / build_apply.STAMP_FILENAME).exists()
+
     r1 = build_apply.apply_patch_series(repo, sdir, strict=True)
     assert [s for _, s in r1] == ["applied", "applied"]
     assert (repo / "f.txt").read_text(encoding="utf-8") == "step2\n"
 
     r2 = build_apply.apply_patch_series(repo, sdir, strict=True)
     assert [s for _, s in r2] == ["already-applied", "already-applied"]
+
+    build_apply.unlink_stamp(repo)
+    assert build_apply.apply_patch_series(repo, sdir, check_only=True) == r2
+    assert (repo / "f.txt").read_text() == "step2\n"
+    assert not (repo / ".git" / build_apply.STAMP_FILENAME).exists()
+
+    broken = tmp_path / "invalid.patch"
+    broken.write_text("Subject: no diff\n")
+    with pytest.raises(RuntimeError, match="does not apply"):
+        build_apply.apply_patch_series(
+            repo, order=[*build_apply.series_files(sdir), broken], check_only=True
+        )
+
+    (repo / "f.txt").write_text("unrelated edit\n")
+    with pytest.raises(RuntimeError, match="does not apply"):
+        build_apply.apply_patch_series(repo, sdir)
+    assert (repo / "f.txt").read_text() == "unrelated edit\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+@pytest.mark.parametrize("damage", ["stale-count", "missing-first-target"])
+def test_series_reverse_check_does_not_skip_edits(build_apply, tmp_path, damage):
+    _git(tmp_path, "init", "-q")
+    final = "before\nfinal\nafter\n"
+    (tmp_path / "f").write_text(final)
+    first, last = tmp_path / "1.patch", tmp_path / "2.patch"
+    header = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n before\n"
+    first.write_text("Subject: first\n\n" + header + "-base\n+middle\n after\n")
+    body = header + "-middle\n+final\n after\n"
+    last.write_text("Subject: last\n\n" + body)
+    # Prove the contextual hunks reverse cleanly before adding a missing edit.
+    assert build_apply._series_applies(tmp_path, [first, last], reverse=True)
+    if damage == "stale-count":
+        # The last edit is part of the hunk even if its line count is stale.
+        last.write_text("Subject: last\n\n" + body + "+not applied\n")
+    else:
+        # A raw multi-file diff can start at byte zero, without a mail header.
+        last.write_text(header.replace("/f", "/absent") + "-a\n+b\n after\n" + body)
+    assert not build_apply._series_applies(tmp_path, [first, last], reverse=True)
+    with pytest.raises(RuntimeError, match="does not apply"):
+        build_apply.apply_patch_series(tmp_path, tmp_path, check_only=True)
+    assert (tmp_path / "f").read_text() == final

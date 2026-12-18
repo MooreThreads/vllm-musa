@@ -569,6 +569,12 @@ _SHADOW_MODULES = [
     ),
     (
         "5",
+        "vllm_musa/kernels/deepseek_v4_shardq.py",
+        None,
+        "DeepSeek-V4 FP8 indexer ShardQ selection and prefill top-k restoration",
+    ),
+    (
+        "5",
         "vllm_musa/kernels/sparse_attn_indexer.py",
         "vllm/model_executor/layers/sparse_attn_indexer.py",
         "OOT sparse attention indexer scoring, materialization, and top-k helpers",

@@ -70,12 +70,15 @@ def test_prefill_and_mixed_forward_backend_to_correct_rows(decode_rows):
     )
     prefill.assert_called_once()
     assert prefill.call_args.args[-1] is ExactIndexerMaterializationMode.STANDARD
-    assert prefill.call_args.kwargs == {"topk_backend": "deep_select"}
+    assert prefill.call_args.kwargs == {
+        "topk_backend": "deep_select",
+        "row_sharded": False,
+    }
     np.testing.assert_array_equal(prefill.call_args.args[0], rows[decode_rows:])
     if decode_rows:
         decode.assert_called_once()
         assert decode.call_args.args[-1] is ExactIndexerMaterializationMode.STANDARD
-        assert decode.call_args.kwargs == prefill.call_args.kwargs
+        assert decode.call_args.kwargs == {"topk_backend": "deep_select"}
         np.testing.assert_array_equal(decode.call_args.args[0], rows[:decode_rows])
     else:
         decode.assert_not_called()
