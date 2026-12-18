@@ -48,8 +48,10 @@ providing an OpenAI-compatible inference and serving engine for MUSA GPUs.
 
 - v0.36.0rc0 upgrade candidate with the vLLM V1 engine and Model Runner V2.
 - Uses the pinned MUSA stack: PyTorch/torch_musa 2.13.0.post1 (MUSA 5.2.0),
-  MATE 0.2.8.post1, and the torchada and mthreads-ml-py versions pinned in
-  [requirements/common.txt](requirements/common.txt); this branch remains an upgrade candidate.
+  MATE 0.2.9 and its `0.2.9+musa` wrappers. See
+  [requirements/musa_private.txt](requirements/musa_private.txt) for the MUSA wheels
+  and [requirements/common.txt](requirements/common.txt) for torchada and mthreads-ml-py.
+  This branch remains an upgrade candidate.
 - MUSA-native attention, communication, custom ops, and compilation support.
 - Per-checkpoint recipes for Qwen, DeepSeek-V4-Flash, Nemotron-3.5, and
   DiffusionGemma on S5000.
@@ -66,8 +68,9 @@ docker pull "${VLLM_MUSA_IMAGE}"
 ```
 
 The image is built independently of this branch. Verify its installed package
-versions against `third_party/PINS`; build the local image from the
-[installation guide](docs/installation.md) when exact branch parity is needed.
+versions against `requirements/musa_private.txt` and `requirements/common.txt`.
+For exact branch parity, build a local image using the
+[installation guide](docs/installation.md).
 
 - [Installation and source build](docs/installation.md)
 - [Docker build guide](docker/README.md)

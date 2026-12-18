@@ -46,8 +46,10 @@ vLLM-MUSA 是摩尔线程为 [vLLM](https://github.com/vllm-project/vllm) 提供
 
 - v0.36.0rc0 升级候选版本，采用 vLLM V1 引擎及模型运行器 V2。
 - 使用固定的 MUSA 软件栈：PyTorch/torch_musa 2.13.0.post1（MUSA 5.2.0）、
-  MATE 0.2.8.post1，以及 [requirements/common.txt](requirements/common.txt)
-  中固定的 torchada 和 mthreads-ml-py 版本；当前分支仍属于升级候选版本。
+  MATE 0.2.9 及其 `0.2.9+musa` 兼容包。MUSA wheel 版本见
+  [requirements/musa_private.txt](requirements/musa_private.txt)，torchada 和
+  mthreads-ml-py 版本见 [requirements/common.txt](requirements/common.txt)。
+  当前分支仍属于升级候选版本。
 - 提供 MUSA 原生注意力机制、通信、自定义算子和编译支持。
 - 针对 S5000 上 Qwen、DeepSeek-V4-Flash、Nemotron-3.5 和 DiffusionGemma 的各个模型检查点提供配置示例。
 
@@ -62,8 +64,9 @@ export VLLM_MUSA_IMAGE=registry.mthreads.com/mcconline/inference/vllm/vllm-opena
 docker pull "${VLLM_MUSA_IMAGE}"
 ```
 
-该镜像独立于当前分支构建。请将镜像内已安装的软件包版本与 `third_party/PINS`
-核对；需要与当前分支完全一致时，请按照[安装指南](docs/installation-cn.md)构建本地镜像。
+该镜像独立于当前分支构建。请对照 `requirements/musa_private.txt` 和
+`requirements/common.txt` 核对镜像内已安装的软件包版本。需要与当前分支完全一致时，
+请按照[安装指南](docs/installation-cn.md)构建本地镜像。
 
 - [安装与源码构建指南](docs/installation-cn.md)
 - [Docker 构建指南（英文）](docker/README.md)

@@ -18,8 +18,13 @@ MUSA 构建使用 `requirements/musa_private.txt` 固定的 PyTorch 与 torch_mu
 
 | 索引 | 提供内容 |
 |---|---|
-| 摩尔线程 | `requirements/musa_private.txt` 中固定的 `torch`、`torch_musa`、`mate`、`flash_attn_3`、`flash_mla`、`deep-gemm`、`tilelang_musa`、`triton` 等 MUSA wheel |
+| 摩尔线程 | [requirements/musa_private.txt](../requirements/musa_private.txt) 中的 `torch`、`torch_musa`、MATE 及其兼容包、`triton` 等 MUSA wheel |
 | 公共 PyPI | `torchada`、普通构建/运行依赖以及内置 vLLM 所需的依赖 |
+
+当前分支将 `mate` 和 `mate-mubin` 固定为 `0.2.9`，配套的五个兼容包
+（`flash_attn_3`、`flash_mla`、`deep-gemm`、`flashinfer-python` 和 `sageattention`）
+使用 `0.2.9+musa`。构建镜像时，校验脚本从 MATE 的 wheel 元数据中读取
+`tilelang-musa` 的预期版本。
 
 请先使用摩尔线程索引和 `--no-deps` 安装 MUSA wheel；否则未固定版本的
 `torch` 可能会解析为公共 CUDA wheel，而不是 MUSA wheel。
