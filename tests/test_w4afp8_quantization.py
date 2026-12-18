@@ -307,7 +307,7 @@ def test_packed_weights_and_group128_scales_use_matching_loader_shards(
 
 
 def test_model_resolves_int4_despite_checkpoint_fp4_placeholder(implementation):
-    path = ROOT / "third_party/vllm/vllm/models/deepseek_v41/nvidia/model.py"
+    path = ROOT / "third_party/vllm/vllm/models/deepseek_v4/nvidia/model.py"
     if not path.exists():
         pytest.skip("requires the pinned patched vLLM source tree")
     tree = ast.parse(path.read_text())

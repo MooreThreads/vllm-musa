@@ -1,40 +1,35 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
-Date: Fri, 11 Dec 2026 11:33:29 +0800
+Date: Sat, 10 Oct 2026 03:42:53 +0000
 Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v41/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v41/nvidia/model.py.patch
 ---
- vllm/models/deepseek_v41/nvidia/model.py | 20 ++++++++++++++++++--
- 1 file changed, 18 insertions(+), 2 deletions(-)
+ vllm/models/deepseek_v41/nvidia/model.py | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v41/nvidia/model.py b/vllm/models/deepseek_v41/nvidia/model.py
-index 8ec0155f73..fbbf25f4f4 100644
+index 8ec0155f73..dd2a22e729 100644
 --- a/vllm/models/deepseek_v41/nvidia/model.py
 +++ b/vllm/models/deepseek_v41/nvidia/model.py
-@@ -1426,6 +1426,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
-                 layer.hc_attn_fn_broadcast.copy_(broadcast)
+@@ -79,6 +79,7 @@ from vllm.models.deepseek_v4.nvidia.model import (
+ )
+ from vllm.models.deepseek_v4.nvidia.model import (
+     MegaGateRoutingMetadata,
++    _resolve_expert_dtype,
+     make_deepseek_v4_expert_params_mapping,
+     prepare_mega_gate_routing_metadata,
+ )
+@@ -150,6 +151,8 @@ class DeepseekV4MoE(DeepseekV4MoEBase):
+             reduce_results=reduce_results,
+             image_sentinel_lo=IMAGE_SENTINEL_BASE_ID,
+         )
++        if current_platform.is_musa() and self.use_native_mega_moe:
++            self.experts._ensure_backend()
  
- 
-+def _resolve_expert_dtype(config, quant_config) -> str:
-+    """Expert dtype for the weight mapper. Converted FP8 checkpoints omit
-+    ``expert_dtype`` from their config; the DeepSeek quant config resolves it
-+    from hf_overrides, which do not reach nested text or draft configs."""
-+    if quant_config is not None and quant_config.get_name() == "w4afp8":
-+        return "int4"
-+    expert_dtype = getattr(config, "expert_dtype", None)
-+    resolved = getattr(quant_config, "expert_dtype", None)
-+    if resolved in ("fp4", "fp8") and (
-+        expert_dtype is None or (expert_dtype == "fp4" and resolved == "fp8")
-+    ):
-+        expert_dtype = resolved
-+    return expert_dtype or "fp4"
-+
-+
- def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
-     """Parameter name the linear quant method registers for weight scales.
- 
-@@ -1434,7 +1449,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
+     def defer_finalize(self) -> None:
+         """Leave the routed top-k reduction to the next fused all-reduce + mHC.
+@@ -1434,7 +1437,8 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
      block-FP8 linear layers register ``weight_scale_inv``.
      """
      use_mxfp8 = (
@@ -44,7 +39,7 @@ index 8ec0155f73..fbbf25f4f4 100644
          and expert_dtype == "fp4"
      )
      return "weight_scale" if use_mxfp8 else "weight_scale_inv"
-@@ -1561,7 +1577,7 @@ class DeepseekV41LLMForCausalLM(
+@@ -1561,7 +1565,7 @@ class DeepseekV41LLMForCausalLM(
  
          config = vllm_config.model_config.hf_config
          self.config = config

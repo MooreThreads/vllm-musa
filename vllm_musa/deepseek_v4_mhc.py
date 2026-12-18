@@ -13,6 +13,7 @@ from vllm_musa.kernels.mhc_config import (
     mhc_decode_norm_fuse_supports_tokens,
     mhc_delayed_prefill_mixes_only,
 )
+from vllm_musa.optimization_contract import mega
 
 logger = init_logger(__name__)
 
@@ -666,6 +667,192 @@ def _mhc_pre_delayed_big_fuse(
     )
 
 
+def _mega_mhc_enabled() -> bool:
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    return (
+        is_forward_context_available()
+        and get_forward_context().additional_kwargs.get(mega.MEGA_MHC.value, False)
+    )
+
+
+def _fn_is_16byte_aligned(fn: torch.Tensor) -> bool:
+    data_ptr = getattr(fn, "data_ptr", None)
+    return True if data_ptr is None else (int(data_ptr()) & 15) == 0
+
+
+def _can_use_mate_mega_mhc_delayed(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    post_layer_mix: torch.Tensor,
+    comb_res_mix: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    pre_mix: torch.Tensor | None,
+    norm_weight: torch.Tensor | None,
+    capture_aux: bool,
+) -> bool:
+    if capture_aux or pre_mix is None or norm_weight is None:
+        return False
+    if residual.dim() != 3 or x.dim() != 2:
+        return False
+    num_tokens, hc_mult, hidden_size = residual.shape
+    if (
+        hc_mult != mega.MEGA_MHC_STREAMS
+        or hidden_size not in mega.MEGA_MHC_HIDDEN_SIZES
+        or not mega.mega_mhc_supports_tokens(num_tokens)
+    ):
+        return False
+    hc_mult3 = hc_mult * (2 + hc_mult)
+    return (
+        residual.device.type == "musa"
+        and _fn_is_16byte_aligned(fn)
+        and x.device == residual.device
+        and post_layer_mix.device == residual.device
+        and comb_res_mix.device == residual.device
+        and fn.device == residual.device
+        and hc_scale.device == residual.device
+        and hc_base.device == residual.device
+        and pre_mix.device == residual.device
+        and norm_weight.device == residual.device
+        and x.dtype == torch.bfloat16
+        and residual.dtype == torch.bfloat16
+        and post_layer_mix.dtype == torch.float32
+        and comb_res_mix.dtype == torch.float32
+        and fn.dtype == torch.float32
+        and hc_scale.dtype == torch.float32
+        and hc_base.dtype == torch.float32
+        and pre_mix.dtype == torch.float32
+        and norm_weight.dtype == torch.bfloat16
+        and x.shape == (num_tokens, hidden_size)
+        and post_layer_mix.shape in ((num_tokens, hc_mult, 1), (num_tokens, hc_mult))
+        and comb_res_mix.shape == (num_tokens, hc_mult, hc_mult)
+        and pre_mix.shape in ((num_tokens, hc_mult), (num_tokens, hc_mult, 1))
+        and norm_weight.shape == (hidden_size,)
+        and fn.shape == (hc_mult3, hc_mult * hidden_size)
+        and hc_scale.shape == (3,)
+        and hc_base.shape == (hc_mult3,)
+        and all(
+            tensor.is_contiguous()
+            for tensor in (
+                x,
+                residual,
+                post_layer_mix,
+                comb_res_mix,
+                pre_mix,
+                fn,
+                hc_scale,
+                hc_base,
+                norm_weight,
+            )
+        )
+    )
+
+
+def _try_mhc_shifted_post_pre_mate_mega_mhc(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    post_layer_mix: torch.Tensor,
+    comb_res_mix: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    rms_eps: float,
+    hc_pre_eps: float,
+    hc_sinkhorn_eps: float,
+    hc_post_mult_value: float,
+    sinkhorn_repeat: int,
+    pre_mix: torch.Tensor | None,
+    norm_weight: torch.Tensor | None,
+    norm_eps: float,
+    capture_aux: bool,
+) -> (
+    tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]
+    | None
+):
+    if not _mega_mhc_enabled() or not _can_use_mate_mega_mhc_delayed(
+        x,
+        residual,
+        post_layer_mix,
+        comb_res_mix,
+        fn,
+        hc_scale,
+        hc_base,
+        pre_mix,
+        norm_weight,
+        capture_aux,
+    ):
+        return None
+
+    assert pre_mix is not None and norm_weight is not None
+    num_tokens, hc_mult, hidden_size = residual.shape
+    new_residual = torch.empty_like(residual)
+    new_prev_mix = x.new_empty((num_tokens, hc_mult, 1), dtype=torch.float32)
+    new_post_mix = x.new_empty((num_tokens, hc_mult, 1), dtype=torch.float32)
+    new_comb_res_mix = torch.empty_like(comb_res_mix)
+    y_bf16 = x.new_empty((num_tokens, hidden_size), dtype=torch.bfloat16)
+    shifted_prev = (
+        pre_mix.unsqueeze(-1)
+        if pre_mix.dim() == 2
+        else pre_mix.view(num_tokens, hc_mult, 1)
+    )
+    post_in = (
+        post_layer_mix.unsqueeze(-1) if post_layer_mix.dim() == 2 else post_layer_mix
+    )
+    try:
+        from mate import mega_mhc
+
+        mega_mhc(
+            x=x,
+            residual=residual,
+            shifted_prev_mix=shifted_prev,
+            post_mix=post_in,
+            comb_res_mix=comb_res_mix,
+            fn=fn,
+            mix_scales=hc_scale,
+            mix_bases=hc_base,
+            hc_mult=hc_mult,
+            hc_norm_eps=rms_eps,
+            hc_pre_eps=hc_pre_eps,
+            hc_post_scale=hc_post_mult_value,
+            sinkhorn_eps=hc_sinkhorn_eps,
+            num_sinkhorn_iters=sinkhorn_repeat,
+            rmsnorm_weight=norm_weight,
+            rmsnorm_eps=norm_eps,
+            rmsnorm_scale=1.0,
+            new_residual=new_residual,
+            new_prev_mix=new_prev_mix,
+            new_post_mix=new_post_mix,
+            new_comb_res_mix=new_comb_res_mix,
+            y_bf16=y_bf16,
+        )
+    except (ImportError, OSError, NotImplementedError, RuntimeError, ValueError) as exc:
+        logger.warning_once(
+            "MATE mega_mhc execution failed, falling back to decomposed MUSA mHC: %s",
+            exc,
+        )
+        return None
+
+    logger.info_once("MATE MegaMHC executed (shifted post/pre)")
+    aux = new_residual.new_empty((0, hidden_size))
+    return (
+        new_residual,
+        new_post_mix,
+        new_comb_res_mix,
+        y_bf16,
+        new_prev_mix.squeeze(-1),
+        aux,
+    )
+
+
 def mhc_fused_post_pre_delayed_musa(
     x: torch.Tensor,
     residual: torch.Tensor,
@@ -688,6 +875,26 @@ def mhc_fused_post_pre_delayed_musa(
 ]:
     """mHC post followed by the next delayed mHC pre; the last output is the
     BF16 mean over the post-mapped streams when ``capture_aux`` is set."""
+    mega_outputs = _try_mhc_shifted_post_pre_mate_mega_mhc(
+        x,
+        residual,
+        post_layer_mix,
+        comb_res_mix,
+        fn,
+        hc_scale,
+        hc_base,
+        rms_eps,
+        hc_pre_eps,
+        hc_sinkhorn_eps,
+        hc_post_mult_value,
+        sinkhorn_repeat,
+        pre_mix,
+        norm_weight,
+        norm_eps,
+        capture_aux,
+    )
+    if mega_outputs is not None:
+        return mega_outputs
     residual_cur = mhc_post_musa(x, residual, post_layer_mix, comb_res_mix)
     if capture_aux:
         from vllm_musa.kernels.mhc_collapse import mhc_collapse
@@ -1838,3 +2045,113 @@ def _mhc_post_tilelang_provider(
     out = torch.empty_like(residual_flat)
     mhc_post_kernel(hidden)(x_flat, residual_flat, post_flat, comb_flat, out)
     return out.view(*outer_shape, hc, hidden)
+
+
+def warmup_mate_mega_mhc_for_model(
+    model: torch.nn.Module,
+    *,
+    max_tokens: int,
+    cudagraph_capture_sizes: list[int] | None = None,
+) -> None:
+    """Pre-compile MATE ``mega_mhc`` Triton / muDNN buckets for DSV4.1 layers."""
+    if max_tokens < mega.MEGA_MHC_MIN_TOKENS:
+        return
+
+    sample_layer = next(
+        (
+            module
+            for module in model.modules()
+            if isinstance(getattr(module, "hc_attn_fn", None), torch.Tensor)
+            and getattr(module, "hc_mult", None) == mega.MEGA_MHC_STREAMS
+            and getattr(module, "attn_norm", None) is not None
+        ),
+        None,
+    )
+    if sample_layer is None:
+        return
+
+    fn = sample_layer.hc_attn_fn
+    if fn.device.type != "musa":
+        return
+    hc_mult = mega.MEGA_MHC_STREAMS
+    hidden_size = int(getattr(sample_layer, "hidden_size", fn.shape[-1] // hc_mult))
+    if hidden_size not in mega.MEGA_MHC_HIDDEN_SIZES:
+        return
+
+    if getattr(sample_layer, "use_sequence_parallel", False):
+        tp_size = sample_layer.ffn.tp_size
+        max_tokens = (max_tokens + tp_size - 1) // tp_size
+        if cudagraph_capture_sizes:
+            cudagraph_capture_sizes = [
+                (size + tp_size - 1) // tp_size for size in cudagraph_capture_sizes
+            ]
+
+    candidates = {min(max_tokens, size) for size in mega.MEGA_MHC_WARMUP_TOKENS}
+    if cudagraph_capture_sizes:
+        candidates.update(int(s) for s in cudagraph_capture_sizes if int(s) > 0)
+    buckets = sorted(
+        t for t in candidates if t <= max_tokens and mega.mega_mhc_supports_tokens(t)
+    )
+    if not buckets:
+        return
+
+    device = fn.device
+    max_bucket = buckets[-1]
+    x_buf = torch.zeros((max_bucket, hidden_size), dtype=torch.bfloat16, device=device)
+    res_buf = torch.zeros(
+        (max_bucket, hc_mult, hidden_size), dtype=torch.bfloat16, device=device
+    )
+    prev_buf = torch.full(
+        (max_bucket, hc_mult, 1), 0.25, dtype=torch.float32, device=device
+    )
+    post_buf = torch.ones((max_bucket, hc_mult, 1), dtype=torch.float32, device=device)
+    comb_buf = torch.full(
+        (max_bucket, hc_mult, hc_mult), 0.25, dtype=torch.float32, device=device
+    )
+    out_res = torch.empty_like(res_buf)
+    out_prev = torch.empty_like(prev_buf)
+    out_post = torch.empty_like(post_buf)
+    out_comb = torch.empty_like(comb_buf)
+    out_y = torch.empty_like(x_buf)
+
+    norm_weight = sample_layer.attn_norm.weight
+    rms_eps = float(getattr(sample_layer, "rms_norm_eps", 1e-6))
+    hc_eps = float(getattr(sample_layer, "hc_eps", 1e-6))
+    hc_post_alpha = float(getattr(sample_layer, "hc_post_alpha", 2.0))
+    sinkhorn_iters = int(getattr(sample_layer, "hc_sinkhorn_iters", 20))
+
+    try:
+        from mate import mega_mhc
+
+        for tokens in buckets:
+            mega_mhc(
+                x=x_buf[:tokens],
+                residual=res_buf[:tokens],
+                shifted_prev_mix=prev_buf[:tokens],
+                post_mix=post_buf[:tokens],
+                comb_res_mix=comb_buf[:tokens],
+                fn=fn,
+                mix_scales=sample_layer.hc_attn_scale,
+                mix_bases=sample_layer.hc_attn_base,
+                hc_mult=hc_mult,
+                hc_norm_eps=rms_eps,
+                hc_pre_eps=hc_eps,
+                hc_post_scale=hc_post_alpha,
+                sinkhorn_eps=hc_eps,
+                num_sinkhorn_iters=sinkhorn_iters,
+                rmsnorm_weight=norm_weight,
+                rmsnorm_eps=rms_eps,
+                rmsnorm_scale=1.0,
+                new_residual=out_res[:tokens],
+                new_prev_mix=out_prev[:tokens],
+                new_post_mix=out_post[:tokens],
+                new_comb_res_mix=out_comb[:tokens],
+                y_bf16=out_y[:tokens],
+            )
+        logger.info_once(
+            "Warmed up MATE mega_mhc kernels for H=%d across token buckets %s.",
+            hidden_size,
+            tuple(buckets),
+        )
+    except (ImportError, OSError, NotImplementedError, RuntimeError, ValueError) as exc:
+        logger.warning_once("Skipping MATE mega_mhc warmup: %s", exc)

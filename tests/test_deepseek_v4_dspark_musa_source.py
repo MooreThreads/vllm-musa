@@ -1,4 +1,8 @@
+import ast
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = ROOT / "vllm_musa" / "patches" / "series"
@@ -50,26 +54,43 @@ def test_dspark_rejection_sampler_preserves_optional_feature_flags() -> None:
     assert "SYNTHETIC_MODE=synthetic_mode" in patch
 
 
-def test_dsv4_loaders_fall_back_to_resolved_quant_expert_dtype() -> None:
-    patch = (
-        _patch("02-models/vllm/models/deepseek_v4/nvidia/model.py.patch")
-        + "\n"
-        + _patch("02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch")
-    )
-    assert 'getattr(vllm_config.quant_config, "expert_dtype", None)' in patch
-    assert 'getattr(self.quant_config, "expert_dtype", None)' in patch
-    assert 'expert_dtype == "fp4" and resolved_quant_dtype == "fp8"' in patch
-    assert '".weight_scale" if expert_dtype == "fp4" else ".weight_scale_inv"' in patch
+def test_mega_and_v41_use_the_v4_expert_dtype_resolver() -> None:
+    model = _patch("02-models/vllm/models/deepseek_v4/nvidia/model.py.patch")
+    model_v41 = _patch("02-models/vllm/models/deepseek_v41/nvidia/model.py.patch")
+    assert "_resolve_expert_dtype(config, quant_config)" in model
+    assert 'self.use_native_mega_moe and resolved_expert_dtype != "fp4"' in model
+    assert "def _resolve_expert_dtype" not in model_v41
+    assert "+    _resolve_expert_dtype," in model_v41
+    assert "_resolve_expert_dtype(config, vllm_config.quant_config)" in model_v41
 
 
-def test_dsv4_loaders_prefer_resolved_fp8_over_config_default() -> None:
-    patch = (
-        _patch("02-models/vllm/models/deepseek_v4/nvidia/model.py.patch")
-        + "\n"
-        + _patch("02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch")
+@pytest.mark.parametrize(
+    ("configured", "quantized", "method", "expected"),
+    [
+        (None, None, None, "fp4"),
+        (None, "fp8", "fp8", "fp8"),
+        ("fp4", "fp8", "fp8", "fp8"),
+        ("fp8", "fp4", "fp8", "fp8"),
+        ("fp4", "fp4", "fp8", "fp4"),
+        ("fp4", "int4", "w4afp8", "int4"),
+    ],
+)
+def test_expert_dtype_resolution(configured, quantized, method, expected) -> None:
+    tree = ast.parse(MODEL.read_text())
+    tree.body = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_resolve_expert_dtype"
+    ]
+    namespace = {}
+    exec(compile(tree, str(MODEL), "exec"), namespace)
+    config = SimpleNamespace(expert_dtype=configured)
+    quant_config = (
+        SimpleNamespace(expert_dtype=quantized, get_name=lambda: method)
+        if method is not None
+        else None
     )
-    assert 'resolved_quant_dtype in ("fp4", "fp8")' in patch
-    assert 'resolved_quant_dtype == "fp8"' in patch
+    assert namespace["_resolve_expert_dtype"](config, quant_config) == expected
 
 
 def test_final_model_and_dspark_loaders_resolve_expert_dtype_independently() -> None:
@@ -81,9 +102,7 @@ def test_final_model_and_dspark_loaders_resolve_expert_dtype_independently() -> 
     )
     model_end = model.index("    def ", model_start + 1)
     model_init = model[model_start:model_end]
-    assert 'getattr(vllm_config.quant_config, "expert_dtype", None)' in model_init
-    assert 'resolved_quant_dtype in ("fp4", "fp8")' in model_init
-    assert 'expert_dtype == "fp4" and resolved_quant_dtype == "fp8"' in model_init
+    assert "_resolve_expert_dtype(config, vllm_config.quant_config)" in model_init
     assert (
         "self.hf_to_vllm_mapper = _make_deepseek_v4_weights_mapper(expert_dtype)"
         in model_init
@@ -92,9 +111,7 @@ def test_final_model_and_dspark_loaders_resolve_expert_dtype_independently() -> 
     dspark_start = dspark.index("class DSparkDeepseekV4ForCausalLM")
     dspark_end = len(dspark)
     dspark_class = dspark[dspark_start:dspark_end]
-    assert 'getattr(self.quant_config, "expert_dtype", None)' in dspark_class
-    assert 'resolved_quant_dtype in ("fp4", "fp8")' in dspark_class
-    assert 'expert_dtype == "fp4" and resolved_quant_dtype == "fp8"' in dspark_class
+    assert "_resolve_expert_dtype(self.config, self.quant_config)" in dspark_class
     assert (
         '".weight_scale" if expert_dtype == "fp4" else ".weight_scale_inv"'
         in dspark_class
