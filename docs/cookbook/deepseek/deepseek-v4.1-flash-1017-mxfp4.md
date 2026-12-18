@@ -38,7 +38,7 @@ and [Hugging Face](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017).
 | Maximum batched tokens | 8,192 |
 | Maximum sequences | 16 |
 | GPU memory utilization | 0.935 |
-| Prefix caching | Off |
+| Prefix caching | On (Mooncake Store) |
 | CUDA graphs | `FULL_DECODE_ONLY` |
 | Model runner | V2 |
 
@@ -49,6 +49,76 @@ and [Hugging Face](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017).
   equivalent path substituted in both commands.
 - MATE, FlashMLA, and `vllm-musa` installed in the environment.
 
+## Single-node Mooncake store
+
+Run the following once on the TP8 node before starting vLLM. For a single-node
+deployment, the three IP variables can have the same value.
+
+```bash
+export MOONCAKE_MASTER_IP="<mooncake-master-address>"
+export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
+export VLLM_IP="<vllm-node-address>"
+export MOONCAKE_SSD_DIR="<existing-ssd-directory>"
+export MOONCAKE_OFFLOAD_STORAGE_BACKEND_DESCRIPTOR="bucket_storage_backend"
+export MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES=34359738368
+
+export MOONCAKE_OFFLOAD_FILE_STORAGE_PATH="${MOONCAKE_SSD_DIR}"
+
+mooncake_master \
+  --port=50051 \
+  --enable_metric_reporting=true \
+  --metrics_port=9003 \
+  --enable_offload=true \
+  --offload_on_evict=false \
+  --logtostderr=true
+```
+
+In a second terminal on the same node, start the standalone store client:
+
+```bash
+mooncake_client \
+  --master_server_address="${MOONCAKE_MASTER_IP}:50051" \
+  --metadata_server=P2PHANDSHAKE \
+  --host="${MOONCAKE_CLIENT_IP}:50053" \
+  --port=50052 \
+  --protocol=tcp \
+  --global_segment_size=400GB \
+  --local_buffer_size=512MB \
+  --enable_offload=true \
+  --logtostderr=true
+```
+
+Create `mooncake_config.json` in the directory from which vLLM will start:
+
+```bash
+cat > mooncake_config.json <<EOF
+{
+  "mode": "standalone-store",
+  "metadata_server": "P2PHANDSHAKE",
+  "master_server_address": "${MOONCAKE_MASTER_IP}:50051",
+  "global_segment_size": 0,
+  "local_buffer_size": "5GB",
+  "protocol": "tcp",
+  "device_name": "",
+  "enable_offload": true
+}
+EOF
+
+export MOONCAKE_CONFIG_PATH="${PWD}/mooncake_config.json"
+export MOONCAKE_PREFERRED_SEGMENT="${MOONCAKE_CLIENT_IP}:50053"
+export VLLM_HOST_IP="${VLLM_IP}"
+```
+
+`MOONCAKE_SSD_DIR` is the local SSD/NVMe directory used by the Mooncake client
+for KV blocks evicted from its host-DRAM segment. It must be an existing,
+absolute, writable path with enough capacity. `MOONCAKE_OFFLOAD_LOCAL_BUFFER_SIZE_BYTES`
+is the SSD staging buffer size, not the directory capacity. The
+`mooncake_config.json` file does not select this directory; it only configures
+vLLM's connection to the standalone store.
+
+The vLLM command below uses `MooncakeStoreConnector` with `kv_both`, so the
+same server can write and read prefix KV blocks from the standalone store.
+
 ## Launching the server
 
 ### DSpark Adaptive-5
@@ -58,7 +128,9 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --trust-remote-code \
   --tokenizer-mode deepseek_v41 \
   --reasoning-parser deepseek_v41 \
-  --limit-mm-per-prompt '{"image":0}' \
+  --tool-call-parser deepseek_v41 \
+  --enable-auto-tool-choice \
+  --limit-mm-per-prompt '{"image":1}' \
   --tensor-parallel-size 8 \
   --enable-expert-parallel \
   --served-model-name DeepSeek-V4.1-Flash \
@@ -67,12 +139,13 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --max-num-batched-tokens 8192 \
   --gpu-memory-utilization 0.935 \
   --kv-cache-dtype fp8 \
-  --no-enable-prefix-caching \
+  --enable-prefix-caching \
   --enable-chunked-prefill \
   --attention-backend FLASHMLA \
   --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":96,"cudagraph_capture_sizes":[4,6,12,24,48,96],"cudagraph_copy_inputs":false}' \
   --async-scheduling \
   --port 8000 \
+  --kv-transfer-config '{"kv_connector":"MooncakeStoreConnector","kv_role":"kv_both","kv_connector_extra_config":{"cache_prefix":"dsv41-1017-mxfp4-tp8"}}' \
   --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"greedy","enable_adaptive_verification":true}'
 ```
 
@@ -83,7 +156,9 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --trust-remote-code \
   --tokenizer-mode deepseek_v41 \
   --reasoning-parser deepseek_v41 \
-  --limit-mm-per-prompt '{"image":0}' \
+  --tool-call-parser deepseek_v41 \
+  --enable-auto-tool-choice \
+  --limit-mm-per-prompt '{"image":1}' \
   --tensor-parallel-size 8 \
   --enable-expert-parallel \
   --served-model-name DeepSeek-V4.1-Flash \
@@ -92,12 +167,13 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --max-num-batched-tokens 8192 \
   --gpu-memory-utilization 0.935 \
   --kv-cache-dtype fp8 \
-  --no-enable-prefix-caching \
+  --enable-prefix-caching \
   --enable-chunked-prefill \
   --attention-backend FLASHMLA \
   --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":80,"cudagraph_capture_sizes":[4,5,10,20,40,80],"cudagraph_copy_inputs":false}' \
   --async-scheduling \
   --port 8000 \
+  --kv-transfer-config '{"kv_connector":"MooncakeStoreConnector","kv_role":"kv_both","kv_connector_extra_config":{"cache_prefix":"dsv41-1017-mxfp4-tp8"}}' \
   --speculative-config '{"method":"dspark","num_speculative_tokens":4,"draft_sample_method":"greedy","enable_adaptive_verification":false}'
 ```
 
@@ -115,7 +191,7 @@ export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
 | Parameter | Default (135K) | 1M override | Notes |
 |---|---|---|---|
 | `--max-model-len` | `135168` | `1048576` | Full 1M context window |
-| `--max-num-seqs` | `16` | `4` | Up to 4 concurrent sequences (`min(4, max_num_seqs) == 4` keeps the 4-slice workspace reservation; use `1` to shrink it for single-stream runs) |
+| `--max-num-seqs` | `16` | `8` | Up to 8 concurrent sequences; the tested 1M CUDA-graph capture set remains capped at 4-sequence batches |
 | `--gpu-memory-utilization` | `0.935` | `0.90` | Allocates ~25.1 GiB FP8 KV cache (~12.0M tokens) while leaving headroom for 1M sparse-prefill workspace (`--max-num-batched-tokens 8192` remains unchanged) |
 | `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Matches Fixed-4 decode graph capture sizes up to 4 sequences (`5 * max_num_seqs = 20`) |
 
