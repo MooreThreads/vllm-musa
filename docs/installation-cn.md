@@ -69,13 +69,20 @@ pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
 
 # MATE 和它的 wrappers 从 third_party/PINS 中的固定提交源码构建。该步骤
-# 也会先安装 MATE metadata 中固定的 tilelang-musa 依赖。
+# 同时会从 MATE metadata 生成完整依赖，并按 MUSA 索引和公共索引拆分。
+# 其中 tilelang-musa 仍保留 metadata 中的精确版本。
 python docker/build_mate_packages.py \
   --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --private-requirements requirements/musa_private.txt \
   --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
   --prepare-only
 python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
-  --no-deps -r /tmp/mate-build-dependencies.txt
+  -r /tmp/mate-build-private-dependencies.txt
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --extra-index-url "${PYPI_INDEX_URL}" \
+  -r /tmp/mate-build-tilelang-dependencies.txt
+python -m pip install --index-url "${PYPI_INDEX_URL}" \
+  -r /tmp/mate-build-public-dependencies.txt
 python docker/build_mate_packages.py \
   --pins third_party/PINS --requirements requirements/mate_source.txt \
   --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \

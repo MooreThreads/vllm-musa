@@ -367,14 +367,24 @@ RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
         --pins /tmp/vllm-musa-pins/PINS \
         --requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
+        --private-requirements /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
         --source-dir /tmp/mate-source \
         --wheel-dir /tmp/mate-wheels \
         --prepare-only && \
     python -m pip install \
+        --no-deps \
+        --only-binary=:all: \
+        --index-url "${MUSA_PIP_INDEX_URL}" \
+        -r /tmp/mate-build-private-dependencies.txt && \
+    python -m pip install \
         --only-binary=:all: \
         --index-url "${MUSA_PIP_INDEX_URL}" \
         --extra-index-url "${PYPI_INDEX_URL}" \
-        -r /tmp/mate-build-dependencies.txt && \
+        -r /tmp/mate-build-tilelang-dependencies.txt && \
+    python -m pip install \
+        --only-binary=:all: \
+        --index-url "${PYPI_INDEX_URL}" \
+        -r /tmp/mate-build-public-dependencies.txt && \
     MATE_REPOSITORY="${MATE_REPOSITORY}" \
     VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
@@ -482,14 +492,27 @@ ARG MUSA_PIP_INDEX_URL
 
 WORKDIR /vllm-workspace
 COPY --from=mate_packages /tmp/mate-wheels/ /tmp/mate-wheels/
-COPY --from=mate_packages /tmp/mate-build-dependencies.txt /tmp/mate-build-dependencies.txt
+COPY --from=mate_packages /tmp/mate-build-private-dependencies.txt /tmp/mate-build-private-dependencies.txt
+COPY --from=mate_packages /tmp/mate-build-tilelang-dependencies.txt /tmp/mate-build-tilelang-dependencies.txt
+COPY --from=mate_packages /tmp/mate-build-public-dependencies.txt /tmp/mate-build-public-dependencies.txt
 RUN python -m pip install --no-deps --no-cache-dir /tmp/mate-wheels/*.whl && \
+    python -m pip install \
+        --no-deps \
+        --only-binary=:all: \
+        --index-url "${MUSA_PIP_INDEX_URL}" \
+        -r /tmp/mate-build-private-dependencies.txt && \
     python -m pip install \
         --only-binary=:all: \
         --index-url "${MUSA_PIP_INDEX_URL}" \
         --extra-index-url "${PYPI_INDEX_URL}" \
-        -r /tmp/mate-build-dependencies.txt && \
-    rm -rf /tmp/mate-wheels /tmp/mate-build-dependencies.txt
+        -r /tmp/mate-build-tilelang-dependencies.txt && \
+    python -m pip install \
+        --only-binary=:all: \
+        --index-url "${PYPI_INDEX_URL}" \
+        -r /tmp/mate-build-public-dependencies.txt && \
+    rm -rf /tmp/mate-wheels /tmp/mate-build-private-dependencies.txt \
+        /tmp/mate-build-tilelang-dependencies.txt \
+        /tmp/mate-build-public-dependencies.txt /tmp/mate-build-dependencies.txt
 COPY docker/patches/apply_mate_dynamo_bool_patch.py \
      docker/patches/mate-dynamo-bool-augassign.patch \
      /tmp/vllm-musa-mate-patch/

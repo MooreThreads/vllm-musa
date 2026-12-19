@@ -127,6 +127,13 @@ def _requirements(path: Path) -> dict[str, str]:
     return requirements
 
 
+def _requirement_name(requirement: str) -> str:
+    match = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", requirement.strip())
+    if not match:
+        raise RuntimeError(f"unable to parse dependency name: {requirement!r}")
+    return match.group(1).lower().replace("_", "-")
+
+
 def _build_packages(source_dir: Path, wheel_dir: Path) -> None:
     wheel_dir.mkdir(parents=True, exist_ok=True)
     projects = [_CORE_PROJECT, *_WRAPPERS]
@@ -166,7 +173,9 @@ def _read_declared_dependencies(source_dir: Path) -> list[str]:
     return dependencies
 
 
-def _write_dependency_requirements(source_dir: Path, output: Path) -> None:
+def _write_dependency_requirements(
+    source_dir: Path, output: Path, private_requirements: Path | None = None
+) -> None:
     dependencies = _read_declared_dependencies(source_dir)
     tilelang = [
         dependency
@@ -178,11 +187,44 @@ def _write_dependency_requirements(source_dir: Path, output: Path) -> None:
             "pinned MATE metadata must declare exactly one tilelang-musa pin, "
             f"found {tilelang}"
         )
-    # Keep the complete dependency list from the pinned checkout.  TileLang is
+    # Keep the complete dependency list from the pinned checkout. TileLang is
     # required to be an exact pin, while the other entries are intentionally
     # carried through unchanged so a future MATE release cannot silently add a
     # runtime dependency that this image never installs.
     output.write_text("\n".join(dependencies) + "\n", encoding="utf-8")
+    if private_requirements is None:
+        return
+
+    private_names = set(_requirements(private_requirements))
+    # TileLang is discovered from MATE metadata and is intentionally not a
+    # static requirement in musa_private.txt. It must resolve from the MUSA
+    # index, with its transitive dependencies allowed from public PyPI.
+    private = [
+        dependency
+        for dependency in dependencies
+        if _requirement_name(dependency) in private_names
+        and _requirement_name(dependency) != "tilelang-musa"
+    ]
+    tilelang_dependencies = [
+        dependency
+        for dependency in dependencies
+        if _requirement_name(dependency) == "tilelang-musa"
+    ]
+    public = [
+        dependency
+        for dependency in dependencies
+        if _requirement_name(dependency) not in private_names
+        and _requirement_name(dependency) != "tilelang-musa"
+    ]
+    output.with_name("mate-build-private-dependencies.txt").write_text(
+        "\n".join(private) + ("\n" if private else ""), encoding="utf-8"
+    )
+    output.with_name("mate-build-tilelang-dependencies.txt").write_text(
+        "\n".join(tilelang_dependencies) + "\n", encoding="utf-8"
+    )
+    output.with_name("mate-build-public-dependencies.txt").write_text(
+        "\n".join(public) + ("\n" if public else ""), encoding="utf-8"
+    )
 
 
 def _prepare_source(args: argparse.Namespace) -> str:
@@ -196,7 +238,9 @@ def _prepare_source(args: argparse.Namespace) -> str:
     _materialize_source(args.source_dir, args.repository, commit)
     _verify_source_version(args.source_dir, tag)
     _write_dependency_requirements(
-        args.source_dir, args.wheel_dir.parent / "mate-build-dependencies.txt"
+        args.source_dir,
+        args.wheel_dir.parent / "mate-build-dependencies.txt",
+        args.private_requirements,
     )
     return commit
 
@@ -237,6 +281,7 @@ def main() -> None:
     parser.add_argument("--requirements", type=Path, required=True)
     parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--wheel-dir", type=Path, required=True)
+    parser.add_argument("--private-requirements", type=Path)
     parser.add_argument(
         "--repository", default=os.environ.get("MATE_REPOSITORY", _MATE_REPOSITORY)
     )

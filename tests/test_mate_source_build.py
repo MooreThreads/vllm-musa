@@ -60,6 +60,9 @@ def test_docker_keeps_only_mubin_binary_only() -> None:
     assert "mate-mubin" in PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
     assert "tilelang-musa" not in PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
     assert "mate-mubin" not in SOURCE_REQUIREMENTS.read_text(encoding="utf-8")
+    assert "mate-build-private-dependencies.txt" in dockerfile
+    assert "mate-build-tilelang-dependencies.txt" in dockerfile
+    assert "mate-build-public-dependencies.txt" in dockerfile
 
 
 def test_builder_extracts_tilelang_from_pinned_mate_metadata(tmp_path: Path) -> None:
@@ -83,6 +86,35 @@ def test_builder_extracts_tilelang_from_pinned_mate_metadata(tmp_path: Path) -> 
         "tilelang-musa==0.1.12+musa.5\n"
         "new-dependency>=1\n"
     )
+
+
+def test_builder_partitions_metadata_dependencies_by_index(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_mate_packages", BUILDER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    source = tmp_path / "mate"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["torch>=2.7.0", '
+        '"tilelang-musa==0.1.12+musa.5", "new-dependency>=1"]\n',
+        encoding="utf-8",
+    )
+    private = tmp_path / "musa_private.txt"
+    private.write_text("torch==2.13.0.post1+musa5.2.0\n", encoding="utf-8")
+    output = tmp_path / "mate-build-dependencies.txt"
+    module._write_dependency_requirements(source, output, private)
+    assert (tmp_path / "mate-build-private-dependencies.txt").read_text(
+        encoding="utf-8"
+    ) == "torch>=2.7.0\n"
+    assert (tmp_path / "mate-build-tilelang-dependencies.txt").read_text(
+        encoding="utf-8"
+    ) == "tilelang-musa==0.1.12+musa.5\n"
+    assert (tmp_path / "mate-build-public-dependencies.txt").read_text(
+        encoding="utf-8"
+    ) == "new-dependency>=1\n"
 
 
 def test_builder_verifies_expected_source_wheel_versions(tmp_path: Path) -> None:
