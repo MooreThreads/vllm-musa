@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / "docker/musa.Dockerfile"
 BUILDER = ROOT / "docker/build_mate_packages.py"
+MANIFEST = ROOT / "MANIFEST.in"
 PRIVATE_REQUIREMENTS = ROOT / "requirements/musa_private.txt"
 SOURCE_REQUIREMENTS = ROOT / "requirements/mate_source.txt"
 
@@ -19,6 +20,9 @@ def test_mate_source_pin_and_wrapper_builder_are_tracked() -> None:
     assert "_verify_source_version" in BUILDER.read_text(encoding="utf-8")
     assert "submodule" in BUILDER.read_text(encoding="utf-8")
     assert "update" in BUILDER.read_text(encoding="utf-8")
+    assert "include docker/build_mate_packages.py" in MANIFEST.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_builder_covers_mate_and_every_source_built_wrapper() -> None:
