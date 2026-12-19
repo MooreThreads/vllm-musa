@@ -167,20 +167,20 @@ def _build_packages(source_dir: Path, wheel_dir: Path) -> None:
 
 
 def _read_declared_dependencies(source_dir: Path) -> list[str]:
-    """Read all MATE runtime dependencies from its pinned metadata."""
-    with (source_dir / "pyproject.toml").open("rb") as pyproject_file:
-        metadata = tomllib.load(pyproject_file)
-    try:
-        dependencies = metadata["project"]["dependencies"]
-    except KeyError as error:
-        raise RuntimeError(
-            "pinned MATE source does not declare project dependencies"
-        ) from error
-    if not isinstance(dependencies, list) or not all(
-        isinstance(dependency, str) for dependency in dependencies
-    ):
-        raise RuntimeError("pinned MATE project dependencies must be a list of strings")
-    return dependencies
+    """Read runtime dependencies from every buildable pinned MATE project."""
+    dependencies: list[str] = []
+    for project_dir, _ in _discover_projects(source_dir):
+        with (project_dir / "pyproject.toml").open("rb") as pyproject_file:
+            metadata = tomllib.load(pyproject_file)
+        project_dependencies = metadata.get("project", {}).get("dependencies", [])
+        if not isinstance(project_dependencies, list) or not all(
+            isinstance(dependency, str) for dependency in project_dependencies
+        ):
+            raise RuntimeError(
+                f"MATE project dependencies must be a list of strings: {project_dir}"
+            )
+        dependencies.extend(project_dependencies)
+    return list(dict.fromkeys(dependencies))
 
 
 def _write_dependency_requirements(

@@ -67,7 +67,7 @@ def test_builder_extracts_tilelang_from_pinned_mate_metadata(tmp_path: Path) -> 
     source = tmp_path / "mate"
     source.mkdir()
     (source / "pyproject.toml").write_text(
-        '[project]\ndependencies = ["torch>=2.7.0", '
+        '[project]\nname = "mate"\ndependencies = ["torch>=2.7.0", '
         '"tilelang-musa==0.1.12+musa.5", "new-dependency>=1"]\n',
         encoding="utf-8",
     )
@@ -88,7 +88,7 @@ def test_builder_partitions_metadata_dependencies_by_index(tmp_path: Path) -> No
     source = tmp_path / "mate"
     source.mkdir()
     (source / "pyproject.toml").write_text(
-        '[project]\ndependencies = ["torch>=2.7.0", '
+        '[project]\nname = "mate"\ndependencies = ["torch>=2.7.0", '
         '"tilelang-musa==0.1.12+musa.5", "new-dependency>=1"]\n',
         encoding="utf-8",
     )
@@ -182,6 +182,29 @@ def test_builder_builds_fixture_projects(tmp_path: Path) -> None:
     module._build_packages(source, wheel_dir)
     module._verify_wheels(wheel_dir, tmp_path / "requirements.txt", source, "0.2.9")
     assert len(tuple(wheel_dir.glob("*.whl"))) == 6
+
+
+def test_builder_collects_dependencies_from_all_projects(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_mate_packages", BUILDER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "mate"\ndependencies = ["torch>=2.7"]\n',
+        encoding="utf-8",
+    )
+    wrapper = tmp_path / "wrappers" / "new"
+    wrapper.mkdir(parents=True)
+    (wrapper / "pyproject.toml").write_text(
+        '[project]\nname = "new-wrapper"\ndependencies = ["new-runtime>=1"]\n',
+        encoding="utf-8",
+    )
+    assert module._read_declared_dependencies(tmp_path) == [
+        "torch>=2.7",
+        "new-runtime>=1",
+    ]
 
 
 def test_builder_materializes_file_backed_pinned_checkout(tmp_path: Path) -> None:
