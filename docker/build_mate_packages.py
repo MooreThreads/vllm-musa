@@ -127,6 +127,10 @@ def _requirement_name(requirement: str) -> str:
     return match.group(1).lower().replace("_", "-")
 
 
+def _normalize_distribution_name(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
 def _discover_projects(source_dir: Path) -> list[tuple[Path, str]]:
     projects: list[tuple[Path, str]] = []
     for pyproject in sorted(source_dir.rglob("pyproject.toml")):
@@ -251,8 +255,15 @@ def _prepare_source(args: argparse.Namespace) -> str:
     return commit
 
 
-def _verify_wheels(wheel_dir: Path, requirements_file: Path, source_dir: Path) -> None:
-    expected = {name.replace("_", "-") for _, name in _discover_projects(source_dir)}
+def _verify_wheels(
+    wheel_dir: Path, requirements_file: Path, source_dir: Path, mate_version: str
+) -> None:
+    expected = {
+        _normalize_distribution_name(name): (
+            mate_version if name == "mate" else f"{mate_version}+musa"
+        )
+        for _, name in _discover_projects(source_dir)
+    }
     wheels = sorted(wheel_dir.glob("*.whl"))
     if len(wheels) != len(expected):
         raise RuntimeError(
@@ -266,11 +277,10 @@ def _verify_wheels(wheel_dir: Path, requirements_file: Path, source_dir: Path) -
     actual: dict[str, str] = {}
     for wheel in wheels:
         name, version, _, _ = parse_wheel_filename(wheel.name)
-        actual[name.replace("_", "-")] = str(version)
-    if set(actual) != expected:
+        actual[_normalize_distribution_name(str(name))] = str(version)
+    if actual != expected:
         raise RuntimeError(
-            f"MATE project wheel set drifted: expected {sorted(expected)}, "
-            f"got {sorted(actual)}"
+            f"MATE project wheel versions drifted: expected {expected}, got {actual}"
         )
     requirements_file.write_text(
         "".join(f"{name}=={version}\n" for name, version in sorted(actual.items())),
@@ -308,7 +318,8 @@ def main() -> None:
             print(f"PASS MATE source prepared commit={commit}")
             return
         _build_packages(args.source_dir, args.wheel_dir)
-    _verify_wheels(args.wheel_dir, args.requirements, args.source_dir)
+    mate_tag = _read_pins(args.pins)["MATE_TAG"].lstrip("v")
+    _verify_wheels(args.wheel_dir, args.requirements, args.source_dir, mate_tag)
     print(
         f"PASS MATE wrappers commit={commit} wheels="
         f"{', '.join(wheel.name for wheel in sorted(args.wheel_dir.glob('*.whl')))}"

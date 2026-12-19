@@ -144,7 +144,7 @@ def test_builder_verifies_expected_source_wheel_versions(tmp_path: Path) -> None
             f'[project]\nname = "{project_name}"\n', encoding="utf-8"
         )
     requirements = tmp_path / "requirements.txt"
-    module._verify_wheels(wheel_dir, requirements, source)
+    module._verify_wheels(wheel_dir, requirements, source, "0.2.9")
 
 
 def test_builder_builds_fixture_projects(tmp_path: Path) -> None:
@@ -180,7 +180,7 @@ def test_builder_builds_fixture_projects(tmp_path: Path) -> None:
         )
     wheel_dir = tmp_path / "wheels"
     module._build_packages(source, wheel_dir)
-    module._verify_wheels(wheel_dir, tmp_path / "requirements.txt", source)
+    module._verify_wheels(wheel_dir, tmp_path / "requirements.txt", source, "0.2.9")
     assert len(tuple(wheel_dir.glob("*.whl"))) == 6
 
 
