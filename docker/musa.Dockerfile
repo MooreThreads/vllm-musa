@@ -298,8 +298,10 @@ ENV MTGPU_TARGET=mp_31 \
 # Split across two indexes (per the MUSA release_5.2.0 wheel guide):
 #   * PYPI_INDEX_URL (public PyPI): build tools, common.txt runtime deps,
 #     transformers, and the MUSA wheels' ordinary deps.
-#   * MUSA_PIP_INDEX_URL (internal MT index): the MUSA/MT wheels pinned in
-#     requirements/musa_private.txt (torch, torch_musa, MATE, flash_attn_3, ...).
+#   * MUSA_PIP_INDEX_URL (internal MT index): the binary MUSA/MT wheels pinned
+#     in requirements/musa_private.txt (torch, torch_musa, MUBIN, ...).
+#     MATE and its compatibility wrappers are built from the pinned source
+#     checkout in the next stage.
 # Some MUSA names (torch, mate, apache-tvm-ffi) also exist on public PyPI, so the
 # two indexes must never be merged into one resolve or pip may pick the wrong
 # (CUDA/CPU) wheel. URLs live only in docker/build_image.sh and come in as build
@@ -346,6 +348,27 @@ RUN python -m pip install \
         --extra-index-url "${PYPI_INDEX_URL}" \
         -r requirements/musa_private.txt
 
+# Build the MATE compatibility wrappers from the exact source commit recorded
+# in third_party/PINS. The pre-generated MUBIN distribution stays on the private
+# index path above. This stage is intentionally separate so the source checkout
+# and wheel artifacts never become part of the runtime source tree.
+FROM vllm_musa_deps AS mate_packages
+
+ARG MATE_REPOSITORY=https://github.com/MooreThreads/mate.git
+ARG VLLM_MUSA_GIT_PROXY
+
+COPY third_party/PINS /tmp/vllm-musa-pins/PINS
+COPY requirements/mate_source.txt /tmp/vllm-runtime-requirements/requirements/mate_source.txt
+COPY docker/build_mate_packages.py build_utils/git_proxy.py /tmp/vllm-musa-mate-build/
+RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
+    VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
+    python /tmp/vllm-musa-mate-build/build_mate_packages.py \
+        --pins /tmp/vllm-musa-pins/PINS \
+        --requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
+        --source-dir /tmp/mate-source \
+        --wheel-dir /tmp/mate-wheels && \
+    python -m pip install --no-deps --no-cache-dir /tmp/mate-wheels/*.whl
+
 # MATE <0.2.6 emits invalid FX code for boolean augmented assignment.
 COPY docker/patches/apply_mate_dynamo_bool_patch.py \
      docker/patches/mate-dynamo-bool-augassign.patch \
@@ -353,7 +376,7 @@ COPY docker/patches/apply_mate_dynamo_bool_patch.py \
 RUN python /tmp/vllm-musa-mate-patch/apply_mate_dynamo_bool_patch.py && \
     rm -rf /tmp/vllm-musa-mate-patch
 
-FROM vllm_musa_deps AS vllm_musa_installed
+FROM mate_packages AS vllm_musa_installed
 
 # setup.py installs the vendored vLLM editable with --no-deps. The outer
 # vllm-musa distribution supplies the shared runtime requirements.
@@ -370,7 +393,9 @@ COPY . /vllm-workspace
 # torchada's table, each spelled for its reader.
 RUN python docker/check_musa_arch_env.py
 RUN python -m pip install \
-        -e . --no-build-isolation -c requirements/musa_private.txt -v
+        -e . --no-build-isolation \
+        -c requirements/musa_private.txt \
+        -c requirements/mate_source.txt -v
 
 RUN python docker/verify_installed_dependencies.py && python -m pip check && \
     cd /tmp && \
@@ -439,6 +464,14 @@ FROM vllm_musa_deps AS vllm_runtime
 ARG PYPI_INDEX_URL
 
 WORKDIR /vllm-workspace
+COPY --from=mate_packages /tmp/mate-wheels/ /tmp/mate-wheels/
+RUN python -m pip install --no-deps --no-cache-dir /tmp/mate-wheels/*.whl && \
+    rm -rf /tmp/mate-wheels
+COPY docker/patches/apply_mate_dynamo_bool_patch.py \
+     docker/patches/mate-dynamo-bool-augassign.patch \
+     /tmp/vllm-musa-mate-patch/
+RUN python /tmp/vllm-musa-mate-patch/apply_mate_dynamo_bool_patch.py && \
+    rm -rf /tmp/vllm-musa-mate-patch
 COPY --from=vllm_wheel /tmp/vllm-wheel/ /tmp/vllm-wheel/
 COPY docker/verify_installed_dependencies.py /tmp/verify_installed_dependencies.py
 
@@ -446,6 +479,7 @@ RUN python -m pip install \
         --no-cache-dir \
         --index-url "${PYPI_INDEX_URL}" \
         -c /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
+        -c /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
         /tmp/vllm-wheel/*.whl && \
     VLLM_MUSA_REQUIREMENTS_ROOT=/tmp/vllm-runtime-requirements \
         python /tmp/verify_installed_dependencies.py && \

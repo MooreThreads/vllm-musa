@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Fetch the pinned MATE checkout and build MATE plus its wrappers.
+
+The MUBIN package remains a private pre-generated wheel. Keeping the source
+checkout and wheel build in one small, testable command makes the Docker stage
+reproducible without putting a ``git+`` requirement into package metadata.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if (_REPO_ROOT / "build_utils").is_dir():
+    sys.path.insert(0, str(_REPO_ROOT))
+
+try:
+    from build_utils.git_proxy import candidate_commands
+except ModuleNotFoundError:
+    # The Docker stage copies this helper next to git_proxy.py instead of
+    # copying the whole repository's build_utils package.
+    from git_proxy import candidate_commands
+
+_MATE_REPOSITORY = "https://github.com/MooreThreads/mate.git"
+_CORE_PROJECT = "."
+_WRAPPERS = (
+    "wrappers/flash-attention",
+    "wrappers/FlashMLA",
+    "wrappers/FlashInfer",
+    "wrappers/DeepGEMM",
+    "wrappers/SageAttention",
+)
+
+
+def _read_pins(path: Path) -> dict[str, str]:
+    pins: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            pins[key.strip()] = value.split("#", 1)[0].strip()
+    return pins
+
+
+def _run_git(command: list[str], *, cwd: Path) -> None:
+    attempts = candidate_commands(command)
+    last_error: subprocess.CalledProcessError | None = None
+    for attempt in attempts:
+        try:
+            subprocess.run(attempt, cwd=cwd, check=True)
+            return
+        except subprocess.CalledProcessError as error:
+            last_error = error
+            if len(attempts) == 1:
+                raise
+            print(f"git command failed, retrying directly: {' '.join(command)}")
+    assert last_error is not None
+    raise last_error
+
+
+def _materialize_source(source_dir: Path, repository: str, commit: str) -> None:
+    if source_dir.exists():
+        raise RuntimeError(f"MATE source directory already exists: {source_dir}")
+    source_dir.parent.mkdir(parents=True, exist_ok=True)
+    source_dir.mkdir()
+    _run_git(["git", "init", "-q"], cwd=source_dir)
+    _run_git(["git", "remote", "add", "origin", repository], cwd=source_dir)
+    _run_git(["git", "fetch", "--depth", "1", "origin", commit], cwd=source_dir)
+    _run_git(["git", "checkout", "--detach", "FETCH_HEAD"], cwd=source_dir)
+    actual = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=source_dir, text=True
+    ).strip()
+    if actual != commit:
+        raise RuntimeError(f"MATE checkout drifted: expected {commit}, got {actual}")
+    _run_git(
+        [
+            "git",
+            "submodule",
+            "update",
+            "--init",
+            "--depth",
+            "1",
+            "--",
+            "3rdparty/mutlass",
+        ],
+        cwd=source_dir,
+    )
+    mutlass_headers = source_dir / "3rdparty/mutlass/include"
+    if not mutlass_headers.is_dir():
+        raise RuntimeError(f"MATE mutlass submodule is missing: {mutlass_headers}")
+
+
+def _verify_source_version(source_dir: Path, tag: str) -> None:
+    version_file = source_dir / "version.txt"
+    if not version_file.is_file():
+        raise RuntimeError(f"pinned MATE checkout has no version.txt: {version_file}")
+    expected = tag.removeprefix("v")
+    actual = version_file.read_text(encoding="utf-8").strip()
+    if actual != expected:
+        raise RuntimeError(
+            f"MATE source version drifted: expected {expected}, got {actual}"
+        )
+
+
+def _requirements(path: Path) -> dict[str, str]:
+    requirements: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([^=<>!~\s]+)==([^\s]+)", line)
+        if match:
+            requirements[match.group(1).lower().replace("_", "-")] = match.group(2)
+    return requirements
+
+
+def _build_packages(source_dir: Path, wheel_dir: Path) -> None:
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    projects = [_CORE_PROJECT, *_WRAPPERS]
+    for relative_dir in projects:
+        project_dir = source_dir / relative_dir
+        if not (project_dir / "pyproject.toml").is_file():
+            raise RuntimeError(f"missing pinned MATE project: {project_dir}")
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "build",
+                "--wheel",
+                "--no-isolation",
+                "--outdir",
+                str(wheel_dir),
+            ],
+            cwd=project_dir,
+            check=True,
+        )
+
+
+def _verify_wheels(wheel_dir: Path, requirements_file: Path) -> None:
+    requirements = _requirements(requirements_file)
+    expected = {
+        "mate": requirements["mate"],
+        "flash-attn-3": requirements["flash-attn-3"],
+        "flash-mla": requirements["flash-mla"],
+        "deep-gemm": requirements["deep-gemm"],
+        "flashinfer-python": requirements["flashinfer-python"],
+        "sageattention": requirements["sageattention"],
+    }
+    wheels = sorted(wheel_dir.glob("*.whl"))
+    if len(wheels) != len(expected):
+        raise RuntimeError(
+            f"expected {len(expected)} MATE wrapper wheels, found {len(wheels)}: "
+            f"{[wheel.name for wheel in wheels]}"
+        )
+    # Wheel filenames are normalized, so comparing their distribution/version
+    # fields avoids importing a package in the GPU-less build stage.
+    from packaging.utils import parse_wheel_filename
+
+    actual: dict[str, str] = {}
+    for wheel in wheels:
+        name, version, _, _ = parse_wheel_filename(wheel.name)
+        actual[name.replace("_", "-")] = str(version)
+    if actual != expected:
+        raise RuntimeError(
+            f"MATE wrapper wheel versions drifted: expected {expected}, got {actual}"
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--pins", type=Path, required=True)
+    parser.add_argument("--requirements", type=Path, required=True)
+    parser.add_argument("--source-dir", type=Path, required=True)
+    parser.add_argument("--wheel-dir", type=Path, required=True)
+    parser.add_argument(
+        "--repository", default=os.environ.get("MATE_REPOSITORY", _MATE_REPOSITORY)
+    )
+    args = parser.parse_args()
+
+    pins = _read_pins(args.pins)
+    commit = pins.get("MATE_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RuntimeError(f"MATE_COMMIT must be a 40-character SHA, got {commit!r}")
+    tag = pins.get("MATE_TAG", "")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", tag):
+        raise RuntimeError(f"MATE_TAG must be a release tag, got {tag!r}")
+    _materialize_source(args.source_dir, args.repository, commit)
+    _verify_source_version(args.source_dir, tag)
+    _build_packages(args.source_dir, args.wheel_dir)
+    _verify_wheels(args.wheel_dir, args.requirements)
+    print(
+        f"PASS MATE wrappers commit={commit} wheels="
+        f"{', '.join(wheel.name for wheel in sorted(args.wheel_dir.glob('*.whl')))}"
+    )
+
+
+if __name__ == "__main__":
+    main()

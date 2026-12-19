@@ -15,7 +15,7 @@ def test_use_group128(capacity, k, expected):
 
 
 def test_mate_pin_has_been_reviewed_for_masked_group128():
-    pin_file = Path(__file__).resolve().parents[1] / "requirements/musa_private.txt"
+    pin_file = Path(__file__).resolve().parents[1] / "requirements/mate_source.txt"
     mate_pins = [
         line for line in pin_file.read_text().splitlines() if line.startswith("mate==")
     ]

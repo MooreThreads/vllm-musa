@@ -21,6 +21,7 @@ ROOT = Path(
 )
 REQUIREMENT_FILES = (
     ROOT / "requirements/musa_private.txt",
+    ROOT / "requirements/mate_source.txt",
     ROOT / "requirements/common.txt",
 )
 

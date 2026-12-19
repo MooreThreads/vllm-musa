@@ -8,9 +8,11 @@ point — it defines every setting in one place and passes them to the build as
 The resulting image contains:
 
 - the MUSA runtime SDK (installed from apt),
-- the MUSA/MT Python wheels (`torch`, `torch_musa`, `mate`, `flash_attn_3`,
-  `flash_mla`, `deep-gemm`, `tilelang_musa`, `apache-tvm-ffi`,
-  `torch_c_dlpack_ext`),
+- the MUSA/MT Python wheels (`torch`, `torch_musa`, `mate-mubin`, `tilelang_musa`,
+  `apache-tvm-ffi`, and `torch_c_dlpack_ext`),
+- MATE compatibility wrappers (`flash_attn_3`, `flash_mla`, `deep-gemm`,
+  `flashinfer-python`, and `sageattention`) built from the commit in
+  `third_party/PINS`,
 - `torchada` and the other common runtime dependencies from the public index,
 - a bundled `vllm-musa` wheel containing the `vllm` and `vllm_musa` import packages,
 - the `vllm-rs` executable when `BUILD_VLLM_RS=1`,
@@ -35,7 +37,7 @@ wheel and do not retain the upstream source checkout.
   - a public PyPI index/mirror (`PYPI_INDEX_URL`) — ordinary third-party wheels
     and the vendored vLLM's dependencies,
   - the MUSA apt source (`MUSA_APT_SOURCE`) — the runtime SDK,
-  - GitHub — the vendored vLLM/FlashInfer/DeepSelect clones, the Rust
+  - GitHub — the pinned MATE wrapper, vendored vLLM/FlashInfer/DeepSelect clones, the Rust
     frontend's `llm-multimodal` dependency when the Rust frontend is enabled.
 - A MUSA GPU is required for serving and accelerator smoke tests.
 
@@ -195,6 +197,7 @@ under `/vllm-workspace`.
 | `PYPI_INDEX_URL` | `https://mirrors.ustc.edu.cn/pypi/simple` | Public index for ordinary third-party wheels **and** the vendored vLLM's dependencies. |
 | `MUSA_PIP_INDEX_URL` | `https://dl.mthreads.com/repo/api/pypi/pypi/simple` | Moore Threads index for the MUSA/MT wheels. |
 | `VLLM_MUSA_GIT_PROXY` | `https://gh-proxy.org/` | Mirror for the pinned source fetches that `setup.py` performs while building the image. Empty keeps the default; `0` fetches from github.com directly. |
+| `MATE_REPOSITORY` | `https://github.com/MooreThreads/mate.git` | Source repository used to build the pinned MATE compatibility wrappers. The commit remains authoritative in `third_party/PINS`. |
 | `MOONCAKE_VERSION` | `0.3.14` | Exact `mooncake-transfer-engine-musa` version installed from `PYPI_INDEX_URL`. The wheel provides both the Transfer Engine and the Store bindings. |
 | `BUILD_VLLM_RS` | `1` | `1`: build and install the `vllm-rs` executable; `0`: omit it and skip the Rust toolchain setup. |
 | `IMAGE_REPOSITORY` | `vllm-musa` | Image repository name. |
@@ -292,20 +295,25 @@ for the documented container shape and host-runtime prerequisite.
 
    The split keeps names like `torch`/`mate`/`apache-tvm-ffi` resolving from the
    internal index only, so pip never pulls the unrelated public (CUDA) builds.
-5. **vllm_musa_installed** — copies the source, builds `vllm-musa` + vendored
+5. **mate_packages** — checks out the immutable `MATE_COMMIT` from
+   `third_party/PINS`, builds `mate` and the five compatibility wrappers, and
+   installs their local wheels. Pre-generated `mate-mubin` remains a binary
+   install from the Moore Threads index.
+6. **vllm_musa_installed** — copies the source, builds `vllm-musa` + vendored
    vLLM in editable mode, and verifies the installed dependencies.
-6. **vllm_rs_build** — optionally builds the `vllm-rs` executable
+7. **vllm_rs_build** — optionally builds the `vllm-rs` executable
    (`BUILD_VLLM_RS`) without carrying the Rust toolchain into the final image.
-7. **vllm_wheel** — packages the patched vLLM source and prepared native
+8. **vllm_wheel** — packages the patched vLLM source and prepared native
    extensions into the `vllm-musa` wheel.
-8. **vllm_runtime** — installs the wheel with its public dependencies and the
+9. **vllm_runtime** — installs the local MATE wrapper wheels and the vLLM wheel
+   with its public dependencies and the
    private stack constraints, then copies the runtime workspace files.
-9. **test** — exposes the source-bearing editable installation.
-10. **mooncake** — installs the pinned `mooncake-transfer-engine-musa` wheel on
+10. **test** — exposes the source-bearing editable installation.
+11. **mooncake** — installs the pinned `mooncake-transfer-engine-musa` wheel on
    top of the torch/vLLM stack.
-11. **final** — verifies wheel ownership and dependencies, enables MUSA device
+12. **final** — verifies wheel ownership and dependencies, enables MUSA device
     visibility, and opens a shell by default.
-12. **vllm-openai** — the default serving target, with `vllm serve` as its
+13. **vllm-openai** — the default serving target, with `vllm serve` as its
    entrypoint.
 
 The Triton `3.2.0` pin is intentional for the MUSA 5.2 stack and is maintained
@@ -329,6 +337,11 @@ and Python dependencies described in the installation guide, then run
 `python -m build --wheel --no-isolation` in the unpacked directory. The wheel
 build prepares the commits recorded in `third_party/PINS`.
 
+The image build also checks out `MATE_COMMIT` and builds `mate` plus the
+compatibility wrappers from that checkout. Only `mate-mubin` remains a direct
+install from the Moore Threads index. `mate-mubin` is a pre-generated artifact
+package and is deliberately not rebuilt from the source checkout.
+
 The `vllm-musa` wheel bundles both Python import packages. Install the pinned
 hardware dependencies from the MUSA index first, then resolve the wheel's
 public dependencies with the same pins as constraints:
@@ -336,10 +349,14 @@ public dependencies with the same pins as constraints:
 ```bash
 python -m pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
   --extra-index-url "${MUSA_PIP_INDEX_URL}" -r requirements/musa_private.txt
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
-  -c requirements/musa_private.txt /path/to/vllm_musa-*.whl
+  -c requirements/musa_private.txt -c requirements/mate_source.txt \
+  /path/to/vllm_musa-*.whl
 ```
 
 > [!NOTE]

@@ -1,8 +1,10 @@
-# MUSA/MT self-built wheels, published on the Moore Threads index:
+# MUSA/MT runtime wheels, published on the Moore Threads index:
 #   https://dl.mthreads.com/repo/api/pypi/pypi/simple
 #
-# Install these with the Moore Threads index as the sole --index-url (see
-# docker/musa.Dockerfile). Do NOT add --index-url/--extra-index-url directives to
+# MUSA wheels and MUBIN are installed from the Moore Threads index. The MATE
+# core and compatibility wrappers are source-built from requirements/mate_source.txt
+# and the commit in third_party/PINS by docker/musa.Dockerfile.
+# Do NOT add --index-url/--extra-index-url directives to
 # this file: it is pulled in by requirements/musa.txt (and thus setup.py
 # install_requires), and a pip index directive in a requirements file applies to
 # the whole invocation. It would then route the ordinary public-PyPI deps
@@ -18,13 +20,7 @@ torch_musa==2.13.0.post1+musa5.2.0
 torchvision==0.28.0.post1+musa5.2.0
 # torchaudio has no 2.13 release; 2.11.0.post2 is the build paired with torch 2.13.
 torchaudio==2.11.0.post2+musa5.2.0
-mate==0.2.8.post1
 mate-mubin==0.2.8.post1
-flash_attn_3==0.2.8.post1+musa
-flash_mla==0.2.8.post1+musa
-deep-gemm==0.2.8.post1+musa
-flashinfer-python==0.2.8.post1+musa
-sageattention==0.2.8.post1+musa
 deep_ep==1.1.0+musa5.2.0torch2.13.0.post1
 # The MUSA 5.2.0 Triton backend remains pinned independently of the PyTorch
 # release.
