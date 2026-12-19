@@ -39,7 +39,11 @@ NATIVE_MODULES = (
 )
 EXTRA_REQUIREMENTS = {
     "dev": {"pytest", "ruff"},
-    "musa": {"torch", "torch-musa", "mate", "flashinfer-python"},
+    "musa": {
+        "torch",
+        "torch-musa",
+        "mate",
+    },
 }
 
 EXPECTED_ENTRY_POINTS = {

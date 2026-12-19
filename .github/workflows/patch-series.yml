@@ -83,7 +83,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install offline test runner
-        run: python -m pip install 'pytest>=8,<9' 'ruff==0.15.1' build packaging 'transformers==5.19.0'
+        run: python -m pip install 'pytest>=8,<9' 'ruff==0.15.1' build packaging setuptools wheel 'transformers==5.19.0'
       - name: Check public MUSA wheels at the default image build index
         shell: bash
         run: |
@@ -146,6 +146,7 @@ jobs:
         run: |
           python -m pytest -q tests/test_musa_docker_contract.py \
             tests/test_bundle_vllm.py tests/test_inplace_porting_contract.py \
+            tests/test_mate_source_build.py tests/test_mate_029_dependency_contract.py \
             tests/test_packaging_sources.py tests/test_fp8_block_splitk_table_rows.py \
             -k 'not sdist'
       - name: Replay and verify against pristine pin

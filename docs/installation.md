@@ -75,12 +75,30 @@ pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
-pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+
+# MATE and its wrappers are built from the pinned MATE checkout. This creates
+# the local wheels and writes MATE's complete dependency metadata into
+# MUSA-index and public-index requirement files. TileLang is kept exact.
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
+  --private-requirements requirements/musa_private.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --prepare-only
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  -r /tmp/mate-build-private-dependencies.txt
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
   --extra-index-url "${PYPI_INDEX_URL}" \
-  -r requirements/musa_private.txt
+  -r /tmp/mate-build-tilelang-dependencies.txt
+python -m pip install --index-url "${PYPI_INDEX_URL}" \
+  -r /tmp/mate-build-public-dependencies.txt
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --build-only
+python -m pip install --no-deps /tmp/mate-wheels/*.whl
 
 export PIP_INDEX_URL="${PYPI_INDEX_URL}"
-pip install . --no-build-isolation -v
+pip install .[musa] --no-build-isolation -v
 ```
 
 In an existing environment, upgrade torchada to the `requirements/common.txt` pin

@@ -22,6 +22,20 @@ ROOT = Path(
 REQUIREMENT_FILES = (
     ROOT / "requirements/musa_private.txt",
     ROOT / "requirements/common.txt",
+    Path("/tmp/mate-built-requirements.txt"),
+)
+MATE_SOURCE_DISTS = frozenset(
+    {
+        "mate",
+        "flash_attn_3",
+        "flash_mla",
+        "deep-gemm",
+        "flashinfer-python",
+        "sageattention",
+        "deep_select",
+        "flash_kda",
+        "fmha_sm100",
+    }
 )
 
 # Importing these initializes a MUSA device, directly or through tilelang, and
@@ -77,10 +91,18 @@ def requirement_prefix(dist_name: str) -> str:
     """Return the version pinned for ``dist_name`` in the requirement files."""
     pattern = re.compile(rf"^{re.escape(dist_name)}(?:\[[^\]]+\])?==(.+)$")
     for requirement_file in REQUIREMENT_FILES:
+        if not requirement_file.is_file():
+            continue
         for line in requirement_file.read_text().splitlines():
             match = pattern.match(line.strip())
             if match:
                 return match.group(1).split("*", 1)[0]
+    if dist_name in MATE_SOURCE_DISTS:
+        pins = ROOT / "third_party/PINS"
+        for line in pins.read_text().splitlines():
+            if line.startswith("MATE_TAG="):
+                version = line.split("=", 1)[1].lstrip("v")
+                return version if dist_name == "mate" else f"{version}+musa"
     raise RuntimeError(f"missing {dist_name} pin in {REQUIREMENT_FILES}")
 
 

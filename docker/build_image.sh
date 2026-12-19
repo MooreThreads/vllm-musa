@@ -22,9 +22,11 @@ MUSA_RUNTIME_VERSION="${MUSA_RUNTIME_VERSION:-5.2}"
 MCCL_VERSION="${MCCL_VERSION:-2.4.0}"
 MTSHMEM_VERSION="${MTSHMEM_VERSION:-3.2.5.1}"
 
-# Python package indexes. MUSA/MT wheels (torch, torch_musa, mate, ...) resolve
-# from the internal Moore Threads index only; ordinary third-party wheels resolve
-# from public PyPI. See docker/musa.Dockerfile for why the two are not merged.
+# Python package indexes. MUSA/MT wheels (torch, torch_musa, mate, MUBIN, ...)
+# resolve from the internal Moore Threads index only; ordinary third-party
+# wheels resolve from public PyPI. MATE compatibility wrappers are built from
+# the pinned source checkout during the image build. See docker/musa.Dockerfile
+# for why the two indexes are not merged.
 PYPI_INDEX_URL="${PYPI_INDEX_URL:-https://mirrors.ustc.edu.cn/pypi/simple}"
 PIP_BOOTSTRAP_INDEX_URL="${PIP_BOOTSTRAP_INDEX_URL:-${PYPI_INDEX_URL}}"
 MUSA_PIP_INDEX_URL="${MUSA_PIP_INDEX_URL:-https://dl.mthreads.com/repo/api/pypi/pypi/simple}"
@@ -33,6 +35,7 @@ MUSA_PIP_INDEX_URL="${MUSA_PIP_INDEX_URL:-https://dl.mthreads.com/repo/api/pypi/
 # Leave empty for setup.py's default (https://gh-proxy.org/), or set 0 to fetch
 # from github.com directly.
 VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY:-}"
+MATE_REPOSITORY="${MATE_REPOSITORY:-https://github.com/MooreThreads/mate.git}"
 
 PYTORCH_RELEASE="$(
     awk -F'==' '/^torch==/ {gsub(/\.\*/, "", $2); print $2; exit}' \
@@ -68,6 +71,7 @@ docker build \
     --build-arg MUSA_APT_SOURCE="${MUSA_APT_SOURCE}" \
     --build-arg PYPI_INDEX_URL="${PYPI_INDEX_URL}" \
     --build-arg VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
+    --build-arg MATE_REPOSITORY="${MATE_REPOSITORY}" \
     --build-arg MUSA_PIP_INDEX_URL="${MUSA_PIP_INDEX_URL}" \
     --build-arg INSTALL_MUSA_STACK="${INSTALL_MUSA_STACK}" \
     --build-arg MUSA_RUNTIME_VERSION="${MUSA_RUNTIME_VERSION}" \

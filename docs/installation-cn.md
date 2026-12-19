@@ -67,12 +67,30 @@ pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
-pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+
+# MATE 和它的 wrappers 从 third_party/PINS 中的固定提交源码构建。该步骤
+# 同时会从 MATE metadata 生成完整依赖，并按 MUSA 索引和公共索引拆分。
+# 其中 tilelang-musa 仍保留 metadata 中的精确版本。
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
+  --private-requirements requirements/musa_private.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --prepare-only
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  -r /tmp/mate-build-private-dependencies.txt
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
   --extra-index-url "${PYPI_INDEX_URL}" \
-  -r requirements/musa_private.txt
+  -r /tmp/mate-build-tilelang-dependencies.txt
+python -m pip install --index-url "${PYPI_INDEX_URL}" \
+  -r /tmp/mate-build-public-dependencies.txt
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --build-only
+python -m pip install --no-deps /tmp/mate-wheels/*.whl
 
 export PIP_INDEX_URL="${PYPI_INDEX_URL}"
-pip install . --no-build-isolation -v
+pip install .[musa] --no-build-isolation -v
 ```
 
 在已有环境中，请先将 torchada 升级到 `requirements/common.txt` 固定的版本：`setup.py` 在构建时导入 `torchada.arch`。

@@ -183,6 +183,7 @@ def test_musa_image_caps_huggingface_hub():
     )
     assert "--no-deps" not in install
     assert "-c /tmp/vllm-runtime-requirements/requirements/musa_private.txt" in install
+    assert "-c /tmp/mate-built-requirements.txt" in install
 
 
 def test_musa_image_runtime_dependency_contract():
@@ -267,7 +268,7 @@ def test_musa_image_stage_and_optional_component_contract():
     stage_markers = (
         "FROM apt_base AS devel",
         "FROM devel AS vllm_musa_deps",
-        "FROM vllm_musa_deps AS vllm_musa_installed",
+        "FROM mate_packages AS vllm_musa_installed",
         "FROM vllm_musa_installed AS vllm_rs_build",
         "FROM vllm_runtime AS mooncake",
         "FROM mooncake AS final",
@@ -287,13 +288,13 @@ def test_musa_image_stage_and_optional_component_contract():
         assert name not in base_stage
 
     deps_stage = dockerfile.split("FROM devel AS vllm_musa_deps", 1)[1].split(
-        "FROM vllm_musa_deps AS vllm_musa_installed", 1
+        "FROM vllm_musa_deps AS mate_packages", 1
     )[0]
     assert "MTGPU_TARGET=mp_31" in deps_stage
     assert "TORCH_MUSA_ARCH_LIST=31" in deps_stage
     assert "MATE_MUSA_ARCH_LIST=3.1" in deps_stage
 
-    installed_stage = dockerfile.split("FROM vllm_musa_deps AS vllm_musa_installed", 1)[
+    installed_stage = dockerfile.split("FROM mate_packages AS vllm_musa_installed", 1)[
         1
     ].split("FROM vllm_musa_installed AS vllm_rs_build", 1)[0]
     installed_runs = _dockerfile_run_commands(installed_stage)

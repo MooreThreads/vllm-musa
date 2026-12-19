@@ -15,3 +15,8 @@ FLASHINFER_COMMIT=bc29697ba20b7e6bdb728ded98f04788e16ee021
 # and the csrc/musa_api.mu registration of torch.ops.deep_select; upstream vLLM
 # pins vllm-project/DeepSelect for its CUDA build.
 DEEPSELECT_COMMIT=51118421e4ef7f186320256b6dec084a620cf220
+# MATE and its compatibility wrappers are built from the pinned source
+# checkout. Only the pre-generated MUBIN distribution remains a private-index
+# wheel, so the source and binary artifacts stay in one cohort.
+MATE_TAG=v0.2.9
+MATE_COMMIT=d266318599834bb071d2fd629c52150774198fb7
