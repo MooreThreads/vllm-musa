@@ -82,9 +82,7 @@ def test_builder_extracts_tilelang_from_pinned_mate_metadata(tmp_path: Path) -> 
     output = tmp_path / "mate-build-dependencies.txt"
     module._write_dependency_requirements(source, output)
     assert output.read_text(encoding="utf-8") == (
-        "torch>=2.7.0\n"
-        "tilelang-musa==0.1.12+musa.5\n"
-        "new-dependency>=1\n"
+        "torch>=2.7.0\ntilelang-musa==0.1.12+musa.5\nnew-dependency>=1\n"
     )
 
 
