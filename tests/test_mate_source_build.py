@@ -168,7 +168,7 @@ def test_builder_builds_fixture_projects(tmp_path: Path) -> None:
         project = source / relative
         project.mkdir(parents=True, exist_ok=True)
         (project / "pyproject.toml").write_text(
-            f'[project]\nname = "{name}"\n'
+            f'[project]\nname = "{name}"\nversion = "{version}"\n'
             '[build-system]\nrequires = ["setuptools"]\n'
             'build-backend = "setuptools.build_meta"\n',
             encoding="utf-8",
