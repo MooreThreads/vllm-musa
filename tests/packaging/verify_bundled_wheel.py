@@ -43,14 +43,6 @@ EXTRA_REQUIREMENTS = {
         "torch",
         "torch-musa",
         "mate",
-        "deep-gemm",
-        "deep-select",
-        "flash-attn-3",
-        "flash-kda",
-        "flash-mla",
-        "flashinfer-python",
-        "fmha-sm100",
-        "sageattention",
     },
 }
 
