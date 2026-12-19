@@ -17,8 +17,13 @@ v0.32.0-dev 依赖栈使用 PyTorch 2.13.x。驱动、工具包和 wheel 应来�
 
 | 索引 | 提供内容 |
 |---|---|
-| 摩尔线程 | `requirements/musa_private.txt` 中固定的 `torch`、`torch_musa`、`mate`、`flash_attn_3`、`flash_mla`、`deep-gemm`、`tilelang_musa`、`triton` 等 MUSA wheel |
+| 摩尔线程 | [requirements/musa_private.txt](../requirements/musa_private.txt) 中的 `torch`、`torch_musa`、MATE 及其兼容包、`triton` 等 MUSA wheel |
 | 公共 PyPI | `torchada`、普通构建/运行依赖以及内置 vLLM 所需的依赖 |
+
+当前分支将 `mate` 和 `mate-mubin` 固定为 `0.2.9`，配套的五个兼容包
+（`flash_attn_3`、`flash_mla`、`deep-gemm`、`flashinfer-python` 和 `sageattention`）
+使用 `0.2.9+musa`。构建镜像时，校验脚本从 MATE 的 wheel 元数据中读取
+`tilelang-musa` 的预期版本。
 
 请先使用摩尔线程索引和 `--no-deps` 安装 MUSA wheel；否则未固定版本的
 `torch` 可能会解析为公共 CUDA wheel，而不是 MUSA wheel。
@@ -62,12 +67,23 @@ pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
-pip install --index-url "${MUSA_PIP_INDEX_URL}" \
-  --extra-index-url "${PYPI_INDEX_URL}" \
-  -r requirements/musa_private.txt
+
+# MATE 和它的 wrappers 从 third_party/PINS 中的固定提交源码构建。该步骤
+# 也会先安装 MATE metadata 中固定的 tilelang-musa 依赖。
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --prepare-only
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --no-deps -r /tmp/mate-build-dependencies.txt
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --build-only
+python -m pip install --no-deps /tmp/mate-wheels/*.whl
 
 export PIP_INDEX_URL="${PYPI_INDEX_URL}"
-pip install . --no-build-isolation -v
+pip install .[musa] --no-build-isolation -v
 ```
 
 在已有环境中，请先将 torchada 升级到 `requirements/common.txt` 固定的版本：`setup.py` 在构建时导入 `torchada.arch`。

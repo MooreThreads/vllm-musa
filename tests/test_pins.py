@@ -37,7 +37,7 @@ def test_pins_exists_with_required_keys():
     assert pins.get("FLASHINFER_COMMIT"), pins
     for key in ("DEEPSELECT_COMMIT", "MATE_COMMIT"):
         assert len(pins.get(key, "")) == 40, pins
-    assert pins.get("MATE_TAG") == "v0.2.8.post1", pins
+    assert pins.get("MATE_TAG") == "v0.2.9", pins
 
 
 def test_pins_is_tracked_not_ignored():

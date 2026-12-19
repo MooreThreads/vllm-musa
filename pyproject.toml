@@ -29,7 +29,7 @@ dynamic = ["dependencies", "optional-dependencies"]
 
 [tool.setuptools.dynamic.optional-dependencies]
 dev = {file = ["requirements/dev.txt"]}
-musa = {file = ["requirements/musa_private.txt"]}
+musa = {file = ["requirements/musa_private.txt", "requirements/mate_source.txt"]}
 
 [project.scripts]
 vllm = "vllm.entrypoints.cli.main:main"

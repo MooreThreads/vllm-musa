@@ -297,8 +297,9 @@ for the documented container shape and host-runtime prerequisite.
    internal index only, so pip never pulls the unrelated public (CUDA) builds.
 5. **mate_packages** — checks out the immutable `MATE_COMMIT` from
    `third_party/PINS`, builds `mate` and the five compatibility wrappers, and
-   installs their local wheels. Pre-generated `mate-mubin` remains a binary
-   install from the Moore Threads index.
+   installs their local wheels. It also reads the pinned MATE metadata and
+   installs its exact `tilelang-musa` dependency from the Moore Threads index.
+   Pre-generated `mate-mubin` remains a binary install from that index.
 6. **vllm_musa_installed** — copies the source, builds `vllm-musa` + vendored
    vLLM in editable mode, and verifies the installed dependencies.
 7. **vllm_rs_build** — optionally builds the `vllm-rs` executable
@@ -351,7 +352,15 @@ python -m pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 python docker/build_mate_packages.py \
   --pins third_party/PINS --requirements requirements/mate_source.txt \
-  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --prepare-only
+python -m pip install --no-deps --only-binary=:all: \
+  --index-url "${MUSA_PIP_INDEX_URL}" -r /tmp/mate-build-dependencies.txt
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --build-only
+python -m pip install --no-deps /tmp/mate-wheels/*.whl
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
   --extra-index-url "${MUSA_PIP_INDEX_URL}" -r requirements/musa_private.txt
 python -m pip install --index-url "${PYPI_INDEX_URL}" \

@@ -1,9 +1,9 @@
 # Packages built from the immutable MATE source checkout in third_party/PINS.
 # This manifest is used for wheel-version verification. It is never passed to
 # pip with MUSA_PIP_INDEX_URL.
-mate==0.2.8.post1
-flash_attn_3==0.2.8.post1+musa
-flash_mla==0.2.8.post1+musa
-deep-gemm==0.2.8.post1+musa
-flashinfer-python==0.2.8.post1+musa
-sageattention==0.2.8.post1+musa
+mate==0.2.9
+flash_attn_3==0.2.9+musa
+flash_mla==0.2.9+musa
+deep-gemm==0.2.9+musa
+flashinfer-python==0.2.9+musa
+sageattention==0.2.9+musa

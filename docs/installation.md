@@ -19,8 +19,13 @@ The install uses two package indexes:
 
 | Index | Provides |
 |---|---|
-| Moore Threads | `torch`, `torch_musa`, `mate`, `flash_attn_3`, `flash_mla`, `deep-gemm`, `tilelang_musa`, `triton`, and the other MUSA wheels pinned in `requirements/musa_private.txt` |
+| Moore Threads | `torch`, `torch_musa`, MATE and its wrappers, `triton`, and the other MUSA wheels in [requirements/musa_private.txt](../requirements/musa_private.txt) |
 | Public PyPI | `torchada`, ordinary build/runtime dependencies, and vendored vLLM dependencies |
+
+This branch pins `mate` and `mate-mubin` to `0.2.9`. The matching wrappers
+(`flash_attn_3`, `flash_mla`, `deep-gemm`, `flashinfer-python` and `sageattention`)
+use `0.2.9+musa`. The image build reads the expected `tilelang-musa` version
+from MATE's wheel metadata.
 
 Install the MUSA wheels from the Moore Threads index first with `--no-deps`.
 Otherwise an unpinned package such as `torch` can resolve to a public CUDA
@@ -70,12 +75,23 @@ pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
-pip install --index-url "${MUSA_PIP_INDEX_URL}" \
-  --extra-index-url "${PYPI_INDEX_URL}" \
-  -r requirements/musa_private.txt
+
+# MATE and its wrappers are built from the pinned MATE checkout. This creates
+# the local wheels and installs MATE's exact tilelang-musa dependency first.
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --prepare-only
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --no-deps -r /tmp/mate-build-dependencies.txt
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
+  --build-only
+python -m pip install --no-deps /tmp/mate-wheels/*.whl
 
 export PIP_INDEX_URL="${PYPI_INDEX_URL}"
-pip install . --no-build-isolation -v
+pip install .[musa] --no-build-isolation -v
 ```
 
 In an existing environment, upgrade torchada to the `requirements/common.txt` pin

@@ -334,7 +334,8 @@ RUN python -m pip install \
 # 2. Ordinary third-party wheels from public PyPI: build tools, common.txt, and
 #    musa.txt's direct pins (transformers). Pycairo satisfies apt's PyGObject.
 RUN musa_public_extras="$(grep -vE '^[[:space:]]*(#|-r[[:space:]]|--|$)' requirements/musa.txt || true)" && \
-    PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
+    PIP_INDEX_URL="${PYPI_INDEX_URL}" \
+    PIP_EXTRA_INDEX_URL="${MUSA_PIP_INDEX_URL}" python -m pip install \
         -r requirements/build.txt \
         -r requirements/common.txt \
         -r requirements/test.txt \
@@ -348,14 +349,16 @@ RUN python -m pip install \
         --extra-index-url "${PYPI_INDEX_URL}" \
         -r requirements/musa_private.txt
 
-# Build the MATE compatibility wrappers from the exact source commit recorded
-# in third_party/PINS. The pre-generated MUBIN distribution stays on the private
-# index path above. This stage is intentionally separate so the source checkout
-# and wheel artifacts never become part of the runtime source tree.
+# Build MATE and its compatibility wrappers from the exact source commit
+# recorded in third_party/PINS. The pre-generated MUBIN distribution stays on
+# the private index path above. This stage is intentionally separate so the
+# source checkout and wheel artifacts never become part of the runtime source
+# tree.
 FROM vllm_musa_deps AS mate_packages
 
 ARG MATE_REPOSITORY=https://github.com/MooreThreads/mate.git
 ARG VLLM_MUSA_GIT_PROXY
+ARG MUSA_PIP_INDEX_URL
 
 COPY third_party/PINS /tmp/vllm-musa-pins/PINS
 COPY requirements/mate_source.txt /tmp/vllm-runtime-requirements/requirements/mate_source.txt
@@ -366,7 +369,21 @@ RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
         --pins /tmp/vllm-musa-pins/PINS \
         --requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
         --source-dir /tmp/mate-source \
-        --wheel-dir /tmp/mate-wheels && \
+        --wheel-dir /tmp/mate-wheels \
+        --prepare-only && \
+    python -m pip install \
+        --only-binary=:all: \
+        --index-url "${MUSA_PIP_INDEX_URL}" \
+        --extra-index-url "${PYPI_INDEX_URL}" \
+        -r /tmp/mate-build-dependencies.txt && \
+    MATE_REPOSITORY="${MATE_REPOSITORY}" \
+    VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
+    python /tmp/vllm-musa-mate-build/build_mate_packages.py \
+        --pins /tmp/vllm-musa-pins/PINS \
+        --requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
+        --source-dir /tmp/mate-source \
+        --wheel-dir /tmp/mate-wheels \
+        --build-only && \
     python -m pip install --no-deps --no-cache-dir /tmp/mate-wheels/*.whl
 
 # MATE <0.2.6 emits invalid FX code for boolean augmented assignment.
@@ -462,11 +479,18 @@ RUN mkdir -p /tmp/vllm-wheel && \
 FROM vllm_musa_deps AS vllm_runtime
 
 ARG PYPI_INDEX_URL
+ARG MUSA_PIP_INDEX_URL
 
 WORKDIR /vllm-workspace
 COPY --from=mate_packages /tmp/mate-wheels/ /tmp/mate-wheels/
+COPY --from=mate_packages /tmp/mate-build-dependencies.txt /tmp/mate-build-dependencies.txt
 RUN python -m pip install --no-deps --no-cache-dir /tmp/mate-wheels/*.whl && \
-    rm -rf /tmp/mate-wheels
+    python -m pip install \
+        --only-binary=:all: \
+        --index-url "${MUSA_PIP_INDEX_URL}" \
+        --extra-index-url "${PYPI_INDEX_URL}" \
+        -r /tmp/mate-build-dependencies.txt && \
+    rm -rf /tmp/mate-wheels /tmp/mate-build-dependencies.txt
 COPY docker/patches/apply_mate_dynamo_bool_patch.py \
      docker/patches/mate-dynamo-bool-augassign.patch \
      /tmp/vllm-musa-mate-patch/

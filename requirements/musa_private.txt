@@ -20,7 +20,7 @@ torch_musa==2.13.0.post1+musa5.2.0
 torchvision==0.28.0.post1+musa5.2.0
 # torchaudio has no 2.13 release; 2.11.0.post2 is the build paired with torch 2.13.
 torchaudio==2.11.0.post2+musa5.2.0
-mate-mubin==0.2.8.post1
+mate-mubin==0.2.9
 deep_ep==1.1.0+musa5.2.0torch2.13.0.post1
 # The MUSA 5.2.0 Triton backend remains pinned independently of the PyTorch
 # release.

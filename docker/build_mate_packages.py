@@ -13,6 +13,11 @@ import os
 import re
 import subprocess
 import sys
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 build images
+    import tomli as tomllib
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +68,9 @@ def _run_git(command: list[str], *, cwd: Path) -> None:
     raise last_error
 
 
-def _materialize_source(source_dir: Path, repository: str, commit: str) -> None:
+def _materialize_source(
+    source_dir: Path, repository: str, commit: str, *, initialize_mutlass: bool = True
+) -> None:
     if source_dir.exists():
         raise RuntimeError(f"MATE source directory already exists: {source_dir}")
     source_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -77,22 +84,23 @@ def _materialize_source(source_dir: Path, repository: str, commit: str) -> None:
     ).strip()
     if actual != commit:
         raise RuntimeError(f"MATE checkout drifted: expected {commit}, got {actual}")
-    _run_git(
-        [
-            "git",
-            "submodule",
-            "update",
-            "--init",
-            "--depth",
-            "1",
-            "--",
-            "3rdparty/mutlass",
-        ],
-        cwd=source_dir,
-    )
-    mutlass_headers = source_dir / "3rdparty/mutlass/include"
-    if not mutlass_headers.is_dir():
-        raise RuntimeError(f"MATE mutlass submodule is missing: {mutlass_headers}")
+    if initialize_mutlass:
+        _run_git(
+            [
+                "git",
+                "submodule",
+                "update",
+                "--init",
+                "--depth",
+                "1",
+                "--",
+                "3rdparty/mutlass",
+            ],
+            cwd=source_dir,
+        )
+        mutlass_headers = source_dir / "3rdparty/mutlass/include"
+        if not mutlass_headers.is_dir():
+            raise RuntimeError(f"MATE mutlass submodule is missing: {mutlass_headers}")
 
 
 def _verify_source_version(source_dir: Path, tag: str) -> None:
@@ -141,6 +149,54 @@ def _build_packages(source_dir: Path, wheel_dir: Path) -> None:
         )
 
 
+def _read_declared_dependencies(source_dir: Path) -> list[str]:
+    """Read all MATE runtime dependencies from its pinned metadata."""
+    with (source_dir / "pyproject.toml").open("rb") as pyproject_file:
+        metadata = tomllib.load(pyproject_file)
+    try:
+        dependencies = metadata["project"]["dependencies"]
+    except KeyError as error:
+        raise RuntimeError(
+            "pinned MATE source does not declare project dependencies"
+        ) from error
+    if not isinstance(dependencies, list) or not all(
+        isinstance(dependency, str) for dependency in dependencies
+    ):
+        raise RuntimeError("pinned MATE project dependencies must be a list of strings")
+    return dependencies
+
+
+def _write_dependency_requirements(source_dir: Path, output: Path) -> None:
+    dependencies = _read_declared_dependencies(source_dir)
+    tilelang = [
+        dependency
+        for dependency in dependencies
+        if re.match(r"^tilelang-musa(?:\[[^]]*\])?==", dependency)
+    ]
+    if len(tilelang) != 1:
+        raise RuntimeError(
+            "pinned MATE metadata must declare exactly one tilelang-musa pin, "
+            f"found {tilelang}"
+        )
+    output.write_text("\n".join(dependencies) + "\n", encoding="utf-8")
+
+
+def _prepare_source(args: argparse.Namespace) -> str:
+    pins = _read_pins(args.pins)
+    commit = pins.get("MATE_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RuntimeError(f"MATE_COMMIT must be a 40-character SHA, got {commit!r}")
+    tag = pins.get("MATE_TAG", "")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", tag):
+        raise RuntimeError(f"MATE_TAG must be a release tag, got {tag!r}")
+    _materialize_source(args.source_dir, args.repository, commit)
+    _verify_source_version(args.source_dir, tag)
+    _write_dependency_requirements(
+        args.source_dir, args.wheel_dir.parent / "mate-build-dependencies.txt"
+    )
+    return commit
+
+
 def _verify_wheels(wheel_dir: Path, requirements_file: Path) -> None:
     requirements = _requirements(requirements_file)
     expected = {
@@ -180,18 +236,21 @@ def main() -> None:
     parser.add_argument(
         "--repository", default=os.environ.get("MATE_REPOSITORY", _MATE_REPOSITORY)
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-only", action="store_true")
+    mode.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
 
-    pins = _read_pins(args.pins)
-    commit = pins.get("MATE_COMMIT", "")
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise RuntimeError(f"MATE_COMMIT must be a 40-character SHA, got {commit!r}")
-    tag = pins.get("MATE_TAG", "")
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", tag):
-        raise RuntimeError(f"MATE_TAG must be a release tag, got {tag!r}")
-    _materialize_source(args.source_dir, args.repository, commit)
-    _verify_source_version(args.source_dir, tag)
-    _build_packages(args.source_dir, args.wheel_dir)
+    if args.build_only:
+        pins = _read_pins(args.pins)
+        commit = pins["MATE_COMMIT"]
+        _build_packages(args.source_dir, args.wheel_dir)
+    else:
+        commit = _prepare_source(args)
+        if args.prepare_only:
+            print(f"PASS MATE source prepared commit={commit}")
+            return
+        _build_packages(args.source_dir, args.wheel_dir)
     _verify_wheels(args.wheel_dir, args.requirements)
     print(
         f"PASS MATE wrappers commit={commit} wheels="
