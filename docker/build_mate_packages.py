@@ -178,6 +178,10 @@ def _write_dependency_requirements(source_dir: Path, output: Path) -> None:
             "pinned MATE metadata must declare exactly one tilelang-musa pin, "
             f"found {tilelang}"
         )
+    # Keep the complete dependency list from the pinned checkout.  TileLang is
+    # required to be an exact pin, while the other entries are intentionally
+    # carried through unchanged so a future MATE release cannot silently add a
+    # runtime dependency that this image never installs.
     output.write_text("\n".join(dependencies) + "\n", encoding="utf-8")
 
 
