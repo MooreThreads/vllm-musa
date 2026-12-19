@@ -9,7 +9,6 @@ DOCKERFILE = ROOT / "docker/musa.Dockerfile"
 BUILDER = ROOT / "docker/build_mate_packages.py"
 MANIFEST = ROOT / "MANIFEST.in"
 PRIVATE_REQUIREMENTS = ROOT / "requirements/musa_private.txt"
-SOURCE_REQUIREMENTS = ROOT / "requirements/mate_source.txt"
 
 
 def test_mate_source_pin_and_wrapper_builder_are_tracked() -> None:
@@ -28,7 +27,6 @@ def test_mate_source_pin_and_wrapper_builder_are_tracked() -> None:
 def test_builder_covers_mate_and_every_source_built_wrapper() -> None:
     source = BUILDER.read_text(encoding="utf-8")
     private_requirements = PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
-    source_requirements = SOURCE_REQUIREMENTS.read_text(encoding="utf-8")
     for distribution in (
         "mate",
         "flash_attn_3",
@@ -37,20 +35,11 @@ def test_builder_covers_mate_and_every_source_built_wrapper() -> None:
         "flashinfer-python",
         "sageattention",
     ):
-        assert distribution in source_requirements
         assert not re.search(
             rf"^{re.escape(distribution)}==", private_requirements, re.M
         )
-    for wrapper in (
-        "_CORE_PROJECT",
-        "wrappers/flash-attention",
-        "wrappers/FlashMLA",
-        "wrappers/FlashInfer",
-        "wrappers/DeepGEMM",
-        "wrappers/SageAttention",
-    ):
-        assert wrapper in source
-    assert "mate-mubin" not in source
+    assert "_discover_projects" in source
+    assert "_EXCLUDED_PROJECTS" in source
 
 
 def test_docker_keeps_only_mubin_binary_only() -> None:
@@ -63,7 +52,6 @@ def test_docker_keeps_only_mubin_binary_only() -> None:
     assert "requirements/musa_private.txt" in dockerfile
     assert "mate-mubin" in PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
     assert "tilelang-musa" not in PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
-    assert "mate-mubin" not in SOURCE_REQUIREMENTS.read_text(encoding="utf-8")
     assert "mate-build-private-dependencies.txt" in dockerfile
     assert "mate-build-tilelang-dependencies.txt" in dockerfile
     assert "mate-build-public-dependencies.txt" in dockerfile
@@ -146,10 +134,20 @@ def test_builder_verifies_expected_source_wheel_versions(tmp_path: Path) -> None
         with ZipFile(wheel_dir / filename, "w") as wheel:
             wheel.writestr(f"{normalized}-{version}.dist-info/METADATA", metadata)
     # The parser is the production gate used after all source builds finish.
-    module._verify_wheels(wheel_dir, SOURCE_REQUIREMENTS)
+    source = tmp_path / "source"
+    source.mkdir()
+    for distribution in versions:
+        project = source / distribution
+        project.mkdir()
+        project_name = distribution.replace("_", "-")
+        (project / "pyproject.toml").write_text(
+            f'[project]\nname = "{project_name}"\n', encoding="utf-8"
+        )
+    requirements = tmp_path / "requirements.txt"
+    module._verify_wheels(wheel_dir, requirements, source)
 
 
-def test_builder_builds_fixture_projects(tmp_path: Path, monkeypatch) -> None:
+def test_builder_builds_fixture_projects(tmp_path: Path) -> None:
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("build_mate_packages", BUILDER)
@@ -170,6 +168,7 @@ def test_builder_builds_fixture_projects(tmp_path: Path, monkeypatch) -> None:
         project = source / relative
         project.mkdir(parents=True, exist_ok=True)
         (project / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\n'
             '[build-system]\nrequires = ["setuptools"]\n'
             'build-backend = "setuptools.build_meta"\n',
             encoding="utf-8",
@@ -180,9 +179,8 @@ def test_builder_builds_fixture_projects(tmp_path: Path, monkeypatch) -> None:
             encoding="utf-8",
         )
     wheel_dir = tmp_path / "wheels"
-    monkeypatch.setattr(module, "_WRAPPERS", tuple(projects)[1:])
     module._build_packages(source, wheel_dir)
-    module._verify_wheels(wheel_dir, SOURCE_REQUIREMENTS)
+    module._verify_wheels(wheel_dir, tmp_path / "requirements.txt", source)
     assert len(tuple(wheel_dir.glob("*.whl"))) == 6
 
 
@@ -225,9 +223,6 @@ def test_builder_materializes_file_backed_pinned_checkout(tmp_path: Path) -> Non
 
 def test_docker_excludes_only_source_built_wrappers_from_index_install() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "requirements/mate_source.txt" in dockerfile
-    assert (
-        "--requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt"
-        in dockerfile
-    )
+    assert "/tmp/mate-built-requirements.txt" in dockerfile
+    assert "--requirements /tmp/mate-built-requirements.txt" in dockerfile
     assert "mate-mubin" in PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")

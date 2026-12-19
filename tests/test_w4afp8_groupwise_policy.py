@@ -15,11 +15,13 @@ def test_use_group128(capacity, k, expected):
 
 
 def test_mate_pin_has_been_reviewed_for_masked_group128():
-    pin_file = Path(__file__).resolve().parents[1] / "requirements/mate_source.txt"
+    pin_file = Path(__file__).resolve().parents[1] / "third_party/PINS"
     mate_pins = [
-        line for line in pin_file.read_text().splitlines() if line.startswith("mate==")
+        line
+        for line in pin_file.read_text().splitlines()
+        if line.startswith("MATE_TAG=")
     ]
-    assert mate_pins == ["mate==0.2.9"], (
+    assert mate_pins == ["MATE_TAG=v0.2.9"], (
         "Requalify masked group-128 at K=5120 and 2304 on S5000 with "
         "'python tests/kernels/test_w4afp8_moe.py' before accepting the new MATE pin."
     )

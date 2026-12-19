@@ -99,8 +99,7 @@ def test_hardware_private_requirements_are_an_explicit_extra():
 
     assert '"common.txt"' in setup
     assert (
-        'musa = {file = ["requirements/musa_private.txt", '
-        '"requirements/mate_source.txt"]}'
+        'musa = {file = ["requirements/musa_private.txt"]}'
         in (Path(__file__).parents[1] / "pyproject.toml").read_text()
     )
 

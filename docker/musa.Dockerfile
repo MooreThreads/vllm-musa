@@ -360,13 +360,12 @@ ARG VLLM_MUSA_GIT_PROXY
 ARG MUSA_PIP_INDEX_URL
 
 COPY third_party/PINS /tmp/vllm-musa-pins/PINS
-COPY requirements/mate_source.txt /tmp/vllm-runtime-requirements/requirements/mate_source.txt
 COPY docker/build_mate_packages.py build_utils/git_proxy.py /tmp/vllm-musa-mate-build/
 RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
     VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
         --pins /tmp/vllm-musa-pins/PINS \
-        --requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
+        --requirements /tmp/mate-built-requirements.txt \
         --private-requirements /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
         --source-dir /tmp/mate-source \
         --wheel-dir /tmp/mate-wheels \
@@ -389,7 +388,7 @@ RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
     VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
         --pins /tmp/vllm-musa-pins/PINS \
-        --requirements /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
+        --requirements /tmp/mate-built-requirements.txt \
         --source-dir /tmp/mate-source \
         --wheel-dir /tmp/mate-wheels \
         --build-only && \
@@ -421,7 +420,7 @@ RUN python docker/check_musa_arch_env.py
 RUN python -m pip install \
         -e . --no-build-isolation \
         -c requirements/musa_private.txt \
-        -c requirements/mate_source.txt -v
+        -c /tmp/mate-built-requirements.txt -v
 
 RUN python docker/verify_installed_dependencies.py && python -m pip check && \
     cd /tmp && \
@@ -492,6 +491,7 @@ ARG MUSA_PIP_INDEX_URL
 
 WORKDIR /vllm-workspace
 COPY --from=mate_packages /tmp/mate-wheels/ /tmp/mate-wheels/
+COPY --from=mate_packages /tmp/mate-built-requirements.txt /tmp/mate-built-requirements.txt
 COPY --from=mate_packages /tmp/mate-build-private-dependencies.txt /tmp/mate-build-private-dependencies.txt
 COPY --from=mate_packages /tmp/mate-build-tilelang-dependencies.txt /tmp/mate-build-tilelang-dependencies.txt
 COPY --from=mate_packages /tmp/mate-build-public-dependencies.txt /tmp/mate-build-public-dependencies.txt
@@ -525,7 +525,7 @@ RUN python -m pip install \
         --no-cache-dir \
         --index-url "${PYPI_INDEX_URL}" \
         -c /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
-        -c /tmp/vllm-runtime-requirements/requirements/mate_source.txt \
+        -c /tmp/mate-built-requirements.txt \
         /tmp/vllm-wheel/*.whl && \
     VLLM_MUSA_REQUIREMENTS_ROOT=/tmp/vllm-runtime-requirements \
         python /tmp/verify_installed_dependencies.py && \

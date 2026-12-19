@@ -2,7 +2,7 @@
 #   https://dl.mthreads.com/repo/api/pypi/pypi/simple
 #
 # MUSA wheels and MUBIN are installed from the Moore Threads index. The MATE
-# core and compatibility wrappers are source-built from requirements/mate_source.txt
+# core and compatibility wrappers are source-built from the pinned MATE checkout
 # and the commit in third_party/PINS by docker/musa.Dockerfile.
 # Do NOT add --index-url/--extra-index-url directives to
 # this file: it is pulled in by requirements/musa.txt (and thus setup.py

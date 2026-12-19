@@ -72,7 +72,7 @@ pip install --index-url "${PYPI_INDEX_URL}" \
 # 同时会从 MATE metadata 生成完整依赖，并按 MUSA 索引和公共索引拆分。
 # 其中 tilelang-musa 仍保留 metadata 中的精确版本。
 python docker/build_mate_packages.py \
-  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
   --private-requirements requirements/musa_private.txt \
   --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
   --prepare-only
@@ -84,7 +84,7 @@ python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
   -r /tmp/mate-build-public-dependencies.txt
 python docker/build_mate_packages.py \
-  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
   --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
   --build-only
 python -m pip install --no-deps /tmp/mate-wheels/*.whl

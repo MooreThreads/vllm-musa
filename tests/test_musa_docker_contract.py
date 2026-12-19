@@ -176,10 +176,7 @@ def test_packaging_metadata_keeps_musa_extra_and_lora_resolvers():
     setup = (Path(__file__).parents[1] / "setup.py").read_text()
 
     assert 'dynamic = ["dependencies", "optional-dependencies"]' in pyproject
-    assert (
-        'musa = {file = ["requirements/musa_private.txt", '
-        '"requirements/mate_source.txt"]}' in pyproject
-    )
+    assert 'musa = {file = ["requirements/musa_private.txt"]}' in pyproject
     assert "lora_filesystem_resolver =" in pyproject
     assert "lora_hf_hub_resolver =" in pyproject
     assert '"vllm_runtime_transitive.txt"' in setup

@@ -353,7 +353,7 @@ public dependencies with the same pins as constraints:
 python -m pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 python docker/build_mate_packages.py \
-  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
   --private-requirements requirements/musa_private.txt \
   --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
   --prepare-only
@@ -368,14 +368,14 @@ python -m pip install --only-binary=:all: \
   --index-url "${PYPI_INDEX_URL}" \
   -r /tmp/mate-build-public-dependencies.txt
 python docker/build_mate_packages.py \
-  --pins third_party/PINS --requirements requirements/mate_source.txt \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
   --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels \
   --build-only
 python -m pip install --no-deps /tmp/mate-wheels/*.whl
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
   --extra-index-url "${MUSA_PIP_INDEX_URL}" -r requirements/musa_private.txt
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
-  -c requirements/musa_private.txt -c requirements/mate_source.txt \
+  -c requirements/musa_private.txt -c /tmp/mate-built-requirements.txt \
   /path/to/vllm_musa-*.whl
 ```
 

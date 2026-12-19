@@ -32,14 +32,7 @@ except ModuleNotFoundError:
     from git_proxy import candidate_commands
 
 _MATE_REPOSITORY = "https://github.com/MooreThreads/mate.git"
-_CORE_PROJECT = "."
-_WRAPPERS = (
-    "wrappers/flash-attention",
-    "wrappers/FlashMLA",
-    "wrappers/FlashInfer",
-    "wrappers/DeepGEMM",
-    "wrappers/SageAttention",
-)
+_EXCLUDED_PROJECTS = {"mate-mubin"}
 
 
 def _read_pins(path: Path) -> dict[str, str]:
@@ -134,13 +127,26 @@ def _requirement_name(requirement: str) -> str:
     return match.group(1).lower().replace("_", "-")
 
 
+def _discover_projects(source_dir: Path) -> list[tuple[Path, str]]:
+    projects: list[tuple[Path, str]] = []
+    for pyproject in sorted(source_dir.rglob("pyproject.toml")):
+        with pyproject.open("rb") as pyproject_file:
+            metadata = tomllib.load(pyproject_file)
+        name = metadata.get("project", {}).get("name")
+        if not isinstance(name, str):
+            raise RuntimeError(f"MATE project has no static project name: {pyproject}")
+        if name not in _EXCLUDED_PROJECTS:
+            projects.append((pyproject.parent, name))
+    if not projects:
+        raise RuntimeError(
+            f"pinned MATE checkout has no buildable projects: {source_dir}"
+        )
+    return projects
+
+
 def _build_packages(source_dir: Path, wheel_dir: Path) -> None:
     wheel_dir.mkdir(parents=True, exist_ok=True)
-    projects = [_CORE_PROJECT, *_WRAPPERS]
-    for relative_dir in projects:
-        project_dir = source_dir / relative_dir
-        if not (project_dir / "pyproject.toml").is_file():
-            raise RuntimeError(f"missing pinned MATE project: {project_dir}")
+    for project_dir, _ in _discover_projects(source_dir):
         subprocess.run(
             [
                 sys.executable,
@@ -245,16 +251,8 @@ def _prepare_source(args: argparse.Namespace) -> str:
     return commit
 
 
-def _verify_wheels(wheel_dir: Path, requirements_file: Path) -> None:
-    requirements = _requirements(requirements_file)
-    expected = {
-        "mate": requirements["mate"],
-        "flash-attn-3": requirements["flash-attn-3"],
-        "flash-mla": requirements["flash-mla"],
-        "deep-gemm": requirements["deep-gemm"],
-        "flashinfer-python": requirements["flashinfer-python"],
-        "sageattention": requirements["sageattention"],
-    }
+def _verify_wheels(wheel_dir: Path, requirements_file: Path, source_dir: Path) -> None:
+    expected = {name.replace("_", "-") for _, name in _discover_projects(source_dir)}
     wheels = sorted(wheel_dir.glob("*.whl"))
     if len(wheels) != len(expected):
         raise RuntimeError(
@@ -269,10 +267,15 @@ def _verify_wheels(wheel_dir: Path, requirements_file: Path) -> None:
     for wheel in wheels:
         name, version, _, _ = parse_wheel_filename(wheel.name)
         actual[name.replace("_", "-")] = str(version)
-    if actual != expected:
+    if set(actual) != expected:
         raise RuntimeError(
-            f"MATE wrapper wheel versions drifted: expected {expected}, got {actual}"
+            f"MATE project wheel set drifted: expected {sorted(expected)}, "
+            f"got {sorted(actual)}"
         )
+    requirements_file.write_text(
+        "".join(f"{name}=={version}\n" for name, version in sorted(actual.items())),
+        encoding="utf-8",
+    )
 
 
 def main() -> None:
@@ -297,10 +300,15 @@ def main() -> None:
     else:
         commit = _prepare_source(args)
         if args.prepare_only:
+            _write_dependency_requirements(
+                args.source_dir,
+                args.requirements,
+                args.private_requirements,
+            )
             print(f"PASS MATE source prepared commit={commit}")
             return
         _build_packages(args.source_dir, args.wheel_dir)
-    _verify_wheels(args.wheel_dir, args.requirements)
+    _verify_wheels(args.wheel_dir, args.requirements, args.source_dir)
     print(
         f"PASS MATE wrappers commit={commit} wheels="
         f"{', '.join(wheel.name for wheel in sorted(args.wheel_dir.glob('*.whl')))}"

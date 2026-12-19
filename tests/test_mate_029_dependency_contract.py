@@ -8,7 +8,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_REQUIREMENTS = ROOT / "requirements/musa_private.txt"
-SOURCE_REQUIREMENTS = ROOT / "requirements/mate_source.txt"
 DOCKERFILE = ROOT / "docker/musa.Dockerfile"
 VERIFIER = ROOT / "docker/verify_installed_dependencies.py"
 
@@ -33,7 +32,7 @@ MATE_TILELANG_MODULE = "tilelang"
 
 def _exact_requirements() -> dict[str, str]:
     requirements: dict[str, str] = {}
-    for requirement_file in (PRIVATE_REQUIREMENTS, SOURCE_REQUIREMENTS):
+    for requirement_file in (PRIVATE_REQUIREMENTS,):
         for raw_line in requirement_file.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
@@ -50,8 +49,11 @@ def _exact_requirements() -> dict[str, str]:
 def test_mate_029_cohort_is_exactly_pinned() -> None:
     requirements = _exact_requirements()
 
-    for distribution, (version, _) in MATE_029_COHORT.items():
-        assert requirements.get(distribution) == version
+    assert requirements.get("mate-mubin") == MATE_029_COHORT["mate-mubin"][0]
+    assert requirements.get("apache-tvm-ffi") == MATE_029_COHORT["apache-tvm-ffi"][0]
+    pins = (ROOT / "third_party/PINS").read_text(encoding="utf-8")
+    assert "MATE_TAG=v0.2.9" in pins
+    assert "_discover_projects" in (ROOT / "docker/build_mate_packages.py").read_text()
 
 
 def test_image_verifier_reads_every_version_from_the_requirements() -> None:
@@ -77,8 +79,8 @@ def test_image_verifier_reads_every_version_from_the_requirements() -> None:
 
 def test_tilelang_comes_from_mate() -> None:
     requirements_text = PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
-    source_text = SOURCE_REQUIREMENTS.read_text(encoding="utf-8")
-    assert MATE_PIN in source_text.splitlines()
+    source_text = (ROOT / "third_party/PINS").read_text(encoding="utf-8")
+    assert "MATE_TAG=v0.2.9" in source_text
     assert MATE_PIN not in requirements_text.splitlines()
     assert "tilelang_musa==" not in requirements_text, (
         "tilelang-musa must not be pinned by hand: mate requires it directly"

@@ -183,7 +183,7 @@ def test_musa_image_caps_huggingface_hub():
     )
     assert "--no-deps" not in install
     assert "-c /tmp/vllm-runtime-requirements/requirements/musa_private.txt" in install
-    assert "-c /tmp/vllm-runtime-requirements/requirements/mate_source.txt" in install
+    assert "-c /tmp/mate-built-requirements.txt" in install
 
 
 def test_musa_image_runtime_dependency_contract():
