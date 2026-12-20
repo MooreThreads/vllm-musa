@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sun, 20 Dec 2026 10:00:00 +0800
+Subject: [PATCH] [Bugfix][DSA] Stage ShardQ indexer indices in fresh host
+ memory each step (#66052)
+
+Signed-off-by: AMD-yanfeiwang <yanfei.wang@amd.com>
+Signed-off-by: Yanfei Wang <yanfei.wang@amd.com>
+Co-authored-by: Shanshan Shen <467638484@qq.com>
+(cherry picked from commit 12eb1d4eec9288b21f5d6d0ac31ffe84f47d91da)
+
+Musa-Series: 99-upstream/shardq-indexer-async-upload.patch
+---
+ vllm/v1/attention/backends/mla/indexer.py | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
+index c79902d307..c3ef65d172 100644
+--- a/vllm/v1/attention/backends/mla/indexer.py
++++ b/vllm/v1/attention/backends/mla/indexer.py
+@@ -1557,6 +1557,21 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+             )
+         )
+ 
++        # Async V4 prefill can prepare the next step while the device still
++        # reads the previous step's pinned row indices and query offsets.
++        if (
++            num_prefills
++            and self.use_shardq
++            and self.compress_ratio > 1
++            and self.vllm_config.scheduler_config.async_scheduling
++        ):
++            self.shardq_gather_indices = CpuGpuBuffer(
++                num_tokens, dtype=torch.int32, device=self.device
++            )
++            self.shardq_query_start_loc = CpuGpuBuffer(
++                num_reqs + 1, dtype=torch.int32, device=self.device
++            )
++
+         assert num_decodes + num_prefills == num_reqs
+         assert num_decode_tokens + num_prefill_tokens == num_tokens
+ 

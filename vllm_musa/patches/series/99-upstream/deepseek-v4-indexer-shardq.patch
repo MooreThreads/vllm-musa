@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sun, 20 Dec 2026 10:00:00 +0800
+Subject: [PATCH] [ROCm][DSv4] Score the sparse-indexer prefill on ShardQ token
+ slices (#70007)
+
+Signed-off-by: pei.zhang <pei.zhang@amd.com>
+Co-authored-by: Cursor <cursoragent@cursor.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 786449a0d4209d1c8593a17763462a241c33cd3c)
+
+Musa-Series: 99-upstream/deepseek-v4-indexer-shardq.patch
+---
+ vllm/models/deepseek_v4/attention.py | 54 ++++++++++++++++++++++++++--
+ 1 file changed, 51 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
+index 60d1169e1c..7daf9b77d8 100644
+--- a/vllm/models/deepseek_v4/attention.py
++++ b/vllm/models/deepseek_v4/attention.py
+@@ -1307,6 +1307,23 @@ class DeepseekV4Indexer(nn.Module):
+                     else _FUSED_INDEXER_Q_ROPE_QUANT_TRITON_KERNEL
+                 ).register_warmup()
+ 
++        # Only the indexer shards Q. Main attention still needs all top-k rows.
++        self.shardq_compact_query = False
++        if (
++            use_musa_native_indexer
++            and not self.use_fp4_kv
++            and not envs.VLLM_DISABLE_PYNCCL
++        ):
++            from vllm_musa.optimization_contract.policy import (
++                deepseek_v4_indexer_shardq_enabled,
++            )
++
++            self.shardq_compact_query = deepseek_v4_indexer_shardq_enabled(
++                vllm_config, contract=optimization_contract
++            )
++        if self.shardq_compact_query:
++            self.k_cache.use_shardq = True
++
+     def forward(
+         self,
+         hidden_states: torch.Tensor,
+@@ -1347,14 +1364,24 @@ class DeepseekV4Indexer(nn.Module):
+                     )
+                 return None, None, None
+ 
++        # The compressor still sees every row.
++        rows = self._shardq_query_rows()
++        if rows is None:
++            q_qr, q_qr_scale = qr, qr_scale
++            q_positions, q_weights = positions, indexer_weights
++        else:
++            q_qr = qr[rows]
++            q_qr_scale = None if qr_scale is None else qr_scale[rows]
++            q_positions, q_weights = positions[rows], indexer_weights[rows]
++
+         def wq_b_and_q_quant():
+-            q = self._wq_b_proj(qr, qr_scale)
++            q = self._wq_b_proj(q_qr, q_qr_scale)
+             q = q.view(-1, self.n_head, self.head_dim)
+             return fused_indexer_q_rope_quant(
+-                positions,
++                q_positions,
+                 q,
+                 rotary_emb.cos_sin_cache,
+-                indexer_weights,
++                q_weights,
+                 self.softmax_scale,
+                 self.n_head**-0.5,
+                 use_fp4=self.use_fp4_kv,
+@@ -1380,6 +1407,27 @@ class DeepseekV4Indexer(nn.Module):
+             q, q_scale = q_quant, None
+         return q, q_scale, weights
+ 
++    def _shardq_query_rows(self) -> torch.Tensor | None:
++        """The rows this rank scores in a ShardQ step (`shardq_gather_indices`),
++        or None: outside ShardQ steps, under cudagraphs (which would bake in
++        the rows), and with padded decode rows (the op reads past them)."""
++        if not self.shardq_compact_query:
++            return None
++        forward_context = get_forward_context()
++        attn_metadata = forward_context.attn_metadata
++        if (
++            not isinstance(attn_metadata, dict)
++            or forward_context.cudagraph_runtime_mode != CUDAGraphMode.NONE
++            or torch.cuda.is_current_stream_capturing()
++        ):
++            return None
++        metadata = cast(Any, attn_metadata[self.k_cache.prefix])
++        if metadata.prefill is None or (
++            metadata.decode is not None and metadata.decode.requires_padding
++        ):
++            return None
++        return metadata.prefill.shardq_gather_indices
++
+     def _wq_b_proj(
+         self, qr: torch.Tensor, qr_scale: torch.Tensor | None = None
+     ) -> torch.Tensor:

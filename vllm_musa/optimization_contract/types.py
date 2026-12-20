@@ -24,6 +24,7 @@ class ModelRole(str, Enum):
 
 class OptimizationFeature(str, Enum):
     DEEPSEEK_V4_NATIVE_SPARSE_INDEXER = "deepseek_v4.native_sparse_indexer"
+    DEEPSEEK_V4_INDEXER_SHARD_Q = "deepseek_v4.indexer_shard_q"
     DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER = (
         "deepseek_v4.materialized_prefill_indexer"
     )

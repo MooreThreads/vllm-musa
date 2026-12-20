@@ -1306,3 +1306,109 @@ def test_canonical_topk_over_stock_pp_wire(tmp_path, tp_size):
         nprocs=2 * tp_size,
         start_method="fork",
     )
+
+
+def test_v4_indexer_projects_local_queries_but_compresses_all_rows():
+    rows = torch.tensor([0, 1, 4])
+    positions = torch.arange(5)
+    qr = positions[:, None].float()
+    weights = qr + 10
+    compressor = Mock()
+    indexer = SimpleNamespace(
+        compressor=compressor,
+        _shardq_query_rows=lambda: rows,
+        _wq_b_proj=lambda q, scale: q * scale,
+        n_head=1,
+        head_dim=1,
+        softmax_scale=1.0,
+        use_fp4_kv=False,
+        ln_events=[0, 1],
+    )
+    forward = _applied_function(
+        "models/deepseek_v4/attention.py",
+        "forward",
+        owner="DeepseekV4Indexer",
+        get_forward_context=lambda: SimpleNamespace(attn_metadata=None),
+        _musa_deepseek_v4_aux_overlap=lambda: False,
+        current_platform=SimpleNamespace(is_musa=lambda: True),
+        maybe_execute_in_parallel=lambda q, k, *a, **kw: (q(), k()),
+        fused_indexer_q_rope_quant=lambda p, q, cache, w, *a, **kw: (q, w + p[:, None]),
+    )
+    rotary = SimpleNamespace(cos_sin_cache=None)
+    q, _, w = forward(indexer, qr, qr, qr, weights, positions, rotary, qr + 1)
+    assert torch.equal(q.flatten(), (qr * (qr + 1))[rows].flatten())
+    assert torch.equal(w, (weights + positions[:, None])[rows])
+    compressor.assert_called_once_with(qr, positions, rotary)
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_v4_indexer_restores_topk_in_token_order(compact, monkeypatch):
+    import numpy as np
+    from vllm.v1.attention.ops.shardq import ShardQSplit
+
+    from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
+    from vllm_musa.v1.attention.ops import shardq
+
+    split = ShardQSplit(1, np.array([0, 3, 4, 1, 2]), np.array([3, 2]))
+    rows = torch.tensor([0, 1, 4, 5])
+    prefill = SimpleNamespace(
+        shardq_gather_indices=rows,
+        chunks=[SimpleNamespace(token_start=1, token_end=4)],
+    )
+    meta = SimpleNamespace(
+        prefill=prefill,
+        shardq_split=split,
+        shardq_rows=None,
+        num_prefills=1,
+        num_decode_tokens=1,
+        num_decodes=0,
+    )
+    ctx = SimpleNamespace(attn_metadata={"k": meta})
+    expected = torch.arange(12, dtype=torch.int32).reshape(6, 2)
+
+    def gather(local, dim, sizes):
+        assert sizes == [3, 2] and torch.equal(local, expected[rows[1:]])
+        return torch.cat((local, expected[2:4]), dim=dim)
+
+    monkeypatch.setattr(
+        shardq,
+        "get_tp_group",
+        lambda: SimpleNamespace(rank_in_group=0, all_gatherv=gather),
+    )
+
+    def score(q, pages, weights, chunk, out, *args, **kw):
+        assert torch.equal(q, weights)
+        out.copy_(q)
+        return True
+
+    run = _applied_function(
+        "kernels/sparse_attn_indexer.py",
+        "_musa_fill_exact_sparse_indexer_indices",
+        package="vllm_musa",
+        torch=torch,
+        ExactIndexerMaterializationMode=ExactIndexerMaterializationMode,
+        DeepseekV32IndexerMetadata=SimpleNamespace,
+        _resolve_layer_name=str,
+        PrefillRowShard=SimpleNamespace(from_metadata=lambda *_: None),
+        get_forward_context=lambda: ctx,
+        _musa_try_fill_all_sparse_indexer_indices=lambda *_: False,
+        _musa_sparse_indexer_is_current_stream_capturing=lambda: False,
+        _musa_try_fill_prefill_topk_from_indexer_cache_native=score,
+    )
+    q = expected[rows] if compact else expected
+    out = torch.empty_like(expected)
+    run(
+        expected,
+        "k",
+        None,
+        q,
+        q,
+        2,
+        128,
+        8192,
+        out,
+        False,
+        ExactIndexerMaterializationMode.DEEPSEEK_V4,
+    )
+    assert (out[0] == -1).all()
+    assert torch.equal(out[1:], expected[1:])
