@@ -68,19 +68,22 @@ def _musa_decode_seq_len_fits_native_contract(
     kv_cache: torch.Tensor,
     limit: int,
 ) -> bool:
-    """The native launch checks page capacity even for short live requests."""
-    capacity = int(decode_metadata.block_table.shape[1]) * int(kv_cache.shape[1])
-    if capacity > limit:
-        return False
+    """Eager uses request length. Capture never host-syncs.
+
+    The native kernel clamps to its compile-time max, so capture always
+    selects it once the dtype and shape gates have passed.
+    """
     if _musa_sparse_indexer_is_current_stream_capturing():
         return True
     seq_lens = getattr(decode_metadata, "seq_lens", None)
     if seq_lens is None:
-        return True
+        capacity = int(decode_metadata.block_table.shape[1]) * int(kv_cache.shape[1])
+        return capacity <= limit
     try:
         return int(seq_lens.reshape(-1).max().item()) <= limit
     except (RuntimeError, ValueError, TypeError):
-        return True
+        capacity = int(decode_metadata.block_table.shape[1]) * int(kv_cache.shape[1])
+        return capacity <= limit
 
 
 def _musa_sparse_indexer_native_decode_enabled() -> bool:
@@ -244,14 +247,12 @@ def _musa_select_indexer_topk(
     _musa_custom_ops.sparse_indexer_topk_decode(logits, row_lens, topk_indices, topk)
 
 
-def _musa_indexer_windows_start_at_zero(
-    row_starts: torch.Tensor, topk: int, *, known_prefix: bool = False
-) -> bool:
+def _musa_indexer_windows_start_at_zero(row_starts: torch.Tensor, topk: int) -> bool:
     """Whether eager windowed top-k rows can use the row-length select."""
     return (
         topk <= 512
         and not _musa_sparse_indexer_is_current_stream_capturing()
-        and (known_prefix or not bool(row_starts.any()))
+        and not bool(row_starts.any())
     )
 
 
@@ -682,7 +683,6 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     mode: ExactIndexerMaterializationMode,
     *,
     topk_backend: str = "auto",
-    row_sharded: bool = False,
 ) -> bool:
     num_reqs = int(chunk.num_reqs)
     local_cu_seq_lens = getattr(chunk, "local_cu_seq_lens", None)
@@ -775,7 +775,15 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     work_rows = rows
     tp_group = get_tp_group()
     tp_world_size = int(tp_group.world_size)
-    # Only this layer's query ownership determines whether Gloo can split it.
+    # MUSA: Gloo D2H+CPU gather is an eager fallback past ~64k compressed keys
+    # only when neither PrefillRowShard nor ShardQ has already split the rows.
+    attn_metadata = getattr(get_forward_context(), "attn_metadata", None)
+    row_sharded = isinstance(attn_metadata, dict) and any(
+        getattr(getattr(meta, "prefill", None), "row_shard_sizes", None) is not None
+        or getattr(getattr(meta, "prefill", None), "shardq_gather_indices", None)
+        is not None
+        for meta in attn_metadata.values()
+    )
     tp_partition_rows = (
         is_deepseek_v4_mode
         and not row_sharded
@@ -855,19 +863,7 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
             tp_partition_rows,
             work_rows,
         )
-    # The single-request builder writes cu_seq_lens[0] (zero) to every
-    # start. Sharding changes query positions and ends, not this base.
-    # Avoid reading a device scalar for every chunk of every indexer layer.
-    known_prefix = (
-        is_deepseek_v4_mode
-        and row_sharded
-        and num_reqs == 1
-        and local_cu_seq_lens is not None
-        and local_cu_seq_lens is chunk.cu_seq_lens
-    )
-    windows_start_at_zero = _musa_indexer_windows_start_at_zero(
-        work_starts, topk, known_prefix=known_prefix
-    )
+    windows_start_at_zero = _musa_indexer_windows_start_at_zero(work_starts, topk)
     if work_req_ids is not None:
         paged_block_table = paged_block_table.index_select(0, work_req_ids).contiguous()
 
@@ -948,8 +944,7 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
         schedules = getattr(chunk, "paged_mqa_schedules", None)
         if schedules is not None:
             if (
-                tp_partition_rows
-                or _musa_deep_gemm.__name__ != "mate.deep_gemm"
+                _musa_deep_gemm.__name__ != "mate.deep_gemm"
                 or get_forward_context().cudagraph_runtime_mode != CUDAGraphMode.NONE
             ):
                 schedules = None
@@ -1090,7 +1085,6 @@ def _musa_try_fill_prefill_topk_from_indexer_cache_native(
     mode: ExactIndexerMaterializationMode,
     *,
     topk_backend: str = "auto",
-    row_sharded: bool = False,
 ) -> bool:
     if mode in (
         ExactIndexerMaterializationMode.STANDARD,
@@ -1104,7 +1098,6 @@ def _musa_try_fill_prefill_topk_from_indexer_cache_native(
         topk_tokens,
         mode,
         topk_backend=topk_backend,
-        row_sharded=row_sharded,
     ):
         return True
 
@@ -1745,7 +1738,9 @@ def _musa_fill_exact_sparse_indexer_indices(
             metadata.prefill, metadata.num_decode_tokens
         )
         indices = metadata.prefill.shardq_gather_indices
-        # DeepSeek-V4 may already project just these rows, including the decode prefix.
+        # Reference: AMD's rocm_aiter_sparse_attn_indexer in
+        # vllm/v1/attention/ops/rocm_aiter_mla_sparse.py (vLLM #70007).
+        # V4 may already project only local rows; GLM still passes full Q.
         if indices is not None and q_quant.shape[0] != indices.shape[0]:
             q_quant = (
                 q_quant.view(torch.uint8).index_select(0, indices).view(q_quant.dtype)
@@ -1778,7 +1773,6 @@ def _musa_fill_exact_sparse_indexer_indices(
                 head_dim,
                 mode,
                 topk_backend=topk_backend,
-                row_sharded=row_shard is not None or indices is not None,
             ):
                 continue
             sub_chunks = _musa_split_prefill_chunk_per_request(chunk)
@@ -1817,6 +1811,14 @@ def _musa_fill_exact_sparse_indexer_indices(
 
         if row_shard is not None:
             row_shard.exchange_topk(topk_indices_buffer, topk_tokens)
+        elif (
+            indices is not None
+            and getattr(metadata, "shardq_split", None) is not None
+            and mode is ExactIndexerMaterializationMode.DEEPSEEK_V4
+        ):
+            from vllm_musa.v1.attention.ops.shardq import exchange_shardq_topk
+
+            exchange_shardq_topk(metadata, topk_indices_buffer, topk_tokens)
 
     if (
         metadata.num_decodes > 0

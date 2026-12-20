@@ -1,8 +1,15 @@
-"""ShardQ output restoration for the V projection."""
+"""Restore ShardQ outputs for the V projection and the sparse indexer."""
+
+from typing import TYPE_CHECKING
 
 import torch
+from vllm.distributed import get_tp_group
 from vllm.triton_utils import tl, triton
+from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.attention.ops import shardq
+
+if TYPE_CHECKING:
+    from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerMetadata
 
 
 @triton.jit
@@ -43,3 +50,26 @@ def unshard_out(
     if decode_out is not None:
         restored[:prefix] = decode_out
     return restored
+
+
+# Reference: AMD's exchange_shardq_topk in
+# vllm/v1/attention/ops/rocm_aiter_mla_sparse.py (vLLM #65555).
+# MUSA keeps the split and restore order on the step metadata.
+def exchange_shardq_topk(
+    metadata: "DeepseekV32IndexerMetadata",
+    topk_buffer: torch.Tensor,
+    width: int,
+) -> None:
+    """V4 shards only the indexer. Attention needs every prefill row in token order."""
+    split = metadata.shardq_split
+    if split is None:
+        return
+    start = split.num_decode_tokens
+    sizes = split.num_tokens_per_rank.tolist()
+    group = get_tp_group()
+    local = topk_buffer[start : start + sizes[group.rank_in_group], :width]
+    gathered = group.all_gatherv(local.contiguous(), dim=0, sizes=sizes)
+    if (rows := metadata.shardq_rows) is None:
+        rows = async_tensor_h2d(split.token_ids + start, device=topk_buffer.device)
+        metadata.shardq_rows = rows
+    topk_buffer[:, :width].index_copy_(0, rows, gathered)

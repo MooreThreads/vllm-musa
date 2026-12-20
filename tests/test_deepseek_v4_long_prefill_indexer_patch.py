@@ -4,9 +4,6 @@ import ast
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock
-
-import pytest
 
 from tests.test_sparse_mqa_candidates import _FakeTensor, _searchsorted
 from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
@@ -100,20 +97,17 @@ def test_long_prefill_logits_budget_is_exported() -> None:
     assert "deepseek_v4_long_prefill_tp_partition_min_seq_len" in init
 
 
-@pytest.fixture
-def materialized_prefill(monkeypatch):
+def test_materialized_prefill_multi_request_boundary_rebases_to_next_request(
+    monkeypatch,
+) -> None:
     tree = ast.parse(_oot_text())
-    functions = [
+    fn_node = next(
         node
         for node in tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name
-        in {
-            "_musa_try_fill_prefill_topk_from_materialized_logits",
-            "_musa_indexer_windows_start_at_zero",
-        }
-    ]
-    module_ast = ast.Module(body=functions, type_ignores=[])
+        and node.name == "_musa_try_fill_prefill_topk_from_materialized_logits"
+    )
+    module_ast = ast.Module(body=[fn_node], type_ignores=[])
 
     captured: dict[str, object] = {}
 
@@ -130,9 +124,7 @@ def materialized_prefill(monkeypatch):
         logits_dtype,
     ):
         captured["context_chunk"] = context_chunk.tolist()
-        # FakeTensor.expand only tracks the shape of broadcast block tables.
-        if block_table_tile.shape[1] == 1:
-            captured["block_table_tile"] = block_table_tile.tolist()
+        captured["block_table_tile"] = block_table_tile.tolist()
         captured["max_seq_len"] = max_seq_len
         return _FakeTensor((q.shape[0], max_seq_len), logits_dtype)
 
@@ -141,7 +133,6 @@ def materialized_prefill(monkeypatch):
     ) -> None:
         captured["starts"] = starts.tolist()
         captured["ends"] = ends.tolist()
-        captured["prefix"] = windows_start_at_zero
 
     mate_mod = ModuleType("mate")
     deep_gemm_mod = ModuleType("mate.deep_gemm")
@@ -175,7 +166,7 @@ def materialized_prefill(monkeypatch):
         "_musa_sparse_indexer_materialized_prefill_chunk_rows": (
             lambda rows, seq_len, *, mode, logits_dtype=None: 512
         ),
-        "_musa_sparse_indexer_is_current_stream_capturing": lambda: False,
+        "_musa_indexer_windows_start_at_zero": lambda starts, topk: True,
         "_musa_select_indexer_topk": lambda *a, **k: None,
         "_musa_select_indexer_topk_windows": fake_select_windows,
         "logger": SimpleNamespace(
@@ -184,54 +175,6 @@ def materialized_prefill(monkeypatch):
     }
     exec(compile(module_ast, str(OOT_INDEXER), "exec"), namespace)
     run = namespace["_musa_try_fill_prefill_topk_from_materialized_logits"]
-    # An eager row_starts.any() reads a device scalar back to the host.
-    readback = Mock(side_effect=lambda x: any(x.tolist()))
-    monkeypatch.setattr(_FakeTensor, "any", lambda x: readback(x), raising=False)
-    return run, captured, readback
-
-
-@pytest.mark.parametrize(
-    "sharded, local, start, reads",
-    [(True, False, 0, 0), (False, False, 0, 1), (True, True, 2, 1)],
-)
-def test_sharded_prefix_keeps_position_dependent_ends(
-    materialized_prefill, sharded, local, start, reads
-):
-    run, captured, readback = materialized_prefill
-    cu = _FakeTensor((2,), values=(0, 67584))
-    ends = (65536, 65537, 67583, 67584)
-    chunk = SimpleNamespace(
-        num_reqs=1,
-        block_table=_FakeTensor((1, 1056), values=tuple(range(1056))),
-        cu_seq_lens=cu,
-        local_cu_seq_lens=_FakeTensor((2,), values=(0, 33792)) if local else cu,
-        cu_seqlen_ks=_FakeTensor((4,), values=(start,) * 4),
-        cu_seqlen_ke=_FakeTensor((4,), values=ends),
-        total_seq_lens=67584,
-        contiguous_tile_rows=0,
-    )
-    assert run(
-        _FakeTensor((4, 64, 128), "fp8"),
-        _FakeTensor((1056, 64, 132), "uint8"),
-        _FakeTensor((4, 64), "fp32"),
-        chunk,
-        _FakeTensor((4, 512), "int32"),
-        512,
-        ExactIndexerMaterializationMode.DEEPSEEK_V4,
-        row_sharded=sharded,
-    )
-    assert readback.call_count == reads
-    assert captured["prefix"] == (start == 0)
-    assert captured["starts"] == [start] * 4
-    assert captured["ends"] == list(ends)
-    assert captured["context_chunk"] == [[end] for end in ends]
-
-
-@pytest.mark.parametrize("row_sharded", [False, True])
-def test_materialized_prefill_multi_request_boundary_rebases_to_next_request(
-    materialized_prefill, row_sharded
-) -> None:
-    run, captured, readback = materialized_prefill
 
     cu_seq_lens = _FakeTensor((3,), values=(0, 7, 13))
     # Request 0 has 2 rows starting at 0; Request 1 starts exactly on boundary 7.
@@ -255,10 +198,8 @@ def test_materialized_prefill_multi_request_boundary_rebases_to_next_request(
         _FakeTensor((4, 4), "int32"),
         4,
         ExactIndexerMaterializationMode.DEEPSEEK_V4,
-        row_sharded=row_sharded,
     )
     assert ok is True
-    assert readback.call_count == 1
     # Boundary row raw_start=7 == cumulative[1] must select request 1's block-table
     # row [20] (first page, needed_src_pages=1) and rebase to request-local [0, 5/6).
     assert captured["block_table_tile"] == [[10], [10], [20], [20]]
