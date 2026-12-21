@@ -1308,15 +1308,95 @@ def test_canonical_topk_over_stock_pp_wire(tmp_path, tp_size):
     )
 
 
-def test_v4_indexer_projects_local_queries_but_compresses_all_rows():
+@pytest.mark.parametrize("disabled_by", [None, "non_native", "fp4", "pynccl", "policy"])
+def test_v4_indexer_enables_shardq_on_both_query_and_cache(disabled_by):
+    from vllm_musa import optimization_contract as contract
+
+    init = _applied_function(
+        "models/deepseek_v4/attention.py",
+        "__init__",
+        owner="DeepseekV4Indexer",
+        current_platform=SimpleNamespace(is_musa=lambda: True),
+        envs=SimpleNamespace(VLLM_DISABLE_PYNCCL=disabled_by == "pynccl"),
+        super=Mock(),
+        torch=Mock(),
+        logger=Mock(),
+        MXFP4_BLOCK_SIZE=32,
+        dsa_indexer_uses_fp4=lambda _: disabled_by == "fp4",
+        get_max_prefill_buffer_size=lambda _: 8192,
+        ReplicatedLinear=Mock(),
+        DeepseekV4IndexerCache=SimpleNamespace,
+        DeepseekCompressor=Mock(),
+        SparseAttnIndexer=Mock(),
+    )
+    config = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=8192),
+        kernel_config=SimpleNamespace(enable_jit_warmup=False),
+    )
+    model = SimpleNamespace(
+        index_topk=512, index_n_heads=2, index_head_dim=128, qk_rope_head_dim=64
+    )
+    indexer = SimpleNamespace()
+    with (
+        patch.object(contract, "resolve_optimization_contract") as resolve,
+        patch.object(
+            contract.policy,
+            "deepseek_v4_indexer_shardq_enabled",
+            return_value=disabled_by != "policy",
+        ),
+    ):
+        resolve.return_value.prefers.return_value = disabled_by != "non_native"
+        init(indexer, config, model, 4096, 1536, None, object(), None, compress_ratio=4)
+    assert indexer.shardq_compact_query is (disabled_by is None)
+    assert getattr(indexer.k_cache, "use_shardq", False) is (disabled_by is None)
+
+
+@pytest.mark.parametrize(
+    "step", ["prefill", "disabled", "full_graph", "capturing", "padded", "decode"]
+)
+def test_v4_indexer_projects_only_eligible_rows_but_compresses_all(step, monkeypatch):
+    from functools import partial
+    from typing import Any, cast
+
+    from vllm.config import CUDAGraphMode
+
     rows = torch.tensor([0, 1, 4])
+    meta = SimpleNamespace(
+        max_seq_len=8192,
+        prefill=None
+        if step == "decode"
+        else SimpleNamespace(shardq_gather_indices=rows),
+        decode=SimpleNamespace(requires_padding=step == "padded"),
+    )
+    ctx = SimpleNamespace(
+        attn_metadata={"k": meta},
+        cudagraph_runtime_mode=(
+            CUDAGraphMode.FULL if step == "full_graph" else CUDAGraphMode.NONE
+        ),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "is_current_stream_capturing", lambda: step == "capturing"
+    )
+    bindings = dict(
+        owner="DeepseekV4Indexer",
+        get_forward_context=lambda: ctx,
+        cast=cast,
+        Any=Any,
+        torch=torch,
+        CUDAGraphMode=CUDAGraphMode,
+    )
+    source = "models/deepseek_v4/attention.py"
+    select = _applied_function(source, "_shardq_query_rows", **bindings)
     positions = torch.arange(5)
     qr = positions[:, None].float()
     weights = qr + 10
     compressor = Mock()
     indexer = SimpleNamespace(
         compressor=compressor,
-        _shardq_query_rows=lambda: rows,
+        k_cache=SimpleNamespace(prefix="k"),
+        shardq_compact_query=step != "disabled",
+        compress_ratio=4,
+        topk_tokens=512,
         _wq_b_proj=lambda q, scale: q * scale,
         n_head=1,
         head_dim=1,
@@ -1324,11 +1404,11 @@ def test_v4_indexer_projects_local_queries_but_compresses_all_rows():
         use_fp4_kv=False,
         ln_events=[0, 1],
     )
+    indexer._shardq_query_rows = partial(select, indexer)
     forward = _applied_function(
-        "models/deepseek_v4/attention.py",
+        source,
         "forward",
-        owner="DeepseekV4Indexer",
-        get_forward_context=lambda: SimpleNamespace(attn_metadata=None),
+        **bindings,
         _musa_deepseek_v4_aux_overlap=lambda: False,
         current_platform=SimpleNamespace(is_musa=lambda: True),
         maybe_execute_in_parallel=lambda q, k, *a, **kw: (q(), k()),
@@ -1336,9 +1416,59 @@ def test_v4_indexer_projects_local_queries_but_compresses_all_rows():
     )
     rotary = SimpleNamespace(cos_sin_cache=None)
     q, _, w = forward(indexer, qr, qr, qr, weights, positions, rotary, qr + 1)
-    assert torch.equal(q.flatten(), (qr * (qr + 1))[rows].flatten())
-    assert torch.equal(w, (weights + positions[:, None])[rows])
+    expected = rows if step == "prefill" else positions
+    assert torch.equal(q.flatten(), (qr * (qr + 1))[expected].flatten())
+    assert torch.equal(w, (weights + positions[:, None])[expected])
     compressor.assert_called_once_with(qr, positions, rotary)
+
+
+def test_v4_indexer_skips_exchange_without_split():
+    from vllm_musa.v1.attention.ops import shardq
+
+    out = torch.arange(6).view(3, 2)
+    with patch.object(shardq, "get_tp_group") as group:
+        shardq.exchange_shardq_topk(SimpleNamespace(shardq_split=None), out, 2)
+    group.assert_not_called()
+    assert torch.equal(out.flatten(), torch.arange(6))
+
+
+@pytest.mark.parametrize("sharded, expected_rows", [(False, 2), (True, 4)])
+def test_v4_long_prefill_does_not_repartition_shardq(sharded, expected_rows):
+    from vllm_musa.optimization_contract import (
+        deepseek_v4_long_prefill_tp_partition_min_seq_len as threshold,
+    )
+    from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
+
+    keys = threshold() + 1
+    prefill = SimpleNamespace(
+        shardq_gather_indices=torch.arange(4) if sharded else None
+    )
+    ctx = SimpleNamespace(attn_metadata={"k": SimpleNamespace(prefill=prefill)})
+    chunk = SimpleNamespace(
+        num_reqs=1,
+        total_seq_lens=keys,
+        block_table=torch.arange((keys + 63) // 64).view(1, -1),
+        cu_seqlen_ks=torch.zeros(4, dtype=torch.int32),
+        cu_seqlen_ke=torch.arange(keys - 3, keys + 1),
+    )
+    # Stop at tile planning, before the device kernels or the TP gather.
+    plan = Mock(side_effect=StopIteration)
+    materialize = _applied_function(
+        "kernels/sparse_attn_indexer.py",
+        "_musa_try_fill_prefill_topk_from_materialized_logits",
+        package="vllm_musa",
+        torch=torch,
+        ExactIndexerMaterializationMode=ExactIndexerMaterializationMode,
+        get_tp_group=lambda: SimpleNamespace(world_size=2, rank_in_group=0),
+        get_forward_context=lambda: ctx,
+        deepseek_v4_long_prefill_tp_partition_min_seq_len=threshold,
+        _musa_sparse_indexer_materialized_prefill_chunk_rows=plan,
+    )
+    mode = ExactIndexerMaterializationMode.DEEPSEEK_V4
+    q, kv, w = torch.empty(4, 2, 128), torch.empty(1, 64, 1), torch.empty(4, 2)
+    with pytest.raises(StopIteration):
+        materialize(q, kv, w, chunk, torch.empty(4, 2, dtype=torch.int32), 2, mode)
+    plan.assert_called_once_with(expected_rows, keys, mode=mode)
 
 
 @pytest.mark.parametrize("compact", [True, False])
