@@ -3,6 +3,7 @@
 # 00-foundation: build/ABI, platform, distributed, compile/graph, generic runner hooks
 00-foundation/csrc/activation_kernels.cu.patch
 00-foundation/csrc/core/cuda_compat.h.patch
+00-foundation/csrc/core/vec_dtypes/dtype_float16.cuh.patch
 00-foundation/csrc/custom_all_reduce.cu.patch
 00-foundation/csrc/custom_all_reduce.cuh.patch
 00-foundation/csrc/moe/topk_softmax_kernels.cu.patch
