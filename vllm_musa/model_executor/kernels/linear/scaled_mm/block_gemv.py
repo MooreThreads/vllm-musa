@@ -129,7 +129,6 @@ class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockLinearKernel):
         return True, None
 
     def process_weights_after_loading(self, layer):
-        super().process_weights_after_loading(layer)
         params = self._get_layer_params(layer)
         scale = params.block_scale
         fp32_scale = (
@@ -139,6 +138,9 @@ class MUSAFp8BlockGemvScaledMMKernel(TritonFp8BlockLinearKernel):
         ).contiguous()
         if fp32_scale is not scale:
             replace_parameter(layer, params.block_scale_attr, fp32_scale)
+        super().process_weights_after_loading(layer)
+        params = self._get_layer_params(layer)
+        fp32_scale = params.block_scale
         config = get_current_vllm_config()
         prefix = str(getattr(layer, "prefix", ""))
         if (
