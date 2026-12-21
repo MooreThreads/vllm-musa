@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 217 ++++++++++++++++++++++++++--
- 1 file changed, 205 insertions(+), 12 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 224 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 212 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index 9f0934d5a0..50f9011ef2 100644
+index 9f0934d5a0..a053130425 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
-@@ -16,6 +16,7 @@ from vllm.config import VllmConfig
+@@ -16,6 +16,7 @@
  from vllm.config.cache import CacheConfig, CacheDType
  from vllm.distributed import get_tensor_model_parallel_world_size
  from vllm.forward_context import get_forward_context
@@ -20,7 +20,7 @@ index 9f0934d5a0..50f9011ef2 100644
  from vllm.model_executor.layers.attention.attention import (
      set_default_quant_scales,
  )
-@@ -46,13 +47,26 @@ from vllm.v1.attention.backend import (
+@@ -46,13 +47,26 @@
      AttentionType,
      MultipleOf,
  )
@@ -54,10 +54,11 @@ index 9f0934d5a0..50f9011ef2 100644
  from vllm.v1.kv_cache_interface import (
      FullAttentionSpec,
      KVCacheSpec,
-@@ -63,6 +77,30 @@ from ..common.qsa_cache import QSAForwardMetadata
+@@ -62,6 +76,30 @@
+ from ..common.qsa_cache import QSAForwardMetadata
  from . import model
  from .indexer_qsa import QSAIndexer
- 
++
 +logger = init_logger(__name__)
 +
 +
@@ -81,14 +82,13 @@ index 9f0934d5a0..50f9011ef2 100644
 +    if paged.ndim != 3:
 +        return False
 +    return paged.stride(2) == 1
-+
- 
+
+
  class Qwen4ExpQSAQKVIndexerLinear(MergedColumnParallelLinear):
-     """Pack sharded Q/gate, K, V and replicated indexer Q/K in one GEMM."""
-@@ -261,6 +299,35 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+@@ -261,6 +299,35 @@
              )
          self.supports_quant_query_input = False
- 
+
 +    def _musa_tilelang_ok(
 +        self,
 +        query: torch.Tensor,
@@ -121,10 +121,18 @@ index 9f0934d5a0..50f9011ef2 100644
      def forward_qsa(
          self,
          layer: torch.nn.Module,
-@@ -313,20 +380,113 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+@@ -275,6 +342,7 @@
+         output_gate: torch.Tensor,
+         output_scale: torch.Tensor | None = None,
+         output_block_scale: torch.Tensor | None = None,
++        block_indices: torch.Tensor | None = None,
+     ) -> torch.Tensor:
+         del key, value
+         if output_scale is not None or output_block_scale is not None:
+@@ -313,20 +381,114 @@
                  "Qwen4Exp QSA requires BF16 Q and BF16 or FP8-e4m3 K/V"
              )
- 
+
 +        query = query[:num_tokens]
 +        out = output[:num_tokens]
 +        gate = output_gate[:num_tokens].view_as(query)
@@ -158,6 +166,7 @@ index 9f0934d5a0..50f9011ef2 100644
 +                    ),
 +                    int(attn_metadata.seq_lens.shape[0]),
 +                    out,
++                    block_indices=block_indices,
 +                )
 +                _apply_qsa_output_gate(out, gate)
 +                return output
@@ -219,7 +228,7 @@ index 9f0934d5a0..50f9011ef2 100644
 +                return output
 +
          from .ops.qsa import qsa_sparse_paged_attention
- 
+
          qsa_sparse_paged_attention(
 -            query[:num_tokens],
 +            query,
@@ -237,8 +246,8 @@ index 9f0934d5a0..50f9011ef2 100644
 +            output_gate=gate,
          )
          return output
- 
-@@ -447,14 +607,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+
+@@ -447,13 +609,23 @@
              torch.float16,
              torch.bfloat16,
          )
@@ -255,19 +264,19 @@ index 9f0934d5a0..50f9011ef2 100644
              and supports_dtype
              and (text_only or supports_mrope)
          )
- 
++
 +        # Qwen4Exp QSA skips Qwen3NextAttention.__init__, so the inherited
 +        # dispatch flags it leaves disabled are initialized here.
 +        self._musa_fused_qk_mrope = False
 +        self.use_gated_qkv_rms_norm_rope = False
-+
+
          self.layer_name = f"{prefix}.attn"
          self.attn_type = AttentionType.DECODER
-         self.kv_cache_dtype = qsa_kv_cache_dtype(cache_config, prefix)
-@@ -527,6 +697,27 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -526,6 +698,27 @@
+         if self.layer_name in static_context:
              raise ValueError(f"Duplicate layer name: {self.layer_name}")
          static_context[self.layer_name] = self
- 
++
 +        self._musa_prewarm_qsa_tilelang(vllm_config)
 +
 +    def _musa_prewarm_qsa_tilelang(self, vllm_config: VllmConfig) -> None:
@@ -288,11 +297,22 @@ index 9f0934d5a0..50f9011ef2 100644
 +            )
 +        except Exception as error:  # a prewarm failure must not break serving
 +            logger.warning_once("QSA TileLang prewarm skipped: %s", error)
-+
+
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          mapper = None
-         if self.fuse_indexer_projection:
-@@ -631,7 +822,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -615,6 +808,11 @@
+             token_to_req=side_metadata.token_to_req,
+             use_prefill_config=main_metadata.max_query_len > self._max_decode_query_len,
+             output_gate=output_gate,
++            block_indices=(
++                self.indexer.block_indices_buffer[:num_tokens]
++                if self.indexer.block_indices_buffer is not None
++                else None
++            ),
+         )
+
+     def forward(
+@@ -631,7 +829,9 @@
              projected_qk, _ = self.indexer.index_qk_proj(hidden_states)
          num_tokens = hidden_states.shape[0]
          if not self.use_fused_qsa_prepare:
