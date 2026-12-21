@@ -18,13 +18,27 @@ Three layout facts drive this module:
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import torch
+from vllm.platforms import current_platform
 
 
 def _load_qsa():
     from mate import qsa_sparse_attention
 
     return qsa_sparse_attention
+
+
+@lru_cache(maxsize=1)
+def mate_qsa_available() -> bool:
+    """Whether this platform can dispatch QSA to the installed MATE package."""
+    if not current_platform.is_musa():
+        return False
+    try:
+        return callable(_load_qsa())
+    except ImportError:
+        return False
 
 
 def mate_qsa_attention(
