@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 216 ++++++++++++++++++++++++++--
- 1 file changed, 204 insertions(+), 12 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 215 ++++++++++++++++++++++++++--
+ 1 file changed, 203 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index 9f0934d5a0..b4e161f926 100644
+index 9f0934d5a0..a3c6cb82a1 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -16,6 +16,7 @@ from vllm.config import VllmConfig
@@ -121,7 +121,7 @@ index 9f0934d5a0..b4e161f926 100644
      def forward_qsa(
          self,
          layer: torch.nn.Module,
-@@ -313,20 +380,112 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+@@ -313,20 +380,111 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
                  "Qwen4Exp QSA requires BF16 Q and BF16 or FP8-e4m3 K/V"
              )
  
@@ -135,11 +135,10 @@ index 9f0934d5a0..b4e161f926 100644
 +        ):
 +            from vllm_musa.v1.attention.ops.qsa_mate import (
 +                mate_qsa_attention,
-+                mate_qsa_available,
 +                mate_query_positions,
 +            )
 +
-+            if mate_qsa_available(query, key_cache):
++            if key_cache.dtype == torch.bfloat16:
 +                logger.info_once("QSA routed to the MATE backend")
 +                mate_qsa_attention(
 +                    query,
@@ -237,7 +236,7 @@ index 9f0934d5a0..b4e161f926 100644
          )
          return output
  
-@@ -447,14 +606,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -447,14 +605,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              torch.float16,
              torch.bfloat16,
          )
@@ -263,7 +262,7 @@ index 9f0934d5a0..b4e161f926 100644
          self.layer_name = f"{prefix}.attn"
          self.attn_type = AttentionType.DECODER
          self.kv_cache_dtype = qsa_kv_cache_dtype(cache_config, prefix)
-@@ -527,6 +696,27 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -527,6 +695,27 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              raise ValueError(f"Duplicate layer name: {self.layer_name}")
          static_context[self.layer_name] = self
  
@@ -291,7 +290,7 @@ index 9f0934d5a0..b4e161f926 100644
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          mapper = None
          if self.fuse_indexer_projection:
-@@ -631,7 +821,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -631,7 +820,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              projected_qk, _ = self.indexer.index_qk_proj(hidden_states)
          num_tokens = hidden_states.shape[0]
          if not self.use_fused_qsa_prepare:

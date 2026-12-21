@@ -18,9 +18,6 @@ Three layout facts drive this module:
 
 from __future__ import annotations
 
-import inspect
-from functools import lru_cache
-
 import torch
 
 
@@ -28,26 +25,6 @@ def _load_qsa():
     from mate import qsa_sparse_attention
 
     return qsa_sparse_attention
-
-
-@lru_cache(maxsize=1)
-def _installed_mate_supports_strided_kv() -> bool:
-    """Whether the installed MATE can read a strided 4-D K/V cache in place."""
-    try:
-        from mate.qsa_kernels.core import run_qsa_core_paged_prefill
-
-        return (
-            "kv_page_size" in inspect.signature(run_qsa_core_paged_prefill).parameters
-        )
-    except Exception:
-        return False
-
-
-def mate_qsa_available(query: torch.Tensor, key_cache: torch.Tensor) -> bool:
-    """Installed MATE must be BF16 and expose the strided-KV QSA ABI."""
-    if query.dtype is not torch.bfloat16 or key_cache.dtype is not torch.bfloat16:
-        return False
-    return _installed_mate_supports_strided_kv()
 
 
 def mate_qsa_attention(
