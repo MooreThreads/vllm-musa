@@ -38,8 +38,11 @@ from vllm_musa.model_executor.layers.fused_moe.dispatch_policy import (
     triton_config_for_shape,
 )
 from vllm_musa.optimization_contract import (
+    matches_qwen4_fp8_block_moe_gemv_shape,
     matches_qwen35_moe_bf16_decode_gemv_layer,
     matches_qwen35_moe_bf16_prefill_layer,
+    qwen4_deepgemm_prefill_min_tokens,
+    qwen4_fused_moe_gemv_allowed,
 )
 
 logger = init_logger(__name__)
@@ -65,6 +68,7 @@ _MOE_SHAPE_INVENTORY_RECORDS = 0
 _MOE_SHAPE_INVENTORY_WARNED = False
 _DEEPGEMM_PREFILL_ENV = "VLLM_MUSA_MOE_DEEPGEMM_PREFILL"
 _DEEPGEMM_PREFILL_MIN_TOKENS_ENV = "VLLM_MUSA_MOE_DEEPGEMM_PREFILL_MIN_TOKENS"
+_DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS = 2500
 _DEEPGEMM_PREFILL_WARNED = False
 _DEEPGEMM_BF16_PREFILL_MIN_TOKENS = 1024
 _DEEPGEMM_BF16_PREFILL_WARNED = False
@@ -418,6 +422,37 @@ def _can_use_musa_fp8_moe_grouped_gemm(
     )
 
 
+def _moe_deepgemm_prefill_shape_supported(
+    *,
+    hidden_tokens: int,
+    local_experts: int,
+    w1_output_size: int,
+    hidden_size: int,
+    top_k: int,
+    block_shape: list[int] | None,
+    musa_optimization_features: int = 0,
+) -> bool:
+    """Match calibrated shapes and enforce their token bucket."""
+
+    qwen4_min_tokens = qwen4_deepgemm_prefill_min_tokens(
+        local_experts=local_experts,
+        w1_output_size=w1_output_size,
+        hidden_size=hidden_size,
+        top_k=top_k,
+        block_shape=block_shape,
+        musa_optimization_features=musa_optimization_features,
+    )
+    if local_experts in (256, 257):
+        default_min_tokens = _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
+    elif qwen4_min_tokens is not None:
+        default_min_tokens = qwen4_min_tokens
+    else:
+        return False
+
+    min_tokens = _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, default_min_tokens)
+    return hidden_tokens >= min_tokens
+
+
 def _can_use_moe_deepgemm_prefill(
     *,
     hidden_states: torch.Tensor,
@@ -440,13 +475,16 @@ def _can_use_moe_deepgemm_prefill(
     block_shape: list[int] | None,
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
+    musa_optimization_features: int = 0,
 ) -> bool:
     """Gate the established default-on large-M DeepGEMM prefill path."""
 
     if _env_flag_disabled(_DEEPGEMM_PREFILL_ENV):
         return False
 
-    min_tokens = _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, 2500)
+    min_tokens = _env_int(
+        _DEEPGEMM_PREFILL_MIN_TOKENS_ENV, _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
+    )
     if hidden_states.size(0) < min_tokens:
         return False
 
@@ -486,7 +524,15 @@ def _can_use_moe_deepgemm_prefill(
 
     E, N, K = w1.shape
     return (
-        E in (256, 257)
+        _moe_deepgemm_prefill_shape_supported(
+            hidden_tokens=hidden_states.size(0),
+            local_experts=E,
+            w1_output_size=N,
+            hidden_size=K,
+            top_k=topk_ids.size(1),
+            block_shape=block_shape,
+            musa_optimization_features=musa_optimization_features,
+        )
         and N % 256 == 0
         and K % 128 == 0
         and hidden_states.size(1) == K
@@ -1073,6 +1119,7 @@ def _maybe_moe_deepgemm_prefill(
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
     swiglu_limit: float | None = None,
+    musa_optimization_features: int = 0,
 ) -> torch.Tensor | None:
     global _DEEPGEMM_PREFILL_WARNED
 
@@ -1097,6 +1144,7 @@ def _maybe_moe_deepgemm_prefill(
         block_shape=block_shape,
         w1_bias=w1_bias,
         w2_bias=w2_bias,
+        musa_optimization_features=musa_optimization_features,
     ):
         return None
 
@@ -1394,8 +1442,87 @@ def _can_use_musa_native_fp8_moe_gemv(
     ) and _musa_fp8_moe_scale_layout_is_supported(w2_scale, w2)
 
 
-# Past 5 tokens the expert-grouped Triton path with the calibrated configs wins.
+# Upper token bound for the general FP8 block GEMV path. The native
+# block-scaled path below uses its own per-block window.
 _FP8_BLOCK_MOE_GEMV_MAX_TOKENS = _env_int("VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 5)
+_FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS = {32: 32, 64: 12, 128: 16}
+_FP8_BLOCK_SCALED_MOE_GEMV_BLOCK_SIZES = (16, 32, 64, 128)
+
+
+def _native_fp8_block_scaled_moe_gemv_supported(
+    hidden_states: torch.Tensor,
+    w1: torch.Tensor,
+    w2: torch.Tensor,
+    topk_weights: torch.Tensor,
+    topk_ids: torch.Tensor,
+    w1_scale: torch.Tensor | None,
+    w2_scale: torch.Tensor | None,
+    block_shape: list[int] | None,
+    gemm1_clamp_limit: float | None,
+    musa_optimization_features: int = 0,
+) -> bool:
+    """Whether the native W8A16 block-scaled MoE GEMV pair can run this call."""
+    if (
+        block_shape is None
+        or len(block_shape) != 2
+        or block_shape[0] != block_shape[1]
+        or block_shape[0] not in _FP8_BLOCK_SCALED_MOE_GEMV_BLOCK_SIZES
+        or hidden_states.dim() != 2
+        or w1.dim() != 3
+        or w2.dim() != 3
+        or hidden_states.dtype != torch.bfloat16
+        or w1.dtype != torch.float8_e4m3fn
+        or w2.dtype != torch.float8_e4m3fn
+        or topk_ids.dtype != torch.int32
+        or topk_weights.dtype != torch.float32
+        or w1_scale is None
+        or w2_scale is None
+        or w1_scale.dtype != torch.float32
+        or w2_scale.dtype != torch.float32
+        or (gemm1_clamp_limit is not None and gemm1_clamp_limit <= 0)
+        or not (
+            hidden_states.is_contiguous()
+            and w1.is_contiguous()
+            and w2.is_contiguous()
+            and topk_ids.is_contiguous()
+            and topk_weights.is_contiguous()
+            and w1_scale.is_contiguous()
+            and w2_scale.is_contiguous()
+        )
+    ):
+        return False
+    block = block_shape[0]
+    num_tokens, hidden_size = hidden_states.shape
+    num_experts, w1_out, w1_k = w1.shape
+    if (
+        num_tokens <= 0
+        or w1_out % 2 != 0
+        or w1_k != hidden_size
+        or hidden_size % block != 0
+        or topk_ids.dim() != 2
+        or topk_ids.shape != topk_weights.shape
+        or topk_ids.shape[0] != num_tokens
+        or not 0 < topk_ids.shape[1] <= 16
+    ):
+        return False
+    inter = w1_out // 2
+    if not matches_qwen4_fp8_block_moe_gemv_shape(
+        hidden_size=hidden_size,
+        intermediate_size=inter,
+        block_size=block,
+        musa_optimization_features=musa_optimization_features,
+    ):
+        return False
+    if (
+        inter % block != 0
+        or w2.shape != (num_experts, hidden_size, inter)
+        or w1_scale.shape != (num_experts, w1_out // block, hidden_size // block)
+        or w2_scale.shape != (num_experts, hidden_size // block, inter // block)
+    ):
+        return False
+    return _tensors_share_device(
+        hidden_states, w1, w2, topk_weights, topk_ids, w1_scale, w2_scale
+    )
 
 
 def _can_use_musa_fp8_block_moe_gemv(
@@ -1424,6 +1551,7 @@ def _can_use_musa_fp8_block_moe_gemv(
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
     gemm1_clamp_limit: float | None = None,
+    musa_optimization_features: int = 0,
 ) -> bool:
     """Small-M FP8 MoE whose scale blocks are finer than the native GEMV's."""
     if (
@@ -1444,10 +1572,31 @@ def _can_use_musa_fp8_block_moe_gemv(
         or w2_bias is not None
         or block_shape is None
         or len(block_shape) != 2
-        or block_shape[1] not in (16, 32, 64)
+        or block_shape[1] not in (16, 32, 64, 128)
     ):
         return False
+    native_supported = hidden_states.dim() == 2 and (
+        _native_fp8_block_scaled_moe_gemv_supported(
+            hidden_states,
+            w1,
+            w2,
+            topk_weights,
+            topk_ids,
+            w1_scale,
+            w2_scale,
+            block_shape,
+            gemm1_clamp_limit,
+            musa_optimization_features,
+        )
+    )
     max_tokens = _FP8_BLOCK_MOE_GEMV_MAX_TOKENS
+    if native_supported and not (
+        block_shape[1] == 32 and gemm1_clamp_limit is not None
+    ):
+        max_tokens = max(
+            max_tokens,
+            _FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS.get(block_shape[1], 0),
+        )
     if hidden_states.dim() == 2 and _native_fp8_block_moe_gemv_supported(
         hidden_states, w1, w2, topk_ids, block_shape, gemm1_clamp_limit
     ):
@@ -1486,6 +1635,13 @@ def _can_use_musa_fp8_block_moe_gemv(
         w1_output_size // 2,
     ):
         return False
+    if block_shape[1] == 128 and not native_supported:
+        from vllm_musa.kernels.fp8_block_gemv import (
+            fp8_block_moe_gemv_measured,
+        )
+
+        if not fp8_block_moe_gemv_measured(w1, w2):
+            return False
     block_n, block_k = block_shape
     for scale, weight in ((w1_scale, w1), (w2_scale, w2)):
         if (
@@ -1576,19 +1732,18 @@ def _musa_fp8_block_moe_gemv(
     w2_scale: torch.Tensor,
     block_shape: list[int],
     gemm1_clamp_limit: float | None,
+    musa_optimization_features: int = 0,
 ) -> torch.Tensor:
     """The upstream FP8 block MoE with routed-row GEMVs in place of the GEMMs.
 
     The GEMVs quantize their activations per ``block_shape[1]`` group in-kernel,
-    and the down projection sums each token's routed rows before rounding. With
-    a clamp limit the down projection also applies the clamped SwiGLU.
+    and the down projection applies SwiGLU and sums each token's routed rows
+    before rounding. With a clamp limit the SwiGLU is clamped.
     """
-    from vllm.model_executor.layers.fused_moe.activation import (
-        MoEActivation,
-        apply_moe_activation,
+    from vllm_musa.kernels.fp8_block_gemv import (
+        fp8_block_moe_gemv,
+        fp8_block_moe_gemv_fuse_swiglu,
     )
-
-    from vllm_musa.kernels.fp8_block_gemv import fp8_block_moe_gemv
 
     num_tokens, hidden_size = hidden_states.shape
     top_k = topk_ids.shape[1]
@@ -1644,6 +1799,36 @@ def _musa_fp8_block_moe_gemv(
             topk_weights.reshape(-1).to(torch.float32).contiguous(),
             out,
         )
+    if _native_fp8_block_scaled_moe_gemv_supported(
+        hidden_states,
+        w1,
+        w2,
+        topk_weights,
+        topk_ids,
+        w1_scale,
+        w2_scale,
+        block_shape,
+        gemm1_clamp_limit,
+        musa_optimization_features,
+    ):
+        from vllm_musa.jit_kernel.csrc import (
+            fp8_block_moe_gemv_native as native_block,
+        )
+
+        logger.info_once(
+            "MUSA fused MoE uses the native block-scaled GEMV for %s scale blocks.",
+            tuple(block_shape),
+        )
+        return native_block.fp8_block_moe_gemv_native(
+            hidden_states,
+            w1,
+            w2,
+            topk_weights,
+            topk_ids,
+            w1_scale,
+            w2_scale,
+            gemm1_clamp_limit,
+        )
 
     cache1 = torch.empty(
         (rows, w1_output_size), device=hidden_states.device, dtype=hidden_states.dtype
@@ -1658,7 +1843,15 @@ def _musa_fp8_block_moe_gemv(
         top_k,
         quant_group=group_size,
     )
-    if gemm1_clamp_limit is None:
+    fuse_swiglu = gemm1_clamp_limit is None and fp8_block_moe_gemv_fuse_swiglu(
+        w2, num_tokens
+    )
+    if gemm1_clamp_limit is None and not fuse_swiglu:
+        from vllm.model_executor.layers.fused_moe.activation import (
+            MoEActivation,
+            apply_moe_activation,
+        )
+
         down_input = torch.empty(
             (rows, w1_output_size // 2),
             device=hidden_states.device,
@@ -1680,6 +1873,7 @@ def _musa_fp8_block_moe_gemv(
         quant_group=group_size,
         sum_topk=top_k,
         swiglu_limit=gemm1_clamp_limit,
+        fuse_swiglu=fuse_swiglu,
     )
     return out
 
@@ -1960,6 +2154,7 @@ def fused_experts_impl(
     _allow_deepgemm_prefill: bool = True,
     _gemv_block: tuple[int, int] = (0, 0),
     _swiglu_limit: float | None = None,
+    musa_optimization_features: int = 0,
 ) -> torch.Tensor:
     # Check constraints.
     if use_int4_w4a16:
@@ -2057,6 +2252,7 @@ def fused_experts_impl(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             swiglu_limit=_swiglu_limit,
+            musa_optimization_features=musa_optimization_features,
         )
         if deepgemm_prefill_output is not None:
             return deepgemm_prefill_output
@@ -2235,6 +2431,7 @@ def _musa_fused_experts_impl_dispatch(
     w1_bias: torch.Tensor | None = None,
     w2_bias: torch.Tensor | None = None,
     gemm1_clamp_limit: float | None = None,
+    musa_optimization_features: int = 0,
 ) -> torch.Tensor:
     if gemm1_clamp_limit is not None and gemm1_clamp_limit <= 0:
         raise ValueError(f"gemm1_clamp_limit must be positive, got {gemm1_clamp_limit}")
@@ -2264,6 +2461,7 @@ def _musa_fused_experts_impl_dispatch(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             gemm1_clamp_limit=gemm1_clamp_limit,
+            musa_optimization_features=musa_optimization_features,
         )
     ):
         logger.info_once(
@@ -2280,6 +2478,7 @@ def _musa_fused_experts_impl_dispatch(
             w2_scale,
             block_shape,
             gemm1_clamp_limit,
+            musa_optimization_features,
         )
     backend = MusaFusedMoeBackend.UPSTREAM
     policy = None
@@ -2390,8 +2589,15 @@ def _musa_fused_experts_impl_dispatch(
             # The calibrated GEMV sweeps use router weights after the expert
             # projection.  Fail closed for the alternate input-weighting
             # contract until it has its own exact policy key and evidence.
+            qwen4_gemv_allowed = w1.dim() != 3 or qwen4_fused_moe_gemv_allowed(
+                hidden_size=w1.shape[2],
+                intermediate_size=w1.shape[1] // 2,
+                block_shape=block_shape,
+                musa_optimization_features=musa_optimization_features,
+            )
             can_use_gemv = (
-                not apply_router_weight_on_input
+                qwen4_gemv_allowed
+                and not apply_router_weight_on_input
                 and _can_use_musa_native_fp8_moe_gemv(
                     hidden_states=hidden_states,
                     w1=w1,
@@ -2678,9 +2884,17 @@ def _musa_fused_experts_impl_dispatch(
     # silently fall through to Triton because dispatch now owns this wrapper.
     deepgemm_prefill_candidate = (
         not _env_flag_disabled(_DEEPGEMM_PREFILL_ENV)
-        and hidden_states.shape[0] >= _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, 2500)
         and w1.dim() == 3
-        and w1.shape[0] in (256, 257)
+        and topk_ids.dim() == 2
+        and _moe_deepgemm_prefill_shape_supported(
+            hidden_tokens=hidden_states.shape[0],
+            local_experts=w1.shape[0],
+            w1_output_size=w1.shape[1],
+            hidden_size=w1.shape[2],
+            top_k=topk_ids.size(1),
+            block_shape=block_shape,
+            musa_optimization_features=musa_optimization_features,
+        )
     )
     if (
         _MUSA_FUSED_MOE_REQUESTED_BACKEND == MusaFusedMoeBackend.AUTO
@@ -2719,6 +2933,7 @@ def _musa_fused_experts_impl_dispatch(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             swiglu_limit=gemm1_clamp_limit,
+            musa_optimization_features=musa_optimization_features,
         )
         if deepgemm_prefill_output is not None:
             return deepgemm_prefill_output

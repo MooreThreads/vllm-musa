@@ -11,6 +11,7 @@ import vllm_musa.v1.attention.backends.flash_attn as flash_attn
 from tests.qwen_contract_test_utils import qwen_sampler
 from vllm_musa.v1.attention.backends.flash_attn import (
     FlashAttentionMetadataBuilder,
+    _get_musa_fa3_scheduler_metadata_size,
     _is_musa_qwen_text_generation_architecture,
     _use_musa_qwen_direct_decode_schedule,
 )
@@ -82,6 +83,16 @@ def test_qwen_direct_decode_schedule_gate(kwargs, expected: bool) -> None:
     assert _use_musa_qwen_direct_decode_schedule(**values) is expected
 
 
+@pytest.mark.parametrize(
+    ("max_batch_size", "expected"),
+    [(1, 21), (8, 41), (64, 321)],
+)
+def test_musa_fa3_scheduler_metadata_size_matches_mate_029(
+    max_batch_size: int, expected: int
+) -> None:
+    assert _get_musa_fa3_scheduler_metadata_size(max_batch_size) == expected
+
+
 def test_mtp_decode_threshold_includes_speculative_tokens() -> None:
     source = " ".join(
         inspect.getsource(flash_attn.FlashAttentionMetadataBuilder.__init__).split()
@@ -129,7 +140,7 @@ def _make_graph_size_64_builder(*, is_qwen_family: bool):
     builder._use_qwen_single_request_scheduler_lookup = True
     builder._sm_count_query_succeeded = True
     builder._cu_seqlens_k_buffer = torch.empty(65, dtype=torch.int32)
-    builder.scheduler_metadata = torch.zeros(257, dtype=torch.int32)
+    builder.scheduler_metadata = torch.zeros(321, dtype=torch.int32)
     return builder
 
 
@@ -144,6 +155,7 @@ def _make_graph_size_64_metadata():
         block_table_tensor=torch.zeros((64, 1), dtype=torch.int32),
         slot_mapping=torch.zeros(64, dtype=torch.int64),
         causal=True,
+        is_prefilling=torch.zeros(64, dtype=torch.bool),
     )
 
 

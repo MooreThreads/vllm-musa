@@ -253,6 +253,47 @@ def _deepgemm_gate_kwargs(torch_module):
     }
 
 
+def _qwen38_deepgemm_gate_kwargs(
+    torch_module, *, folded: bool = False, tokens: int = 16384
+):
+    from vllm_musa.optimization_contract import FusedMoEOptimizationFeature
+
+    local_experts = 513 if folded else 512
+    top_k = 11 if folded else 10
+    return {
+        **_deepgemm_gate_kwargs(torch_module),
+        "hidden_states": torch_module.empty(
+            (tokens, 2560), device="meta", dtype=torch_module.bfloat16
+        ),
+        "w1": torch_module.empty(
+            (local_experts, 256, 2560),
+            device="meta",
+            dtype=torch_module.float8_e4m3fn,
+        ),
+        "w2": torch_module.empty(
+            (local_experts, 2560, 128),
+            device="meta",
+            dtype=torch_module.float8_e4m3fn,
+        ),
+        "topk_ids": torch_module.empty(
+            (tokens, top_k), device="meta", dtype=torch_module.int32
+        ),
+        "topk_weights": torch_module.empty(
+            (tokens, top_k), device="meta", dtype=torch_module.float32
+        ),
+        "global_num_experts": local_experts,
+        "w1_scale": torch_module.empty(
+            (local_experts, 2, 20), device="meta", dtype=torch_module.float32
+        ),
+        "w2_scale": torch_module.empty(
+            (local_experts, 20, 1), device="meta", dtype=torch_module.float32
+        ),
+        "musa_optimization_features": int(
+            FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
+        ),
+    }
+
+
 def _gemv_gate_kwargs(torch_module):
     grouped_kwargs = _deepgemm_gate_kwargs(torch_module)
     return {
@@ -381,6 +422,143 @@ def test_musa_deepgemm_prefill_gate_accepts_folded_qwen_shape():
     )
     kwargs["expert_map"] = torch.empty((257,), device="meta", dtype=torch.int32)
     assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+
+def test_musa_deepgemm_prefill_gate_accepts_qwen38_tp8_routes():
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    for folded in (False, True):
+        kwargs = _qwen38_deepgemm_gate_kwargs(torch, folded=folded)
+        for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+            kwargs.pop(key)
+        assert fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+
+    kwargs["topk_ids"] = torch.empty((16384, 11), device="meta", dtype=torch.int32)
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch, folded=True)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+    kwargs["topk_ids"] = torch.empty((16384, 10), device="meta", dtype=torch.int32)
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+    kwargs["expert_map"] = torch.empty((512,), device="meta", dtype=torch.int32)
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+    kwargs["expert_map"] = None
+    kwargs["block_shape"] = [64, 64]
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+
+def test_musa_deepgemm_prefill_qwen38_requires_contract_feature() -> None:
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+    assert fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+    kwargs["musa_optimization_features"] = 0
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+
+def test_musa_deepgemm_prefill_qwen38_uses_calibrated_bucket(monkeypatch):
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+    monkeypatch.delenv(fused_moe._DEEPGEMM_PREFILL_MIN_TOKENS_ENV, raising=False)
+    assert fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+    kwargs["hidden_states"] = torch.empty(
+        (4096, 2560), device="meta", dtype=torch.bfloat16
+    )
+    kwargs["topk_ids"] = torch.empty((4096, 10), device="meta", dtype=torch.int32)
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+    monkeypatch.setenv(fused_moe._DEEPGEMM_PREFILL_MIN_TOKENS_ENV, "4096")
+    assert fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+
+def test_musa_deepgemm_prefill_gate_qwen38_kill_switch(monkeypatch):
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    for key in ("topk_weights", "global_num_experts", "w1_zp", "w2_zp"):
+        kwargs.pop(key)
+    monkeypatch.setenv(fused_moe._DEEPGEMM_PREFILL_ENV, "0")
+    assert not fused_moe._can_use_moe_deepgemm_prefill(**kwargs)
+
+
+def test_musa_dispatcher_routes_qwen38_tp8_to_deepgemm(monkeypatch):
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    kwargs = _qwen38_deepgemm_gate_kwargs(torch)
+    deepgemm_output = torch.empty((1,), device="meta")
+    monkeypatch.setattr(
+        fused_moe,
+        "_MUSA_FUSED_MOE_REQUESTED_BACKEND",
+        fused_moe.MusaFusedMoeBackend.AUTO,
+    )
+    monkeypatch.setattr(fused_moe, "_musa_stream_is_capturing", lambda: False)
+    monkeypatch.setattr(fused_moe, "has_calibrated_dimensions", lambda **_kwargs: False)
+    monkeypatch.setattr(
+        fused_moe,
+        "_maybe_moe_deepgemm_prefill",
+        lambda **_kwargs: deepgemm_output,
+    )
+    monkeypatch.setattr(
+        fused_moe._upstream_fused_moe,
+        "_musa_original_fused_experts_impl",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Qwen3.8 TP8 should use DeepGEMM prefill")
+        ),
+    )
+
+    assert fused_moe._musa_fused_experts_impl_dispatch(**kwargs) is deepgemm_output
+
+
+def test_musa_dispatcher_qwen38_invalid_route_or_capture_falls_back(monkeypatch):
+    from vllm_musa.model_executor.layers.fused_moe import fused_moe
+
+    fallback = torch.empty((1,), device="meta")
+    monkeypatch.setattr(
+        fused_moe,
+        "_MUSA_FUSED_MOE_REQUESTED_BACKEND",
+        fused_moe.MusaFusedMoeBackend.AUTO,
+    )
+    monkeypatch.setattr(fused_moe, "has_calibrated_dimensions", lambda **_kwargs: False)
+    monkeypatch.setattr(
+        fused_moe,
+        "_maybe_moe_deepgemm_prefill",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("invalid or captured route must not use DeepGEMM")
+        ),
+    )
+    monkeypatch.setattr(
+        fused_moe._upstream_fused_moe,
+        "_musa_original_fused_experts_impl",
+        lambda *_args, **_kwargs: fallback,
+    )
+
+    invalid = _qwen38_deepgemm_gate_kwargs(torch)
+    invalid["topk_ids"] = torch.empty((16384, 11), device="meta", dtype=torch.int32)
+    invalid["topk_weights"] = torch.empty(
+        (16384, 11), device="meta", dtype=torch.float32
+    )
+    monkeypatch.setattr(fused_moe, "_musa_stream_is_capturing", lambda: False)
+    assert fused_moe._musa_fused_experts_impl_dispatch(**invalid) is fallback
+
+    captured = _qwen38_deepgemm_gate_kwargs(torch)
+    monkeypatch.setattr(fused_moe, "_musa_stream_is_capturing", lambda: True)
+    assert fused_moe._musa_fused_experts_impl_dispatch(**captured) is fallback
 
 
 def test_musa_grouped_gemm_gate_rejects_nonmatching_shape():
