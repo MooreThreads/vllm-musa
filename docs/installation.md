@@ -19,8 +19,13 @@ The install uses two package indexes:
 
 | Index | Provides |
 |---|---|
-| Moore Threads | `torch`, `torch_musa`, `mate`, `flash_attn_3`, `flash_mla`, `deep-gemm`, `tilelang_musa`, `triton`, and the other MUSA wheels pinned in `requirements/musa_private.txt` |
+| Moore Threads | `torch`, `torch_musa`, MATE and its wrappers, `triton`, and the other MUSA wheels in [requirements/musa_private.txt](../requirements/musa_private.txt) |
 | Public PyPI | `torchada`, ordinary build/runtime dependencies, and vendored vLLM dependencies |
+
+This branch pins `mate` and `mate-mubin` to `0.2.9`. The matching wrappers
+(`flash_attn_3`, `flash_mla`, `deep-gemm`, `flashinfer-python` and `sageattention`)
+use `0.2.9+musa`. The image build reads the expected `tilelang-musa` version
+from MATE's wheel metadata.
 
 Install the MUSA wheels from the Moore Threads index first with `--no-deps`.
 Otherwise an unpinned package such as `torch` can resolve to a public CUDA
