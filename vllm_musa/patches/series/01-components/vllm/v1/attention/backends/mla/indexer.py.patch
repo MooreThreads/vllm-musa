@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mla/indexer.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/mla/indexer.py.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 177 ++++++++++++++++++++--
- 1 file changed, 165 insertions(+), 12 deletions(-)
+ vllm/v1/attention/backends/mla/indexer.py | 238 ++++++++++++++++++++--
+ 1 file changed, 226 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index 3c1a40d627..503a578c73 100644
+index 3c1a40d627..1764bfdd18 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -1,13 +1,13 @@
@@ -107,17 +107,18 @@ index 3c1a40d627..503a578c73 100644
  class DeepseekV32IndexerBackend(AttentionBackend):
      @classmethod
      def supports_pcp(cls) -> bool:
-@@ -435,6 +500,9 @@ class DeepseekV32IndexerPrefillChunkMetadata:
+@@ -435,6 +500,10 @@ class DeepseekV32IndexerPrefillChunkMetadata:
      max_local_total_seq_lens: int = 0
  
      pcp_deinterleave_idx: torch.Tensor | None = None
++    contiguous_tile_rows: int = 0
 +    paged_mqa_schedules: dict[tuple[int, ...], torch.Tensor] | None = field(
 +        default=None, repr=False, compare=False
 +    )
  
  
  class BuildPrefillChunkMetadataKernel(
-@@ -693,6 +761,7 @@ class BuildPrefillChunkMetadataKernel(
+@@ -693,6 +762,7 @@ class BuildPrefillChunkMetadataKernel(
  class DeepseekV32IndexerPrefillMetadata:
      chunks: list[DeepseekV32IndexerPrefillChunkMetadata]
      max_prefill_seq_len: int = -1
@@ -125,7 +126,7 @@ index 3c1a40d627..503a578c73 100644
      # Under ShardQ, the chunks cover the decode tokens and this TP rank's
      # tokens, gathered compactly in the order their top-k is written: the
      # indices of those tokens.
-@@ -715,7 +784,7 @@ class DeepSeekV32IndexerDecodeMetadata:
+@@ -715,7 +785,7 @@ class DeepSeekV32IndexerDecodeMetadata:
      seq_lens: torch.Tensor
      decode_lens: torch.Tensor
      requires_padding: bool
@@ -134,7 +135,7 @@ index 3c1a40d627..503a578c73 100644
      global_seq_lens: torch.Tensor | None = None
      per_req_decode_lens: torch.Tensor | None = None
      decode_is_uniform: bool = True
-@@ -944,6 +1013,10 @@ def _supports_flattened_device_query_lens() -> bool:
+@@ -944,6 +1014,10 @@ def _supports_flattened_device_query_lens() -> bool:
      # SM120 shares Hopper's fp32-scale MQA logits path (see
      # `mqa_logits_use_mx_scales`, which is SM100-only), and DeepGEMM schedules
      # any `next_n` on SM120 via multi-atom tiles (see `native_next_n_supported`).
@@ -145,11 +146,13 @@ index 3c1a40d627..503a578c73 100644
      return (
          current_platform.is_cuda()
          and (
-@@ -1035,12 +1108,25 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1035,12 +1109,38 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
          self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
          self.pcp_world_size = parallel_config.prefill_context_parallel_size
          self.use_pcp = self.pcp_world_size > 1
 +        self.reuse_prefill_schedule = False
++        self.contiguous_prefill = False
++        self.adaptive_tiling = False
 +        if _is_musa_platform() and not self.use_pcp:
 +            from vllm_musa.optimization_contract import (
 +                OptimizationFeature,
@@ -157,6 +160,17 @@ index 3c1a40d627..503a578c73 100644
 +            )
 +
 +            contract = resolve_optimization_contract(self.vllm_config)
++            attention = self.vllm_config.attention_config
++            self.contiguous_prefill = (
++                attention.sparse_indexer_contiguous_prefill
++                and contract.prefers(
++                    OptimizationFeature.SPARSE_INDEXER_CONTIGUOUS_PREFILL
++                )
++            )
++            self.adaptive_tiling = (
++                self.contiguous_prefill
++                and attention.sparse_indexer_adaptive_prefill_tiling
++            )
 +            self.reuse_prefill_schedule = (
 +                self.vllm_config.attention_config.sparse_indexer_reuse_prefill_schedule
 +                and contract.prefers(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
@@ -171,7 +185,7 @@ index 3c1a40d627..503a578c73 100644
          self.use_shardq = self.dcp_world_size == 1 and any(
              getattr(layers.get(name), "use_shardq", False) for name in self.layer_names
          )
-@@ -1610,6 +1696,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1610,6 +1710,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
  
          prefill_metadata = None
          if num_prefills > 0:
@@ -181,10 +195,71 @@ index 3c1a40d627..503a578c73 100644
              compressed_seq_lens = (
                  seq_lens // self.compress_ratio if self.compress_ratio > 1 else seq_lens
              )
-@@ -1723,14 +1812,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1655,6 +1758,18 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+             # slice below).
+             assert common_attn_metadata.seq_lens_cpu_upper_bound is not None
+             seq_lens_cpu = common_attn_metadata.seq_lens_cpu_upper_bound
++            adaptive = False
++            if self.contiguous_prefill:
++                from vllm_musa.kernels.sparse_mqa_dispatch import contiguous_tile_rows
++
++                if self.adaptive_tiling and shardq_gather_indices is not None:
++                    query_rows = prefill_query_lens_cpu.tolist()
++                    key_lens = compressed_seq_lens_cpu[num_decodes:num_reqs].tolist()
++                    tile_rows = [
++                        contiguous_tile_rows(rows, keys, max_logits_bytes, True)
++                        for rows, keys in zip(query_rows, key_lens, strict=True)
++                    ]
++                    adaptive = any(tile_rows)
+             req_idx = None
+             shard_rows = None
+             if self.use_pcp and self.dcp_world_size > 1:
+@@ -1681,6 +1796,34 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                     max_logits_bytes,
+                     request_offset=num_decodes,
+                 )
++            elif adaptive:
++                chunk_specs = []
++                start = 0
++                while start < num_prefills:
++                    end = start + 1
++                    rows = query_rows[start]
++                    if rows and not tile_rows[start]:
++                        while (
++                            end < num_prefills
++                            and query_rows[end]
++                            and not tile_rows[end]
++                        ):
++                            end += 1
++                    req = num_decodes + start
++                    if end > start + 1:
++                        chunk_specs.extend(
++                            self._split_indexer_prefill_chunks(
++                                compressed_seq_lens_cpu[req : num_decodes + end],
++                                prefill_query_lens_cpu[start:end],
++                                self.max_prefill_buffer_size,
++                                max_logits_bytes,
++                                request_offset=req,
++                                fused_mqa_topk_eligible=self.fused_mqa_topk_eligible,
++                            )
++                        )
++                    elif rows:
++                        chunk_specs.append((slice(req, req + 1), slice(0, rows)))
++                    start = end
+             else:
+                 chunk_specs = self._split_indexer_prefill_chunks(
+                     self._prefill_split_seq_lens(compressed_seq_lens_cpu[num_decodes:]),
+@@ -1723,14 +1866,37 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  )
                  # Skip when total_seq_lens is 0 (i.e., no compressed token).
                  if metadata is not None:
++                    if self.contiguous_prefill and metadata.num_reqs == 1:
++                        metadata.contiguous_tile_rows = contiguous_tile_rows(
++                            metadata.token_end - metadata.token_start,
++                            metadata.total_seq_lens,
++                            max_logits_bytes,
++                            adaptive,
++                        )
 +                    if self.reuse_prefill_schedule:
 +                        metadata.paged_mqa_schedules = {}
                      chunks.append(metadata)
@@ -217,7 +292,7 @@ index 3c1a40d627..503a578c73 100644
                  shardq_gather_indices=shardq_gather_indices,
                  shardq_split=split,
                  shardq_query_start_loc_cpu=query_start_loc_cpu
-@@ -1900,9 +2005,36 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1900,9 +2066,36 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              if seq_lens.dim() == 1:
                  seq_lens = seq_lens.unsqueeze(-1)
  
@@ -257,7 +332,7 @@ index 3c1a40d627..503a578c73 100644
                  metadata = get_paged_mqa_logits_metadata(
                      seq_lens,
                      self.kv_cache_spec.num_states,
-@@ -1985,7 +2117,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1985,7 +2178,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              decode.seq_lens.view(-1).copy_(metadata.seq_lens)
          decode.decode_lens.fill_(1)
  
