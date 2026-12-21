@@ -54,13 +54,10 @@ and [Hugging Face](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017).
 
 ## Single-node Mooncake store
 
-Run the following once on the TP8 node before starting vLLM. For a single-node
-deployment, the three IP variables can have the same value. The fenced blocks
-run in separate terminals, so each block exports the variables it uses.
+Start the master and client in separate terminals on the TP8 node. Use the
+same addresses throughout; all three IP variables can point to the same host.
 
 ```bash
-export MOONCAKE_MASTER_IP="<mooncake-master-address>"
-
 mooncake_master \
   --port=50051 \
   --enable_metric_reporting=true \
@@ -96,8 +93,6 @@ Create `mooncake_config.json` in the directory from which vLLM will start:
 
 ```bash
 export MOONCAKE_MASTER_IP="<mooncake-master-address>"
-export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
-export VLLM_IP="<vllm-node-address>"
 
 cat > mooncake_config.json <<EOF
 {
@@ -111,7 +106,6 @@ cat > mooncake_config.json <<EOF
   "enable_offload": true
 }
 EOF
-
 ```
 
 `MOONCAKE_SSD_DIR` is the local SSD/NVMe directory used by the Mooncake client
@@ -129,13 +123,11 @@ same server can write and read prefix KV blocks from the standalone store.
 ### DSpark Adaptive-5
 
 ```bash
-export MOONCAKE_MASTER_IP="<mooncake-master-address>"
 export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
 export VLLM_IP="<vllm-node-address>"
 export MOONCAKE_CONFIG_PATH="${PWD}/mooncake_config.json"
 export MOONCAKE_PREFERRED_SEGMENT="${MOONCAKE_CLIENT_IP}:50053"
 export VLLM_HOST_IP="${VLLM_IP}"
-export PYTHONHASHSEED=0
 
 vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --trust-remote-code \
@@ -165,13 +157,11 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
 ### DSpark Fixed-4
 
 ```bash
-export MOONCAKE_MASTER_IP="<mooncake-master-address>"
 export MOONCAKE_CLIENT_IP="<mooncake-store-client-address>"
 export VLLM_IP="<vllm-node-address>"
 export MOONCAKE_CONFIG_PATH="${PWD}/mooncake_config.json"
 export MOONCAKE_PREFERRED_SEGMENT="${MOONCAKE_CLIENT_IP}:50053"
 export VLLM_HOST_IP="${VLLM_IP}"
-export PYTHONHASHSEED=0
 
 vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --trust-remote-code \
@@ -212,9 +202,13 @@ export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
 | Parameter | Default (135K) | 1M override | Notes |
 |---|---|---|---|
 | `--max-model-len` | `135168` | `1048576` | Full 1M context window |
-| `--max-num-seqs` | `16` | `8` | Up to 8 concurrent sequences; the tested 1M CUDA-graph capture set remains capped at 4-sequence batches |
+| `--max-num-seqs` | `16` | `4` | Four concurrent sequences fit the Fixed-4 decode graph limit. |
 | `--gpu-memory-utilization` | `0.935` | `0.90` | Allocates ~25.1 GiB FP8 KV cache (~12.0M tokens) while leaving headroom for 1M sparse-prefill workspace (`--max-num-batched-tokens 8192` remains unchanged) |
-| `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Decode graph capture is configured only through 4-sequence batches; 5–8 sequence batches run eagerly |
+| `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Fixed-4 verifies up to 5 tokens per sequence, or 20 tokens for 4 sequences. |
+
+The four-sequence run used Mooncake's in-memory store without SSD offload.
+`--max-num-seqs 8` is experimental for MXFP4 at 1M; eight concurrent requests
+have not been verified. Decode steps above 20 tokens run eagerly.
 
 ## Verify the endpoint
 
@@ -224,6 +218,8 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
   -d '{"model":"DeepSeek-V4.1-Flash","messages":[{"role":"user","content":"What is 2+3? Reply with only the digit."}],"temperature":0,"max_tokens":16,"chat_template_kwargs":{"thinking":false}}'
 ```
 
-The recorded semantic response is `5`.
+Expect `5`. This short request checks the endpoint, not prefix reuse. To
+[verify Mooncake reuse](deepseek-v4.1-flash-1017-w4afp8.md#verify-mooncake-reuse),
+replay a long prompt with the MXFP4 server and its own `cache_prefix`.
 
 Return to the [cookbook index](../README.md).
