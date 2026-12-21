@@ -201,7 +201,7 @@ export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
 |---|---|---|---|
 | `--max-model-len` | `135168` | `1048576` | Full 1M context window |
 | `--max-num-seqs` | `16` | `8` | Schedule up to eight sequences per iteration. |
-| `--gpu-memory-utilization` | `0.935` | `0.90` | Allocates ~26.3 GiB FP8 KV cache (~12.5M tokens) while leaving headroom for 1M sparse-prefill workspace (`--max-num-batched-tokens 8192` remains unchanged) |
+| `--gpu-memory-utilization` | `0.935` | `0.90` | The W4AFP8 run reported 25.62 GiB available for the FP8 KV cache (~12.2M tokens). Keep `--max-num-batched-tokens 8192` for 1M sparse prefill. |
 | `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Fixed-4 uses up to 5 tokens per sequence. Decode steps above 20 tokens run eagerly. |
 
 With these 1M settings on eight S5000 GPUs, eight concurrent short chat
@@ -222,6 +222,11 @@ Expect `5`. This short request checks the endpoint, not prefix reuse.
 
 Send a long prompt and wait for a successful `save_put` in
 `vllm:mooncake_store_operation_total` on the server's `/metrics` endpoint.
+
+```bash
+curl -fsS http://127.0.0.1:8000/metrics | grep '^vllm:mooncake_store_operation_total{' | grep 'operation="save_put"' | grep 'status="ok"'
+```
+
 Restart only vLLM, keeping the same checkpoint, `cache_prefix` and hash
 settings. Leave the master and client running. Replay the identical request
 and check the counters on the restarted server:
@@ -234,5 +239,23 @@ Look for an increase in `vllm:external_prefix_cache_hits_total`, not just
 local hits. In the W4AFP8 Fixed-4 run, replaying a 19,827-token prompt ending
 in `What is 2+3? Reply with only the digit.` returned `5`. Mooncake supplied
 19,584 tokens (98.8%) and the local prefix cache supplied none.
+
+The server logged these writes before the restart:
+
+```text
+save_put_count=16, save_put_avg_ms=10.153, save_put_p90_ms=14.953, save_put_total_keys=91, save_put_total_bytes=20966400, save_put_failed_keys=0, save_put_error_count=0
+```
+
+Startup and `/metrics` excerpts from the restarted server:
+
+```text
+MUSA KV cache size: 12,200,719 tokens, Maximum concurrency for 1,048,576 tokens per request: 11.64x
+INFO:     Application startup complete.
+INFO:     127.0.0.1:43636 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+vllm:mooncake_store_operation_total{engine="0",model_name="DeepSeek-V4.1-Flash",operation="load_get",status="ok"} 8.0
+vllm:external_prefix_cache_queries_total{engine="0",model_name="DeepSeek-V4.1-Flash"} 19827.0
+vllm:external_prefix_cache_hits_total{engine="0",model_name="DeepSeek-V4.1-Flash"} 19584.0
+vllm:prefix_cache_hits_total{engine="0",model_name="DeepSeek-V4.1-Flash"} 0.0
+```
 
 Return to the [cookbook index](../README.md).

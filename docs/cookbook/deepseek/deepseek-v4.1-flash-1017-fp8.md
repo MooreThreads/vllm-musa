@@ -34,7 +34,8 @@ The MUSA-converted FP8 checkpoint is available from
 | Maximum batched tokens | 8,192 |
 | Maximum sequences | 16 |
 | GPU memory utilization | 0.935 |
-| Prefix caching | On (Mooncake Store) |
+| Prefix caching | On (Mooncake Store, unverified with FP8) |
+| Image input | One image per prompt for evaluation; unverified with this profile |
 | CUDA graphs | `FULL_DECODE_ONLY` |
 | Model runner | V2 |
 
@@ -218,5 +219,8 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
 Expect `5`. This short request checks the endpoint, not prefix reuse. To
 [verify Mooncake reuse](deepseek-v4.1-flash-1017-w4afp8.md#verify-mooncake-reuse),
 replay a long prompt with the FP8 server and its own `cache_prefix`.
+
+For multimodal evaluation, run the [single-image check](deepseek-v4.1-flash-1017-mxfp4.md#verify-image-input)
+against the FP8 server. Check the answer, not just the HTTP status.
 
 Return to the [cookbook index](../README.md).
