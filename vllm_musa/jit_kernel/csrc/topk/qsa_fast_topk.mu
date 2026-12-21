@@ -1,17 +1,11 @@
 // QSA fast top-k (MUSA / MTT S5000), matching the CUDA fast_topk contract.
 //
-// Three changes over the first port, all measured in topk_bench/RESULTS.md:
-//   * the per-round histogram scan runs in warp 0 only, which removes two block
-//     barriers per refinement round (the scan, not the candidate count,
-//     dominates the refinement cost);
-//   * the refinement pool is stored as uint16 when the row is narrow enough for
-//     it, halving the shared memory for the same 4096-candidate depth and so
-//     raising occupancy from 5 to 10 blocks/SM;
-//   * the block size is a per-launch tier (1024/512/256/128 threads) picked from
-//     the row count and width: wide blocks shorten the per-row critical path for
-//     the low-parallelism decode shapes, narrow blocks win on narrow many-row
-//     throughput shapes. The histogram clear loops so it covers all 256 bins at
-//     any block width.
+// Implementation:
+//   * warp 0 owns the per-round histogram scan and resets it for the next phase;
+//   * the refinement pool stores candidate indices as uint16 when the row is
+//     narrow enough for the 4096-candidate depth;
+//   * block size is selected from the row count and width (1024/512/256/128
+//     threads), and the histogram clear covers all 256 bins at any block width.
 #include <cstdint>
 #include <cstdlib>
 #include <musa_fp16.h>
@@ -30,10 +24,7 @@ constexpr int kRadix = 256;
 constexpr int kSmemInputSize = 4096;
 constexpr int kVec = 1;
 constexpr int kMaxRounds = 4;
-// Block-size tiers from topk_bench/exp_v19.py: with few rows a wide block
-// shortens the per-row critical path, with many rows the narrow block wins
-// on throughput. Width is a second signal - short rows cannot feed 1024
-// threads enough elements per thread to pay for the extra barriers.
+// Select the block-size tier from the row count and width.
 constexpr int kRowsThread1024 = 96;
 constexpr int kRowsThread512 = 192;
 // Rows at or below this stay on the 256-thread tier even for narrow rows,
@@ -80,9 +71,6 @@ __device__ void naive_topk(int32_t* indice, int32_t length) {
 //   bin t satisfies suf[t] > topk >= suf[t+1]  <=>  P(t-1) < target <= P(t)
 //
 // so a forward prefix is enough and each lane can test its own 8 bins locally.
-// Same selection, but every warp takes part: one bin per thread, so the
-// shuffle prefix is intra-warp and the cross-warp part is one 8-entry array.
-// Two barriers, and each thread tests its own bin with `pre - hist`.
 __device__ __forceinline__ void warp_scan_select(
     int* __restrict__ s_hist, int topk, int* __restrict__ s_threshold_bin_id,
     int* __restrict__ s_topk, int* __restrict__ s_last_remain,
@@ -113,20 +101,20 @@ __device__ __forceinline__ void warp_scan_select(
   }
   if (target > base && target <= pre) {
     int acc = base;
-    int thr = -1;
-    int pthr = 0;
+    int selected_bin = -1;
+    int selected_prefix = 0;
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
       acc += h[j];
-      if (thr < 0 && acc >= target) {
-        thr = lane * 8 + j;
-        pthr = acc;
+      if (selected_bin < 0 && acc >= target) {
+        selected_bin = lane * 8 + j;
+        selected_prefix = acc;
       }
     }
-    if (thr >= 0) {
-      *s_threshold_bin_id = thr;
-      *s_topk = pthr - target;
-      *s_last_remain = pthr - target;
+    if (selected_bin >= 0) {
+      *s_threshold_bin_id = selected_bin;
+      *s_topk = selected_prefix - target;
+      *s_last_remain = selected_prefix - target;
     }
   }
 }
@@ -145,9 +133,10 @@ __device__ void radix_select_topk(const float* __restrict__ input,
 
   const int tx = static_cast<int>(threadIdx.x);
   const float* row = input + row_start;
-  const int64_t row_off =
-      reinterpret_cast<int64_t>(row) - reinterpret_cast<int64_t>(input);
-  const bool vec = (kVec != 0) && (row_off % 16 == 0) && (length % 4 == 0);
+  const bool vec =
+      (kVec != 0) &&
+      ((reinterpret_cast<uintptr_t>(row) & 15) == 0) &&
+      (length % 4 == 0);
   const int n4 = vec ? (length >> 2) : 0;
   const float4* __restrict__ row4 = reinterpret_cast<const float4*>(row);
 
