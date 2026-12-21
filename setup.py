@@ -80,6 +80,24 @@ def _runtime_requirements() -> list[str]:
     )
 
 
+def _musa_requirements() -> list[str]:
+    """Return MUSA pins plus the image-local MATE wheel cohort.
+
+    The MATE cohort is generated from the pinned checkout by the Docker build
+    and passed through ``MATE_WHEEL_REQUIREMENTS_FILE``. A normal source build
+    keeps the public wheel independent of a MATE checkout.
+    """
+    requirements = _read_requirements("musa_private.txt")
+    generated_path = os.environ.get("MATE_WHEEL_REQUIREMENTS_FILE")
+    if generated_path and Path(generated_path).is_file():
+        requirements.extend(
+            line.strip()
+            for line in Path(generated_path).read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        )
+    return list(dict.fromkeys(requirements))
+
+
 # The sdist frontend runs egg_info before sdist. Both commands can use the
 # public build-system dependencies and MANIFEST.in without loading Torch.
 if sys.argv[1:2] in (["egg_info"], ["sdist"]) and not {
@@ -834,9 +852,13 @@ setup(
     },
     include_package_data=False,
     # Keep the default wheel installable from public indexes. Hardware-private
-    # wheels are an explicit extra because torch_musa, MATE, and FlashInfer
-    # must come from the matching MUSA index.
+    # wheels are an explicit extra because torch_musa and the image-local MATE
+    # cohort must come from the matching MUSA build.
     install_requires=_runtime_requirements(),
+    extras_require={
+        "dev": _read_requirements("dev.txt"),
+        "musa": _musa_requirements(),
+    },
 )
 
 # Place built vllm.* extensions into the editable vLLM checkout.
