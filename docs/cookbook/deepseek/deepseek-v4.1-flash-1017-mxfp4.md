@@ -203,13 +203,35 @@ export PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True
 | Parameter | Default (135K) | 1M override | Notes |
 |---|---|---|---|
 | `--max-model-len` | `135168` | `1048576` | Full 1M context window |
-| `--max-num-seqs` | `16` | `8` | Based on the [W4AFP8 short-request test](deepseek-v4.1-flash-1017-w4afp8.md#1m-long-context-overrides). Use `4` to reproduce the MXFP4 run. |
-| `--gpu-memory-utilization` | `0.935` | `0.90` | The four-sequence profile allows ~25.1 GiB for the FP8 KV cache (~12.0M tokens). Check the startup log for the available capacity at eight sequences. Keep `--max-num-batched-tokens 8192`. |
+| `--max-num-seqs` | `16` | `8` | Schedule up to eight sequences per iteration. |
+| `--gpu-memory-utilization` | `0.935` | `0.90` | The MXFP4 run reported 24.72 GiB available for the FP8 KV cache (11,773,563 tokens). Keep `--max-num-batched-tokens 8192`. |
 | `--compilation-config` | `max_cudagraph_capture_size: 80`, `cudagraph_capture_sizes: [4,5,10,20,40,80]` | `'{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":20,"cudagraph_capture_sizes":[4,5,10,15,20],"cudagraph_copy_inputs":false}'` | Fixed-4 uses up to 5 tokens per sequence. Decode steps above 20 tokens run eagerly. |
 
-Eight concurrent requests have not been verified on MXFP4. With
-`--max-num-seqs 4` and Mooncake's in-memory store (SSD offload disabled),
-all 560 MXFP4 load-test requests returned HTTP 200.
+### Verify eight concurrent requests
+
+Send eight chat requests together, each asking for 48 consecutive integers
+with a different starting value from 100 to 107. On eight S5000 GPUs with
+the 1M overrides and Mooncake offload enabled, all eight returned HTTP 200,
+the correct sequence and `finish_reason: "stop"` (26 prompt tokens and 96
+completion tokens each). This checks eight active sequences, not eight
+1M-token prompts.
+
+Check `/metrics` during generation to distinguish running requests from
+queued ones:
+
+```bash
+curl -fsS http://127.0.0.1:8000/metrics | grep -E '^vllm:num_requests_(running|waiting)\{'
+```
+
+The MXFP4 Fixed-4 startup log and peak sample showed:
+
+```text
+Available KV cache memory: 24.72 GiB
+MUSA KV cache size: 11,773,563 tokens, Maximum concurrency for 1,048,576 tokens per request: 11.23x
+INFO:     Application startup complete.
+vllm:num_requests_running{engine="0",model_name="DeepSeek-V4.1-Flash"} 8.0
+vllm:num_requests_waiting{engine="0",model_name="DeepSeek-V4.1-Flash"} 0.0
+```
 
 ## Verify the endpoint
 
@@ -222,6 +244,14 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
 Expect `5`. This short request checks the endpoint, not prefix reuse. To
 [verify Mooncake reuse](deepseek-v4.1-flash-1017-w4afp8.md#verify-mooncake-reuse),
 replay a long prompt with the MXFP4 server and its own `cache_prefix`.
+
+On the same eight-sequence server, a 5,137-token prompt ending in the
+question above returned `5`. The following counter confirms successful
+store writes, not reads from SSD:
+
+```text
+vllm:mooncake_store_operation_total{engine="0",model_name="DeepSeek-V4.1-Flash",operation="save_put",status="ok"} 9.0
+```
 
 ## Verify image input
 
@@ -242,8 +272,7 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
 EOF
 ```
 
-On eight S5000 GPUs, MXFP4 Fixed-4 with `--max-model-len 1048576` and
-`--max-num-seqs 4` returned HTTP 200 and `Red` for a 336 × 336 red PNG.
-This run used the in-memory Mooncake store, not SSD offload.
+On eight S5000 GPUs, MXFP4 Fixed-4 with the 1M overrides, `--max-num-seqs 8`
+and Mooncake offload enabled returned HTTP 200 and `Red` for a 336 × 336 red PNG.
 
 Return to the [cookbook index](../README.md).
