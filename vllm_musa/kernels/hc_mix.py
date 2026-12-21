@@ -23,8 +23,8 @@ from vllm_musa.jit_kernel.tilelang.utils import (
 
 LOG2E = 1.4426950408889634
 
-# Measured on S5000 for hc=4 and the Qwen4/Qwen3.8 shapes.  Below this
-# boundary the existing kernels win; decode never reaches these helpers.
+# Minimum row counts for enabling the prefill helper paths. Decode never
+# reaches these helpers.
 HC_MIX_PREFILL_MIN_ROWS = 400
 HC_COMBINE_PREFILL_MIN_ROWS = 4096
 
@@ -42,7 +42,7 @@ elif hasattr(tilelang.PassConfigKey, "TL_DISABLE_FAST_MATH"):
 
 
 def hc_prefill_enabled() -> bool:
-    """Return whether the measured prefill fast paths are enabled."""
+    """Return whether the prefill fast paths are enabled."""
     return os.environ.get("VLLM_MUSA_HC_PREFILL", "1") != "0"
 
 

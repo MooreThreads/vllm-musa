@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/gdn_attn.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/gdn_attn.py.patch
 ---
- vllm/v1/attention/backends/gdn_attn.py | 84 ++++++++++++++++++++++++++--------
+ vllm/v1/attention/backends/gdn_attn.py | 84 ++++++++++++++++++++------
  1 file changed, 64 insertions(+), 20 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/gdn_attn.py b/vllm/v1/attention/backends/gdn_attn.py
-index 08369adcb1a3707476ba3997167448385bccb15a..24234df206b0624d35399d0d4f8ca32d5988dea6 100644
+index 08369adcb1..24234df206 100644
 --- a/vllm/v1/attention/backends/gdn_attn.py
 +++ b/vllm/v1/attention/backends/gdn_attn.py
 @@ -60,6 +60,9 @@ class GDNAttentionMetadata:

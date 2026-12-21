@@ -1442,9 +1442,8 @@ def _can_use_musa_native_fp8_moe_gemv(
     ) and _musa_fp8_moe_scale_layout_is_supported(w2_scale, w2)
 
 
-# Compatibility cutoff for the general FP8 block GEMV path. The native
-# block-scaled path below has its own per-block window; retain this override for
-# callers that tuned around the historical value.
+# Upper token bound for the general FP8 block GEMV path. The native
+# block-scaled path below uses its own per-block window.
 _FP8_BLOCK_MOE_GEMV_MAX_TOKENS = _env_int("VLLM_MUSA_FP8_BLOCK_MOE_GEMV_MAX_TOKENS", 5)
 _FP8_BLOCK_MOE_GEMV_NATIVE_MAX_TOKENS = {32: 32, 64: 12, 128: 16}
 _FP8_BLOCK_SCALED_MOE_GEMV_BLOCK_SIZES = (16, 32, 64, 128)

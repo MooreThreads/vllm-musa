@@ -119,7 +119,7 @@ def matches_qwen4_fp8_block_moe_gemv_shape(
     block_size: int,
     musa_optimization_features: int,
 ) -> bool:
-    """Gate measured local expert shapes on the resolved Qwen4 FP8 feature."""
+    """Gate supported local expert shapes on the resolved Qwen4 FP8 feature."""
 
     return bool(
         musa_optimization_features
@@ -159,7 +159,7 @@ def qwen4_deepgemm_prefill_min_tokens(
     block_shape: list[int] | None,
     musa_optimization_features: int,
 ) -> int | None:
-    """Return the calibrated Qwen3.8 bucket, or ``None`` when ineligible."""
+    """Return the Qwen3.8 token floor, or ``None`` when ineligible."""
 
     if not (
         musa_optimization_features & FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
