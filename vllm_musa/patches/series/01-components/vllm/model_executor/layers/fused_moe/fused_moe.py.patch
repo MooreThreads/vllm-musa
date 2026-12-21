@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/fused_moe.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch
 ---
- .../layers/fused_moe/fused_moe.py             | 103 +++++++++++++++---
- 1 file changed, 90 insertions(+), 13 deletions(-)
+ .../layers/fused_moe/fused_moe.py             | 109 +++++++++++++++---
+ 1 file changed, 96 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/fused_moe.py b/vllm/model_executor/layers/fused_moe/fused_moe.py
-index 982da87959..e676d47cbc 100644
+index 982da87959..96e200ece5 100644
 --- a/vllm/model_executor/layers/fused_moe/fused_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/fused_moe.py
 @@ -17,6 +17,7 @@ from vllm.model_executor.determinism.batch_invariant_configs import (
@@ -104,31 +104,34 @@ index 982da87959..e676d47cbc 100644
          else:
              num_stages = 3
  
-@@ -1827,6 +1855,7 @@ def fused_experts_op(
+@@ -1827,6 +1855,8 @@ def fused_experts_op(
      w1_bias: torch.Tensor | None = None,
      w2_bias: torch.Tensor | None = None,
      per_out_ch_quant: bool | None = None,
 +    gemm1_clamp_limit: float | None = None,
++    musa_optimization_features: int = 0,
  ) -> torch.Tensor:
      return fused_experts_impl(
          hidden_states,
-@@ -1854,6 +1883,7 @@ def fused_experts_op(
+@@ -1854,6 +1884,8 @@ def fused_experts_op(
          w1_bias,
          w2_bias,
          per_out_ch_quant,
 +        gemm1_clamp_limit=gemm1_clamp_limit,
++        musa_optimization_features=musa_optimization_features,
      )
  
  
-@@ -1883,6 +1913,7 @@ def fused_experts_op_fake(
+@@ -1883,6 +1915,8 @@ def fused_experts_op_fake(
      w1_bias: torch.Tensor | None = None,
      w2_bias: torch.Tensor | None = None,
      per_out_ch_quant: bool | None = None,
 +    gemm1_clamp_limit: float | None = None,
++    musa_optimization_features: int = 0,
  ) -> torch.Tensor:
      return torch.empty_like(hidden_states)
  
-@@ -1927,7 +1958,8 @@ def _prepare_expert_assignment(
+@@ -1927,7 +1961,8 @@ def _prepare_expert_assignment(
      # num_tokens == 1 where no collision occurs.
      device_idx = topk_ids.device.index if topk_ids.device.index is not None else 0
      naive_block_assignment = (
@@ -138,23 +141,33 @@ index 982da87959..e676d47cbc 100644
          and not weights_host_resident
          and (num_tokens == 1 or not current_platform.is_integrated_gpu(device_idx))
          and num_tokens * top_k_num * 4 <= global_num_experts
-@@ -2001,6 +2033,7 @@ def fused_experts(
+@@ -1970,6 +2005,7 @@ def fused_experts(
+     global_num_experts: int = -1,
+     expert_map: torch.Tensor | None = None,
+     quant_config: FusedMoEQuantConfig | None = None,
++    musa_optimization_features: int = 0,
+ ) -> torch.Tensor:
+     """Run fused MoE expert computation using Triton kernels."""
+     if quant_config is None:
+@@ -2001,6 +2037,8 @@ def fused_experts(
          block_shape=quant_config.block_shape,
          w1_bias=quant_config.w1_bias,
          w2_bias=quant_config.w2_bias,
 +        gemm1_clamp_limit=quant_config.gemm1_clamp_limit,
++        musa_optimization_features=musa_optimization_features,
      )
  
  
-@@ -2048,6 +2081,7 @@ def fused_experts_impl(
+@@ -2048,6 +2086,8 @@ def fused_experts_impl(
      w1_bias: torch.Tensor | None = None,
      w2_bias: torch.Tensor | None = None,
      per_out_ch_quant: bool | None = None,
 +    gemm1_clamp_limit: float | None = None,
++    musa_optimization_features: int = 0,
  ) -> torch.Tensor:
      if ocp_mx_scheme is not None:
          raise NotImplementedError(
-@@ -2110,6 +2144,41 @@ def fused_experts_impl(
+@@ -2110,6 +2150,41 @@ def fused_experts_impl(
      )
  
      config = get_config_func(M)
@@ -196,7 +209,7 @@ index 982da87959..e676d47cbc 100644
  
      # We can reuse the memory between these because by the time we need
      # cache3, we're done with cache1
-@@ -2152,7 +2221,7 @@ def fused_experts_impl(
+@@ -2152,7 +2227,7 @@ def fused_experts_impl(
  
      sorted_token_ids, expert_ids, num_tokens_post_padded = _prepare_expert_assignment(
          topk_ids,
@@ -205,7 +218,7 @@ index 982da87959..e676d47cbc 100644
          num_tokens,
          top_k_num,
          global_num_experts,
-@@ -2177,7 +2246,7 @@ def fused_experts_impl(
+@@ -2177,7 +2252,7 @@ def fused_experts_impl(
          num_tokens_post_padded,
          apply_router_weight_on_input,
          top_k_num,
@@ -214,7 +227,7 @@ index 982da87959..e676d47cbc 100644
          compute_type=compute_type,
          use_fp8_w8a8=use_fp8_w8a8,
          use_int8_w8a8=use_int8_w8a8,
-@@ -2190,7 +2259,15 @@ def fused_experts_impl(
+@@ -2190,7 +2265,15 @@ def fused_experts_impl(
      )
  
      apply_moe_activation(
@@ -231,7 +244,7 @@ index 982da87959..e676d47cbc 100644
      )
  
      qintermediate_cache2, a2q_scale = moe_kernel_quantize_input(
-@@ -2230,9 +2307,9 @@ def fused_experts_impl(
+@@ -2230,9 +2313,9 @@ def fused_experts_impl(
          num_input_tokens=num_tokens,
      )
  

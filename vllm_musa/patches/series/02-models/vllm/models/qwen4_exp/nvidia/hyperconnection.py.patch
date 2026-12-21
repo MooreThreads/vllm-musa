@@ -5,14 +5,14 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/hyperconnection.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/hyperconnection.py.patch
 ---
- .../qwen4_exp/nvidia/hyperconnection.py       | 38 +++++++++++++++++++
- 1 file changed, 38 insertions(+)
+ .../qwen4_exp/nvidia/hyperconnection.py       | 98 ++++++++++++++++++-
+ 1 file changed, 94 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/hyperconnection.py b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
-index 27a6940bc3..e9739c3d07 100644
+index 27a6940bc3..7a416c5258 100644
 --- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py
 +++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
-@@ -57,6 +57,18 @@ from .ops.hc import (
+@@ -57,6 +57,28 @@ from .ops.hc import (
      hc_up_gate_mix_triton_supported,
  )
  
@@ -22,16 +22,26 @@ index 27a6940bc3..e9739c3d07 100644
 +        hc_down_silu_enabled as _musa_hc_down_silu_enabled,
 +        supports_hc_down_silu as _musa_supports_hc_down_silu,
 +    )
++    from vllm_musa.kernels.hc_mix import (
++        hc_combine_prefill as _musa_hc_combine_prefill,
++        hc_mix_prefill as _musa_hc_mix_prefill,
++        supports_hc_combine_prefill as _musa_supports_hc_combine_prefill,
++        supports_hc_mix_prefill as _musa_supports_hc_mix_prefill,
++    )
 +else:
 +    # Keep the CUDA path free of any vllm_musa import.
 +    _musa_hc_down_silu = None
 +    _musa_hc_down_silu_enabled = None
 +    _musa_supports_hc_down_silu = None
++    _musa_hc_combine_prefill = None
++    _musa_hc_mix_prefill = None
++    _musa_supports_hc_combine_prefill = None
++    _musa_supports_hc_mix_prefill = None
 +
  
  # ---------------------------------------------------------------------------
  # Gated-residual variant
-@@ -138,6 +150,12 @@ class GatedResidual(nn.Module):
+@@ -138,6 +160,12 @@ class GatedResidual(nn.Module):
              # never slower than Linear + hc_silu up to these M, and cuBLAS wins
              # at most M above them on the datacenter GPUs.
              self._hc_down_triton_max_m = 32 if weight.shape[1] > 8192 else 64
@@ -44,7 +54,7 @@ index 27a6940bc3..e9739c3d07 100644
          else:
              self._use_hc_down_silu_sm100 = False
              self.input_mix_weight_down = ReplicatedLinear(
-@@ -198,6 +216,26 @@ class GatedResidual(nn.Module):
+@@ -198,6 +226,26 @@ class GatedResidual(nn.Module):
          if not self.use_combine:
              return hc_silu(self.input_mix_weight_down(xn), self.hc_count), None
  
@@ -71,3 +81,81 @@ index 27a6940bc3..e9739c3d07 100644
          num_tokens = xn.shape[0]
          use_sm100 = self._use_hc_down_silu_sm100 and isinstance(
              self.input_mix_weight_down_block_inject, MergedColumnParallelLinear
+@@ -279,6 +327,34 @@ class GatedResidual(nn.Module):
+         gate = self.input_mix_weight_up(lowrank)  # [M, D]
+         return hc_gate_mix(xn, gate, self.hc_count)
+ 
++    def _mix_projection(
++        self, xn: torch.Tensor
++    ) -> tuple[torch.Tensor, torch.Tensor | None]:
++        """Run the down/mix/up/gate chain, or its measured prefill fast path."""
++        if (
++            current_platform.is_musa()
++            and self.use_combine
++            and not envs.VLLM_BATCH_INVARIANT
++            and _musa_supports_hc_mix_prefill(
++                xn,
++                self.input_mix_weight_down_block_inject.weight,
++                self.input_mix_weight_up.weight,
++                self.hc_lowrank,
++                self.hc_count,
++            )
++        ):
++            return _musa_hc_mix_prefill(
++                xn,
++                self.input_mix_weight_down_block_inject.weight,
++                self.input_mix_weight_up.weight,
++                self.hc_lowrank,
++                self.hc_count,
++            )
++
++        lowrank, injection = self._down_and_inject(xn)
++        block_input = self._up_gate_mix(lowrank, xn)
++        return block_input, injection
++
+     def mix(
+         self, hidden_states: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+@@ -289,8 +365,7 @@ class GatedResidual(nn.Module):
+             self.hc_count,
+         )
+ 
+-        lowrank, injection = self._down_and_inject(xn)
+-        block_input = self._up_gate_mix(lowrank, xn)
++        block_input, injection = self._mix_projection(xn)
+ 
+         return hidden_states, block_input, injection
+ 
+@@ -316,8 +391,7 @@ class GatedResidual(nn.Module):
+             self.hc_count,
+         )
+ 
+-        lowrank, injection = self._down_and_inject(xn)
+-        block_input = self._up_gate_mix(lowrank, xn)
++        block_input, injection = self._mix_projection(xn)
+ 
+         return hidden_states, block_input, injection
+ 
+@@ -327,6 +401,22 @@ class GatedResidual(nn.Module):
+         block_output: BlockOutput,
+         injection: torch.Tensor | None,
+     ) -> torch.Tensor:
++        if (
++            current_platform.is_musa()
++            and not envs.VLLM_BATCH_INVARIANT
++            and _musa_supports_hc_combine_prefill(
++                hidden_states,
++                block_output,
++                injection,
++                self.hc_count,
++            )
++        ):
++            return _musa_hc_combine_prefill(
++                hidden_states,
++                block_output,
++                injection,
++                self.hc_count,
++            )
+         return hc_combine(hidden_states, block_output, injection, self.hc_count)
+ 
+     @property

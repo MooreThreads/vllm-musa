@@ -28,6 +28,19 @@ def deepgemm_post_process_fp8_weight_block(
     return wq, ws
 
 
+_MUSA_JIT_GROUP_QUANT = None
+
+
+def _musa_jit_group_quant():
+    """Cached handle to the MUSA JIT group-quant kernel."""
+    global _MUSA_JIT_GROUP_QUANT
+    if _MUSA_JIT_GROUP_QUANT is None:
+        from vllm_musa.jit_kernel.csrc.quant import per_token_group_quant_8bit
+
+        _MUSA_JIT_GROUP_QUANT = per_token_group_quant_8bit
+    return _MUSA_JIT_GROUP_QUANT
+
+
 def per_token_group_quant_fp8(
     x: torch.Tensor,
     group_size: int,
@@ -110,9 +123,36 @@ def per_token_group_quant_fp8(
         # Register-resident vec kernel for the common group_size==128 bf16/fp16
         # activation-quant path (no shared-memory staging). Column-major and
         # TMA-aligned scale layouts are honored via output_s strides. Other
-        # configs (ue8m0, non-128 groups, fp32 input) use the stable kernel; so
-        # does a contiguous view whose base is not 16-byte aligned, which the
-        # kernel's 128-bit vector load requires.
+        # configs use the stable kernel, except that prefill-scale bf16/fp16
+        # group-32/64 row-major content uses the JIT fast path (the 128-only
+        # vec kernel cannot serve TP-sharded [64, 64]/[32, 32] MoE blocks).
+        fast_jit_group = (
+            group_size in (32, 64)
+            and not use_ue8m0
+            and not column_major_scales
+            and not tma_aligned_scales
+            and x_kernel.dtype in (torch.bfloat16, torch.float16)
+            and x_q.dtype == torch.float8_e4m3fn
+            and x_q.is_contiguous()
+            and x_s.is_contiguous()
+            and x_kernel.data_ptr() % 16 == 0
+            and x_q.data_ptr() % 8 == 0
+            and x_kernel.numel() >= (1 << 20)
+        )
+        if fast_jit_group:
+            _musa_jit_group_quant()(
+                x_kernel,
+                x_q,
+                x_s,
+                group_size,
+                eps,
+                fp8_min,
+                fp8_max,
+                False,
+                False,
+            )
+            return x_q, x_s.contiguous()
+
         if (
             group_size == 128
             and not use_ue8m0
