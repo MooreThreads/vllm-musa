@@ -38,7 +38,7 @@ rows and the group transfers one padded table in total. The receiver drops
 the trailing padding when it copies the step's input rows, then reads
 its own prefill rows by token ID; decode rows remain head-sharded.
 
-The launch examples below use `auto` KV and do not demonstrate ShardQ. To try
+The launch examples below use `auto` KV and do not demonstrate ShardQ. To test
 ShardQ, pass `--kv-cache-dtype fp8` on both stages. Eligible prefill steps use
 ShardQ by default; no enable flag is needed. To compare with ShardQ off, keep
 FP8 KV and the other settings unchanged and add
