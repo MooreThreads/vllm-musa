@@ -3,8 +3,7 @@
 """MUSA prefill fast paths for Qwen4Exp hyper-connections.
 
 The decode path keeps the existing launch-oriented kernels.  Large prefills
-use the vendor GEMMs and small TileLang epilogues, matching SGLang qzg/qwen4-opt
-at 2df3e27bf3ffe95961f35ab9eae965285ec06b92 without changing the prefill math.
+use the vendor GEMMs and small TileLang epilogues without changing the prefill math.
 """
 
 import functools

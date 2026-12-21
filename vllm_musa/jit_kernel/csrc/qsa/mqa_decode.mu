@@ -1,6 +1,6 @@
 // Native MUSA paged-MQA score kernel for the Qwen QSA decode indexer.
 //
-// Adapts the MP31 kernel from SGLang qzg/qwen4-opt to vLLM's packed QSA cache:
+// Kernel contract:
 //   * one CTA handles one query row and walks its visible compressed pages;
 //   * block/token strides come from the actual cache view; and
 //   * decode_query_len maps speculative query rows back to their request table.
