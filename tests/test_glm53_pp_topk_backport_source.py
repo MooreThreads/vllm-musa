@@ -234,7 +234,8 @@ def test_poisoned_receiver_multiframe_actual_forward(env):
         def __init__(self, fn):
             self.fn = fn
 
-        def __call__(self, *args):
+        def __call__(self, *args, input_is_sequence_parallel):
+            assert not input_is_sequence_parallel
             return self.fn(*args)
 
     tx.layers = [Layer(producer)]

@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **188 patches** (+ **5 upstream entries** in `99-upstream/`)
+Currently **189 patches** (+ **6 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -13,7 +13,7 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (67 single-file patches): `csrc/` LibTorch Stable ABI and
+- `00-foundation/` (68 single-file patches): `csrc/` LibTorch Stable ABI and
   `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral V1/V2 worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
@@ -25,7 +25,7 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
 - `02-models/` (46 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (5 PR entries): multi-file upstream vLLM cherry-picks
+- `99-upstream/` (6 PR entries): multi-file upstream vLLM cherry-picks
   predating `VLLM_COMMIT`, automatically dropped on pin bumps once present
   upstream. `index-cache-dsv4.patch` is the exception: it is a MUSA-context
   port of an upstream PR that is still open, so it carries MUSA-side edits and
@@ -42,6 +42,7 @@ commits directly), then verify with
 | --- | --- | --- |
 | `00-foundation/csrc/activation_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/activation_kernels.cu` |
 | `00-foundation/csrc/core/cuda_compat.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/core/cuda_compat.h` |
+| `00-foundation/csrc/core/vec_dtypes/dtype_float16.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/core/vec_dtypes/dtype_float16.cuh` |
 | `00-foundation/csrc/custom_all_reduce.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/custom_all_reduce.cu` |
 | `00-foundation/csrc/custom_all_reduce.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/custom_all_reduce.cuh` |
 | `00-foundation/csrc/mamba/selective_scan_fwd.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/mamba/selective_scan_fwd.cu` |
@@ -124,6 +125,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/attention/attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/attention/attention.py` |
 | `01-components/vllm/model_executor/layers/attention/mla_attention.py.patch` | `01-components` | Pack sparse MLA K and V projection weights once at load time. |
 | `01-components/vllm/model_executor/layers/fused_moe/activation.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/activation.py` |
+| `01-components/vllm/model_executor/layers/fused_moe/all2all_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/all2all_utils.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/config.py.patch` | `01-components` | Select per-expert GEMM eligibility at layer construction. |
 | `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch` | `01-components` | Bind the masked activation quantizer when constructing DeepEP LL experts. |
@@ -233,3 +235,4 @@ commits directly), then verify with
 | `99-upstream/deepencoder-log2e-constexpr.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/deepencoder-log2e-constexpr.patch`) |
 | `99-upstream/sparse-mla-shardq.patch` | `99-upstream` | Partial v0.32 backport of vLLM #63956: public MLA exchange, positions-aware scorer metadata and FlashMLA row/head handling |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation; DBO/ubatching falls back to the full indexer |
+| `99-upstream/deepseek-moe-sp-layout.patch` | `99-upstream` | Backport of upstream `vllm-project/vllm#50691`: track MoE sequence-parallel layout explicitly for single-token batches, preserving the v0.32 PP indexer buffers |

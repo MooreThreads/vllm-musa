@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 5 Dec 2026 17:39:48 -0500
+Subject: [PATCH] [Bugfix] Fix DeepSeek MoE sequence-parallel layout tracking
+ (#50691)
+
+Backport of https://github.com/vllm-project/vllm/pull/50691.
+Keep v0.32 PP1 eligibility and the shared Top-K return block intact.
+Gather by explicit SP layout; only use row counts to trim TP padding.
+
+Signed-off-by: wsyjh8 <wsyjh8@gmail.com>
+Signed-off-by: Nick Hill <nickhill123@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 9f26a453e4e7ff2df3809611e01c27b01978b6c7)
+Musa-Series: 99-upstream/deepseek-moe-sp-layout.patch
+---
+ .../test_deepseek_v2_sequence_parallel.py     | 112 ++++++++++++++++++
+ .../test_mistral_large_3_eagle.py             |  12 +-
+ vllm/model_executor/models/deepseek_v2.py     |  34 +++---
+ 3 files changed, 142 insertions(+), 16 deletions(-)
+ create mode 100644 tests/model_executor/test_deepseek_v2_sequence_parallel.py
+
+diff --git a/tests/model_executor/test_deepseek_v2_sequence_parallel.py b/tests/model_executor/test_deepseek_v2_sequence_parallel.py
+new file mode 100644
+index 0000000000..20db8a9f2a
+--- /dev/null
++++ b/tests/model_executor/test_deepseek_v2_sequence_parallel.py
+@@ -0,0 +1,112 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++"""Sequence-parallel MoE layout tracking in `DeepseekV2Model.forward`."""
++
++from types import SimpleNamespace
++
++import pytest
++import torch
++import torch.nn as nn
++
++from vllm.config import ParallelConfig
++from vllm.config.compilation import CompilationMode
++from vllm.model_executor.models import deepseek_v2 as deepseek_mod
++
++TP_SIZE = 2
++HIDDEN_SIZE = 8
++
++
++class DummyPPGroup:
++    world_size = 1
++    is_first_rank = True
++    is_last_rank = True
++
++
++class DummyNorm(nn.Module):
++    def __init__(self, *args, **kwargs):
++        super().__init__()
++
++    def forward(self, hidden_states, residual=None):
++        return hidden_states, residual
++
++
++class RecordingLayer(nn.Module):
++    def __init__(self, use_sequence_parallel_moe, received):
++        super().__init__()
++        self.use_sequence_parallel_moe = use_sequence_parallel_moe
++        self.received = received
++
++    def forward(
++        self,
++        positions,
++        hidden_states,
++        residual,
++        llama_4_scaling=None,
++        input_is_sequence_parallel=False,
++    ):
++        self.received.append(input_is_sequence_parallel)
++        return hidden_states.clone(), hidden_states.clone()
++
++
++@pytest.mark.cpu_test
++@pytest.mark.parametrize(
++    ("sp_flags", "expected_input_sp", "expected_gathers"),
++    [
++        # first_k_dense_replace: only the second MoE layer receives a shard,
++        # and the trailing shard is gathered before the final norm.
++        ([False, True, True], [False, False, True], 1),
++        # moe_layer_freq > 1: the full layout is restored before the dense
++        # layer and again after the last MoE layer.
++        ([True, False, True], [False, False, False], 2),
++    ],
++)
++def test_single_token_sequence_parallel_layout(
++    monkeypatch, sp_flags, expected_input_sp, expected_gathers
++):
++    """With one token and TP=2, a full input and a padded shard both have one
++    row, so the layout must be tracked rather than inferred from shapes."""
++    received: list[bool] = []
++    gathers: list[int] = []
++    layer_flags = iter(sp_flags)
++
++    def fake_make_layers(num_hidden_layers, layer_fn, prefix):
++        layers = [
++            RecordingLayer(next(layer_flags), received)
++            for _ in range(num_hidden_layers)
++        ]
++        return 0, num_hidden_layers, nn.ModuleList(layers)
++
++    def fake_all_gather(x, dim):
++        gathers.append(x.shape[0])
++        return torch.cat([x] * TP_SIZE, dim=dim)
++
++    monkeypatch.setattr(deepseek_mod, "get_pp_group", lambda: DummyPPGroup())
++    monkeypatch.setattr(deepseek_mod, "VocabParallelEmbedding", nn.Identity)
++    monkeypatch.setattr(deepseek_mod, "RMSNorm", DummyNorm)
++    monkeypatch.setattr(deepseek_mod, "make_layers", fake_make_layers)
++    monkeypatch.setattr(
++        deepseek_mod, "tensor_model_parallel_all_gather", fake_all_gather
++    )
++
++    hf_config = SimpleNamespace(
++        model_type="deepseek_v3",
++        vocab_size=32,
++        hidden_size=HIDDEN_SIZE,
++        num_hidden_layers=len(sp_flags),
++        rms_norm_eps=1e-5,
++    )
++    vllm_config = SimpleNamespace(
++        model_config=SimpleNamespace(hf_config=hf_config),
++        quant_config=None,
++        parallel_config=ParallelConfig(),
++        compilation_config=SimpleNamespace(mode=CompilationMode.NONE),
++    )
++    model = deepseek_mod.DeepseekV2Model(vllm_config=vllm_config)
++
++    output = model(
++        None, torch.arange(1), None, inputs_embeds=torch.zeros(1, HIDDEN_SIZE)
++    )
++
++    assert received == expected_input_sp
++    assert gathers == [1] * expected_gathers
++    assert output.shape == (1, HIDDEN_SIZE)
+diff --git a/tests/model_executor/test_mistral_large_3_eagle.py b/tests/model_executor/test_mistral_large_3_eagle.py
+index d8ef109af9..0f9042bb7b 100644
+--- a/tests/model_executor/test_mistral_large_3_eagle.py
++++ b/tests/model_executor/test_mistral_large_3_eagle.py
+@@ -55,8 +55,16 @@ class DummyNorm(nn.Module):
+ class DummyDecoderLayer(nn.Module):
+     def __init__(self, *args, **kwargs):
+         super().__init__()
+-
+-    def forward(self, positions, hidden_states, residual, llama_4_scaling=None):
++        self.use_sequence_parallel_moe = False
++
++    def forward(
++        self,
++        positions,
++        hidden_states,
++        residual,
++        llama_4_scaling=None,
++        input_is_sequence_parallel=False,
++    ):
+         return hidden_states, residual
+ 
+ 
+diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
+index 7470319cd8..d5d595cbd4 100644
+--- a/vllm/model_executor/models/deepseek_v2.py
++++ b/vllm/model_executor/models/deepseek_v2.py
+@@ -1363,13 +1363,9 @@ class DeepseekV2DecoderLayer(nn.Module):
+         hidden_states: torch.Tensor,
+         residual: torch.Tensor | None,
+         llama_4_scaling: torch.Tensor | None = None,
++        input_is_sequence_parallel: bool = False,
+     ) -> torch.Tensor:
+         full_num_tokens = positions.shape[0]
+-        input_is_sequence_parallel = (
+-            self.use_sequence_parallel_moe
+-            and residual is not None
+-            and hidden_states.shape[0] != full_num_tokens
+-        )
+ 
+         # Self Attention
+         if residual is None:
+@@ -1559,13 +1555,14 @@ class DeepseekV2Model(nn.Module):
+             llama_4_scaling = None
+ 
+         aux_hidden_states = []
++        hidden_states_are_sequence_parallel = False
+         for idx, layer in enumerate(
+             islice(self.layers, self.start_layer, self.end_layer),
+             start=self.start_layer,
+         ):
+             # all gather if we need to use the whole states
+             if (
+-                hidden_states.shape[0] != positions.shape[0]
++                hidden_states_are_sequence_parallel
+                 and not layer.use_sequence_parallel_moe
+             ):
+                 combined_states = torch.cat([hidden_states, residual], dim=-1)
+@@ -1574,16 +1571,29 @@ class DeepseekV2Model(nn.Module):
+                 hidden_states, residual = combined_states.split(
+                     [self.hidden_size, self.hidden_size], dim=-1
+                 )
++                hidden_states_are_sequence_parallel = False
+             if idx in self.aux_hidden_state_layers:
+                 aux_hidden_state = hidden_states + residual
+-                if aux_hidden_state.shape[0] != positions.shape[0]:
++                if hidden_states_are_sequence_parallel:
+                     aux_hidden_state = tensor_model_parallel_all_gather(
+                         aux_hidden_state, 0
+                     )
+                     aux_hidden_state = aux_hidden_state[: positions.shape[0]]
+                 aux_hidden_states.append(aux_hidden_state)
+             hidden_states, residual = layer(
+-                positions, hidden_states, residual, llama_4_scaling
++                positions,
++                hidden_states,
++                residual,
++                llama_4_scaling,
++                input_is_sequence_parallel=hidden_states_are_sequence_parallel,
++            )
++            hidden_states_are_sequence_parallel = layer.use_sequence_parallel_moe
++
++        if hidden_states_are_sequence_parallel:
++            combined_states = torch.cat([hidden_states, residual], dim=-1)
++            combined_states = tensor_model_parallel_all_gather(combined_states, 0)
++            hidden_states, residual = combined_states.split(
++                [self.hidden_size, self.hidden_size], dim=-1
+             )
+ 
+         if not get_pp_group().is_last_rank:
+@@ -1596,12 +1606,8 @@ class DeepseekV2Model(nn.Module):
+             )
+ 
+         if hidden_states.shape[0] != positions.shape[0]:
+-            combined_states = torch.cat([hidden_states, residual], dim=-1)
+-            combined_states = tensor_model_parallel_all_gather(combined_states, 0)
+-            combined_states = combined_states[: positions.shape[0]]
+-            hidden_states, residual = combined_states.split(
+-                [self.hidden_size, self.hidden_size], dim=-1
+-            )
++            hidden_states = hidden_states[: positions.shape[0]]
++            residual = residual[: positions.shape[0]]
+ 
+         if self.end_layer in self.aux_hidden_state_layers:
+             aux_hidden_states.append(hidden_states + residual)
