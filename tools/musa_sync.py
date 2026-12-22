@@ -2719,7 +2719,7 @@ def _render_series_manifest(rel_paths: list[str]) -> str:
             "# 02-models: model-family adaptations (deepseek_v4, qwen, multimodal)"
         ),
         "99-upstream": (
-            "# 99-upstream: upstream cherry-picks (see upgrade-plan on pin bumps)"
+            "# 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)"
         ),
     }
     lines = ["# vLLM-MUSA build-time patch series (Quilt manifest)"]
