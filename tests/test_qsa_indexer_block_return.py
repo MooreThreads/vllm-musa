@@ -24,8 +24,7 @@ def _stub_flashinfer(monkeypatch):
 
 
 def _load_modules():
-    qwen4_exp = import_module("vllm.models.qwen4_exp")
-    _ = qwen4_exp.Qwen4ExpForConditionalGeneration
+    import_module("vllm.models.qwen4_exp.nvidia.model")
     indexer_mod = import_module("vllm.models.qwen4_exp.nvidia.indexer_qsa")
     qsa_mod = import_module("vllm.models.qwen4_exp.nvidia.qsa")
     qsa_ops = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa")
