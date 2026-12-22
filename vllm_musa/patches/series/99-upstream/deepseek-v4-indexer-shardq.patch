@@ -4,45 +4,34 @@ Date: Sun, 20 Dec 2026 10:00:00 +0800
 Subject: [PATCH] [ROCm][DSv4] Score the sparse-indexer prefill on ShardQ token
  slices (#70007)
 
+Backport to v0.32 of https://github.com/vllm-project/vllm/pull/70007.
+Port the local query projection to the v0.32 fused indexer path.
+Keep the compressor on all rows and leave enablement to the backend.
+
 Signed-off-by: pei.zhang <pei.zhang@amd.com>
 Co-authored-by: Cursor <cursoragent@cursor.com>
 Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
 (cherry picked from commit 786449a0d4209d1c8593a17763462a241c33cd3c)
 
 Musa-Series: 99-upstream/deepseek-v4-indexer-shardq.patch
 ---
- vllm/models/deepseek_v4/attention.py | 54 ++++++++++++++++++++++++++--
- 1 file changed, 51 insertions(+), 3 deletions(-)
+ vllm/models/deepseek_v4/attention.py | 38 +++++++++++++++++++++++++---
+ 1 file changed, 35 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/attention.py b/vllm/models/deepseek_v4/attention.py
-index 60d1169e1c..7daf9b77d8 100644
+index 60d1169e1c..274f74601d 100644
 --- a/vllm/models/deepseek_v4/attention.py
 +++ b/vllm/models/deepseek_v4/attention.py
-@@ -1307,6 +1307,23 @@ class DeepseekV4Indexer(nn.Module):
-                     else _FUSED_INDEXER_Q_ROPE_QUANT_TRITON_KERNEL
-                 ).register_warmup()
- 
-+        # Only the indexer shards Q. Main attention still needs all top-k rows.
+@@ -1291,6 +1291,7 @@ class DeepseekV4Indexer(nn.Module):
+             torch.cuda.Event(),
+             torch.cuda.Event(),
+         ]
 +        self.shardq_compact_query = False
-+        if (
-+            use_musa_native_indexer
-+            and not self.use_fp4_kv
-+            and not envs.VLLM_DISABLE_PYNCCL
-+        ):
-+            from vllm_musa.optimization_contract.policy import (
-+                deepseek_v4_indexer_shardq_enabled,
-+            )
-+
-+            self.shardq_compact_query = deepseek_v4_indexer_shardq_enabled(
-+                vllm_config, contract=optimization_contract
-+            )
-+        if self.shardq_compact_query:
-+            self.k_cache.use_shardq = True
-+
-     def forward(
-         self,
-         hidden_states: torch.Tensor,
-@@ -1347,14 +1364,24 @@ class DeepseekV4Indexer(nn.Module):
+ 
+         if vllm_config.kernel_config.enable_jit_warmup:
+             from vllm.utils.import_utils import has_cutedsl
+@@ -1347,14 +1348,24 @@ class DeepseekV4Indexer(nn.Module):
                      )
                  return None, None, None
  
@@ -70,7 +59,7 @@ index 60d1169e1c..7daf9b77d8 100644
                  self.softmax_scale,
                  self.n_head**-0.5,
                  use_fp4=self.use_fp4_kv,
-@@ -1380,6 +1407,27 @@ class DeepseekV4Indexer(nn.Module):
+@@ -1380,6 +1391,27 @@ class DeepseekV4Indexer(nn.Module):
              q, q_scale = q_quant, None
          return q, q_scale, weights
  

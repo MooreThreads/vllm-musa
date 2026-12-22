@@ -4,10 +4,15 @@ Date: Sun, 20 Dec 2026 10:00:00 +0800
 Subject: [PATCH] [ROCm][DSv4.1] Score the sparse-indexer prefill on ShardQ
  token slices (#65555)
 
+Backport to v0.32 of https://github.com/vllm-project/vllm/pull/65555.
+Carry only the split and row order needed for the top-k exchange.
+Store them on the v0.32 indexer metadata rather than its prefill member.
+
 Signed-off-by: AMD-yanfeiwang <yanfei.wang@amd.com>
 Signed-off-by: Yanfei Wang <yanfei.wang@amd.com>
-(cherry picked from commit e9972e5c607afe746a6c981bd1bb395217169b99)
-(cherry picked from commit 931ed048ea3eb191fb87643dceaac3c5ba7088f4)
+Co-authored-by: vllm-agent <claw@inferact.ai>
+
+(cherry picked from commit e83c9daa25a7fb630251c2e966c9246a6ff88faf)
 
 Musa-Series: 99-upstream/shardq-indexer-metadata.patch
 ---

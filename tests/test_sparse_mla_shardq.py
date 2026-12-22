@@ -1308,8 +1308,13 @@ def test_canonical_topk_over_stock_pp_wire(tmp_path, tp_size):
     )
 
 
-@pytest.mark.parametrize("disabled_by", [None, "non_native", "fp4", "pynccl", "policy"])
+@pytest.mark.parametrize(
+    "disabled_by",
+    [None, "non_native", "fp4", "pynccl", "policy", "platform", "no_indexer"],
+)
 def test_v4_indexer_enables_shardq_on_both_query_and_cache(disabled_by):
+    from vllm import envs
+
     from vllm_musa import optimization_contract as contract
 
     init = _applied_function(
@@ -1317,7 +1322,6 @@ def test_v4_indexer_enables_shardq_on_both_query_and_cache(disabled_by):
         "__init__",
         owner="DeepseekV4Indexer",
         current_platform=SimpleNamespace(is_musa=lambda: True),
-        envs=SimpleNamespace(VLLM_DISABLE_PYNCCL=disabled_by == "pynccl"),
         super=Mock(),
         torch=Mock(),
         logger=Mock(),
@@ -1327,17 +1331,34 @@ def test_v4_indexer_enables_shardq_on_both_query_and_cache(disabled_by):
         ReplicatedLinear=Mock(),
         DeepseekV4IndexerCache=SimpleNamespace,
         DeepseekCompressor=Mock(),
-        SparseAttnIndexer=Mock(),
+        SparseAttnIndexer=lambda *a, **kw: SimpleNamespace(**kw),
     )
     config = SimpleNamespace(
         model_config=SimpleNamespace(max_model_len=8192),
         kernel_config=SimpleNamespace(enable_jit_warmup=False),
+        scheduler_config=SimpleNamespace(max_num_seqs=8),
     )
     model = SimpleNamespace(
         index_topk=512, index_n_heads=2, index_head_dim=128, qk_rope_head_dim=64
     )
     indexer = SimpleNamespace()
+    attn = SimpleNamespace(padded_heads=64, PREFILL_CHUNK_SIZE=8192)
+
+    def init_base(config):
+        init(indexer, config, model, 4096, 1536, None, object(), None, compress_ratio=4)
+        assert not indexer.shardq_compact_query
+        attn.indexer = None if disabled_by == "no_indexer" else indexer
+
+    init_flashmla = _applied_function(
+        "models/deepseek_v4/nvidia/flashmla.py",
+        "__init__",
+        owner="DeepseekV4FlashMLAAttention",
+        super=lambda: SimpleNamespace(__init__=init_base),
+        current_platform=SimpleNamespace(is_musa=lambda: disabled_by != "platform"),
+        compute_fp8_einsum_recipe=lambda: (None, None),
+    )
     with (
+        patch.object(envs, "VLLM_DISABLE_PYNCCL", disabled_by == "pynccl"),
         patch.object(contract, "resolve_optimization_contract") as resolve,
         patch.object(
             contract.policy,
@@ -1346,7 +1367,7 @@ def test_v4_indexer_enables_shardq_on_both_query_and_cache(disabled_by):
         ),
     ):
         resolve.return_value.prefers.return_value = disabled_by != "non_native"
-        init(indexer, config, model, 4096, 1536, None, object(), None, compress_ratio=4)
+        init_flashmla(attn, config)
     assert indexer.shardq_compact_query is (disabled_by is None)
     assert getattr(indexer.k_cache, "use_shardq", False) is (disabled_by is None)
 

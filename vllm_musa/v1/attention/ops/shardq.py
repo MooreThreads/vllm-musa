@@ -1,14 +1,19 @@
-"""Restore ShardQ outputs for the V projection and the sparse indexer."""
+"""MUSA ShardQ support for the V projection and the sparse indexer."""
 
 from typing import TYPE_CHECKING
 
 import torch
+from vllm import envs
 from vllm.distributed import get_tp_group
 from vllm.triton_utils import tl, triton
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.attention.ops import shardq
 
+from vllm_musa.optimization_contract import policy
+
 if TYPE_CHECKING:
+    from vllm.config import VllmConfig
+    from vllm.models.deepseek_v4.attention import DeepseekV4Indexer
     from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerMetadata
 
 
@@ -50,6 +55,20 @@ def unshard_out(
     if decode_out is not None:
         restored[:prefix] = decode_out
     return restored
+
+
+def configure_indexer_shardq(
+    indexer: "DeepseekV4Indexer", vllm_config: "VllmConfig"
+) -> None:
+    """Enable local query projection and its metadata together, before cache setup."""
+    if (
+        indexer.indexer_op.use_musa_native_indexer
+        and not indexer.use_fp4_kv
+        and not envs.VLLM_DISABLE_PYNCCL
+        and policy.deepseek_v4_indexer_shardq_enabled(vllm_config)
+    ):
+        indexer.shardq_compact_query = True
+        indexer.k_cache.use_shardq = True
 
 
 # Reference: AMD's exchange_shardq_topk in
