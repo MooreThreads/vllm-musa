@@ -190,7 +190,9 @@ jobs:
             pillow prometheus-client py-cpuinfo pybase64 requests \
             starlette uvloop xgrammar
           python -m pytest -q tests/test_dsv41_swa_optimizations.py \
-            tests/test_flashmla_sparse_direct_out.py \
+            tests/test_flashmla_sparse_direct_out.py
+            tests/test_qsa_indexer_block_return.py
+            tests/test_qsa_mate_structured_blocks.py \
             tests/test_paged_mqa_schedule.py \
             tests/test_sparse_indexer_prefill_chunk_split.py \
             tests/test_musa_mem_utils_accounting.py \

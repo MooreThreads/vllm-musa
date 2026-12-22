@@ -1,3 +1,5 @@
+import sys
+import types
 from types import SimpleNamespace
 
 import torch
@@ -19,19 +21,20 @@ def _run_forward(monkeypatch, *, skip_topk: bool):
         first_positions = torch.zeros((num_tokens, 1), dtype=torch.int32)
         return raw_keys, first_positions
 
-    monkeypatch.setattr("flashinfer.norm.gemma_rmsnorm", identity_norm)
+    fake_flashinfer = types.ModuleType("flashinfer")
+    fake_norm_module = types.ModuleType("flashinfer.norm")
+    fake_norm_module.gemma_rmsnorm = identity_norm
+    fake_flashinfer.norm = fake_norm_module
+    monkeypatch.setitem(sys.modules, "flashinfer", fake_flashinfer)
+    monkeypatch.setitem(sys.modules, "flashinfer.norm", fake_norm_module)
     monkeypatch.setattr(indexer_mod, "apply_qsa_rope", lambda _rotary, _pos, x: x)
-    monkeypatch.setattr(
-        qsa_ops, "qsa_compress_groups_with_ratio", fake_compress
-    )
+    monkeypatch.setattr(qsa_ops, "qsa_compress_groups_with_ratio", fake_compress)
     monkeypatch.setattr(qsa_ops, "qsa_store_cache_rows", lambda *_args: None)
 
     def fake_prefill(*args):
         args[-2].fill_(3)
 
-    monkeypatch.setattr(
-        qsa_indexer_ops, "qsa_select_paged_prefill", fake_prefill
-    )
+    monkeypatch.setattr(qsa_indexer_ops, "qsa_select_paged_prefill", fake_prefill)
     monkeypatch.setattr(
         qsa_indexer_ops, "expand_qsa_block_indices", lambda *_args: None
     )
@@ -78,6 +81,7 @@ def _run_forward(monkeypatch, *, skip_topk: bool):
         raw_key_cache=raw_key_cache,
         compressed_key_cache=compressed_key_cache,
         skip_topk=skip_topk,
+        _last_block_indices=None,
         packed_output_width=8,
         _metadata=lambda: (raw_metadata, compressed_metadata),
     )
@@ -93,26 +97,22 @@ def _run_forward(monkeypatch, *, skip_topk: bool):
         out=out,
         attn=attn,
     )
-    return out, result
+    return out, result, indexer
 
 
-def test_forward_returns_current_block_indices(monkeypatch):
-    out, (selected, main_outputs, block_indices) = _run_forward(
-        monkeypatch, skip_topk=False
-    )
+def test_forward_exposes_current_block_indices(monkeypatch):
+    out, (selected, main_outputs), indexer = _run_forward(monkeypatch, skip_topk=False)
 
     assert selected is out
     assert main_outputs is None
-    assert block_indices is not None
-    assert block_indices.shape == (2, 1)
-    assert torch.all(block_indices == 3)
+    assert indexer._last_block_indices is not None
+    assert indexer._last_block_indices.shape == (2, 1)
+    assert torch.all(indexer._last_block_indices == 3)
 
 
 def test_forward_drops_block_indices_when_reusing_mtp_topk(monkeypatch):
-    out, (selected, main_outputs, block_indices) = _run_forward(
-        monkeypatch, skip_topk=True
-    )
+    out, (selected, main_outputs), indexer = _run_forward(monkeypatch, skip_topk=True)
 
     assert selected is out
     assert main_outputs is None
-    assert block_indices is None
+    assert indexer._last_block_indices is None

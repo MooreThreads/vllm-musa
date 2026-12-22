@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 222 ++++++++++++++++++++++++++--
- 1 file changed, 209 insertions(+), 13 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 220 ++++++++++++++++++++++++++--
+ 1 file changed, 208 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index 9f0934d5a0..f684ca741b 100644
+index 9f0934d5a0..a03ac7cb61 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -16,6 +16,7 @@ from vllm.config import VllmConfig
@@ -301,20 +301,11 @@ index 9f0934d5a0..f684ca741b 100644
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          mapper = None
          if self.fuse_indexer_projection:
-@@ -581,7 +774,7 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
-         )
-         if side_metadata.num_actual_tokens != num_tokens:
-             raise RuntimeError("QSA main and side metadata token counts disagree")
--        selected, main_outputs = self.indexer(
-+        selected, main_outputs, block_indices = self.indexer(
-             projected_qk,
-             positions,
-             self.topk_indices_buffer[:num_tokens],
 @@ -615,6 +808,7 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              token_to_req=side_metadata.token_to_req,
              use_prefill_config=main_metadata.max_query_len > self._max_decode_query_len,
              output_gate=output_gate,
-+            block_indices=block_indices,
++            block_indices=self.indexer._last_block_indices,
          )
  
      def forward(
