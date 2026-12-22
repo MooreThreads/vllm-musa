@@ -6,6 +6,7 @@ CUSTOM_OP_MODULES: tuple[str, ...] = (
     "vllm_musa.distributed.device_communicators.musa_jit_custom_all_reduce",
     "vllm_musa.fused_allreduce_rmsnorm_ops",
     "vllm_musa.jit_kernel.csrc.fp8_block_gemv",
+    "vllm_musa.jit_kernel.csrc.fp8_block_moe_gemv_native",
     "vllm_musa.jit_kernel.csrc.moe",
     "vllm_musa.jit_kernel.csrc.norm",
     "vllm_musa.jit_kernel.csrc.quant",

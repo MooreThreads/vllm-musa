@@ -45,6 +45,9 @@ from vllm.v1.attention.ops.merge_attn_states import merge_attn_states
 from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheSpec
 
 from vllm_musa.jit_kernel.fa3_metadata import (
+    QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE,
+)
+from vllm_musa.jit_kernel.fa3_metadata import (
     SUPPORTED_S5000_SM_COUNTS as _SUPPORTED_S5000_FA3_SM_COUNTS,
 )
 from vllm_musa.optimization_contract import (
@@ -67,6 +70,13 @@ if is_flash_attn_varlen_func_available():
     )
 
 logger = init_logger(__name__)
+
+
+def _get_musa_fa3_scheduler_metadata_size(max_batch_size: int) -> int:
+    """Return the MATE 0.2.9 FA3 scheduler metadata buffer size."""
+    # MATE stores four per-batch scheduler arrays plus a padded
+    # valid_m_blocks_prefix array with a final total entry.
+    return 1 + round_up(max_batch_size, 4) * 5
 
 
 def reject_per_sequence_causal(attn_metadata: Any) -> None:
@@ -548,17 +558,17 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         # ========================== END ==========================
 
         if self.use_full_cuda_graph and self.aot_schedule:
-            # FA3 scheduler_metadata size: 1 + round_up(batch_size, 4) * 4
-            # The +1 is for the tile_count_semaphore (synchronization).
-            # The 4 slots per batch element (num_prepare_batch_vectors) are:
-            #   prepare_varlen + dynamic_split + sort_batches + head_swizzle
-            # See: https://github.com/vllm-project/flash-attention/blob/5824e6e/hopper/flash_api.cpp#L664-L671  # noqa: E501
+            # MATE scheduler_metadata size:
+            #   1 + round_up(batch_size, 4) * 5
+            # Four slots per rounded batch element hold the scheduler arrays.
+            # The additional rounded batch plus one entries hold
+            # valid_m_blocks_prefix for compacting multi-CTA work tiles.
             max_batch_size = max(
                 vllm_config.scheduler_config.max_num_seqs,
                 self.max_cudagraph_size or 0,
             )
             self.scheduler_metadata = torch.zeros(
-                1 + round_up(max_batch_size, 4) * 4,
+                _get_musa_fa3_scheduler_metadata_size(max_batch_size),
                 dtype=torch.int32,
                 device=self.device,
             )
@@ -942,7 +952,9 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
                 )
                 if direct_metadata_built:
                     cu_seqlens_k = buf[:2]
-                    scheduler_metadata = self.scheduler_metadata[:16]
+                    scheduler_metadata = self.scheduler_metadata[
+                        :QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
+                    ]
             if scheduler_metadata is None:
                 scheduler_metadata = schedule(
                     batch_size=num_reqs,

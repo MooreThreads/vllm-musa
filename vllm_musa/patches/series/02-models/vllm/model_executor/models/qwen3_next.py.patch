@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/models/qwen3_next.py
 
 Musa-Series: 02-models/vllm/model_executor/models/qwen3_next.py.patch
 ---
- vllm/model_executor/models/qwen3_next.py | 249 +++++++++++++++++++++--
- 1 file changed, 236 insertions(+), 13 deletions(-)
+ vllm/model_executor/models/qwen3_next.py | 236 +++++++++++++++++++++--
+ 1 file changed, 223 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/model_executor/models/qwen3_next.py b/vllm/model_executor/models/qwen3_next.py
-index ee5c05d0a4..4912807348 100644
+index ee5c05d0a4..bca802d18c 100644
 --- a/vllm/model_executor/models/qwen3_next.py
 +++ b/vllm/model_executor/models/qwen3_next.py
 @@ -9,6 +9,8 @@ import torch
@@ -42,47 +42,25 @@ index ee5c05d0a4..4912807348 100644
      raise ValueError(
          "The Quark OCP MX shared expert cannot be tensor-parallelized: "
          f"intermediate size {intermediate_size} with TP size {tp_size} "
-@@ -128,6 +126,39 @@ def _should_replicate_misaligned_shared_expert(
+@@ -128,6 +126,17 @@ def _should_replicate_misaligned_shared_expert(
      )
  
  
-+def _musa_linear_is_block_fp8(linear: nn.Module) -> bool:
-+    method = getattr(linear, "quant_method", None)
-+    if method is None or not getattr(method, "block_quant", False):
-+        return False
-+    block_size = getattr(method, "weight_block_size", None)
-+    if block_size is None:
-+        block_size = getattr(
-+            getattr(method, "quant_config", None), "weight_block_size", None
-+        )
-+    return list(block_size or []) == [128, 128]
-+
-+
-+def _musa_shared_expert_foldable(shared_expert: nn.Module | None) -> bool:
-+    """Whether the shared expert's weights can join the routed expert stack.
-+
-+    Foldable when the shared MLP's projections carry the same weight format as
-+    the routed experts: unquantized, or FP8 with the [128, 128] block scales the
-+    grouped GEMM expects.
-+    """
-+    if shared_expert is None:
-+        return False
-+    gate_up = getattr(shared_expert, "gate_up_proj", None)
-+    down = getattr(shared_expert, "down_proj", None)
-+    if gate_up is None or down is None:
-+        return False
-+    unquantized = [
-+        type(getattr(proj, "quant_method", None)).__name__ for proj in (gate_up, down)
-+    ] == ["UnquantizedLinearMethod"] * 2
-+    return unquantized or (
-+        _musa_linear_is_block_fp8(gate_up) and _musa_linear_is_block_fp8(down)
++def _musa_shared_expert_foldable(
++    shared_expert: nn.Module | None,
++    quant_config: object,
++) -> bool:
++    from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
++        qwen_shared_expert_foldable,
 +    )
++
++    return qwen_shared_expert_foldable(shared_expert, quant_config)
 +
 +
  class Qwen3NextSparseMoeBlock(nn.Module):
      def __init__(
          self,
-@@ -220,9 +251,34 @@ class Qwen3NextSparseMoeBlock(nn.Module):
+@@ -220,9 +229,43 @@ class Qwen3NextSparseMoeBlock(nn.Module):
                  prefix=f"{prefix}.shared_expert",
              )
  
@@ -98,15 +76,24 @@ index ee5c05d0a4..4912807348 100644
 +        )
 +
 +        optimization_contract = resolve_optimization_contract(vllm_config)
++        from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
++            qwen4_shared_expert_fold_requested,
++        )
++
++        prefers_shared_fold = optimization_contract.prefers(
++            OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD
++        ) or qwen4_shared_expert_fold_requested(vllm_config)
 +        self._musa_shared_fold = (
 +            getattr(torch.version, "musa", None) is not None
-+            and optimization_contract.prefers(
-+                OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD
-+            )
++            and prefers_shared_fold
 +            and not parallel_config.enable_expert_parallel
 +            and not self.enable_eplb
++            and parallel_config.data_parallel_size == 1
++            and getattr(parallel_config, "prefill_context_parallel_size", 1) == 1
++            and not self.is_sequence_parallel
++            and not self.replicate_shared_expert
 +            and config.shared_expert_intermediate_size == config.moe_intermediate_size
-+            and _musa_shared_expert_foldable(self.shared_expert)
++            and _musa_shared_expert_foldable(self.shared_expert, quant_config)
 +        )
 +
          self.experts = FusedMoEFactory(
@@ -118,7 +105,7 @@ index ee5c05d0a4..4912807348 100644
              ),
              gate=self.gate,
              num_experts=self.n_routed_experts,
-@@ -240,10 +296,17 @@ class Qwen3NextSparseMoeBlock(nn.Module):
+@@ -240,10 +283,17 @@ class Qwen3NextSparseMoeBlock(nn.Module):
              fuse_shared_experts=self.is_fused_shared_expert_enabled,
              shared_expert_prefix=f"{prefix}.shared_expert",
              shared_expert_gate=self.shared_expert_gate
@@ -137,7 +124,7 @@ index ee5c05d0a4..4912807348 100644
      def forward(
          self,
          hidden_states: torch.Tensor,
-@@ -277,6 +340,23 @@ class Qwen3NextSparseMoeBlock(nn.Module):
+@@ -277,6 +327,23 @@ class Qwen3NextSparseMoeBlock(nn.Module):
          return final_hidden_states.view(orig_shape)
  
  
@@ -161,7 +148,7 @@ index ee5c05d0a4..4912807348 100644
  class Qwen3NextAttention(nn.Module):
      def __init__(
          self,
-@@ -392,13 +472,60 @@ class Qwen3NextAttention(nn.Module):
+@@ -392,13 +459,60 @@ class Qwen3NextAttention(nn.Module):
              and supports_dtype
              and (text_only or supports_mrope)
          )
@@ -224,7 +211,7 @@ index ee5c05d0a4..4912807348 100644
  
          Dispatches between the fused Triton kernel and the eager
          split + QK-RMSNorm + RoPE path. ``gate`` is ``None`` when output
-@@ -431,7 +558,97 @@ class Qwen3NextAttention(nn.Module):
+@@ -431,7 +545,97 @@ class Qwen3NextAttention(nn.Module):
                      else None
                  ),
              )
@@ -323,7 +310,7 @@ index ee5c05d0a4..4912807348 100644
  
          if self.attn_output_gate:
              q_gate, k, v = qkv.split(
-@@ -453,7 +670,7 @@ class Qwen3NextAttention(nn.Module):
+@@ -453,7 +657,7 @@ class Qwen3NextAttention(nn.Module):
              -1, self.num_kv_heads * self.head_dim
          )
          q, k = self.rotary_emb(positions, q, k)
@@ -332,7 +319,7 @@ index ee5c05d0a4..4912807348 100644
  
      def forward(
          self,
-@@ -461,10 +678,16 @@ class Qwen3NextAttention(nn.Module):
+@@ -461,10 +665,16 @@ class Qwen3NextAttention(nn.Module):
          hidden_states: torch.Tensor,
      ) -> torch.Tensor:
          qkv, _ = self.qkv_proj(hidden_states)

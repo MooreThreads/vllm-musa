@@ -73,6 +73,37 @@ __device__ __forceinline__ float warp_max(float val) {
   return val;
 }
 
+__device__ __forceinline__ uint32_t warp_max_u32(uint32_t val) {
+#pragma unroll
+  for (int mask = kWarpSize / 2; mask > 0; mask >>= 1) {
+    const uint32_t other = __shfl_xor_sync(0xffffffff, val, mask);
+    val = other > val ? other : val;
+  }
+  return val;
+}
+
+__device__ __forceinline__ uint32_t qwen38_bf16_packed_key(
+    const __mt_bfloat16 *__restrict__ logits, int expert) {
+  const __mt_bfloat16 logit = logits[expert];
+  const uint16_t raw = __bfloat16_as_ushort(logit);
+  const float value = __bfloat162float(logit);
+  // Match sanitize_logit(): NaN, -inf, and values below the finite floor all
+  // become the same low-valued entry. Their expert-id payload then supplies
+  // the deterministic lower-index tie break.
+  if (!(value >= kMaskedLogit)) {
+    return static_cast<uint32_t>(511 - expert);
+  }
+  uint16_t normalized = raw;
+  if (normalized == 0x8000u) {
+    normalized = 0x0000u;  // -0.0 and +0.0 compare equal.
+  }
+  const uint16_t ordered = (normalized & 0x8000u)
+      ? static_cast<uint16_t>(~normalized)
+      : static_cast<uint16_t>(normalized ^ 0x8000u);
+  return (static_cast<uint32_t>(ordered) << 9) |
+      static_cast<uint32_t>(511 - expert);
+}
+
 __device__ __forceinline__ int lane_id() {
   int lane;
   asm volatile("mov.u32 %0, %%laneid;" : "=r"(lane));
@@ -478,6 +509,103 @@ __launch_bounds__(kWarpsPerCta *kWarpSize, 1) void topk_softmax_no_bias_warp_sha
         from_float<SharedT>(stable_sigmoid(to_float(shared_gate_output[row])));
     topk_weights[shared_out_idx] = to_float(shared_weight);
     topk_ids[shared_out_idx] = NumExperts;
+  }
+}
+
+template <int TopK>
+__global__
+__launch_bounds__(kWarpsPerCta *kWarpSize, 1)
+void topk_softmax_bf16_e512_no_bias_renorm_packed_key_kernel(
+    const __mt_bfloat16 *__restrict__ gating_output,
+    float *__restrict__ topk_weights, int32_t *__restrict__ topk_ids,
+    int num_tokens) {
+  constexpr int NumExperts = 512;
+  constexpr int ValuesPerThread = NumExperts / kWarpSize;
+  static_assert(TopK <= ValuesPerThread * kWarpSize);
+  static_assert(TopK <= 10);
+
+  const int tid = threadIdx.x;
+  const int warp_id = tid / kWarpSize;
+  const int lane = lane_id();
+  const int row = blockIdx.x * kWarpsPerCta + warp_id;
+  if (row >= num_tokens) {
+    return;
+  }
+
+  const __mt_bfloat16 *row_logits =
+      gating_output + row * NumExperts;
+  uint32_t keys[ValuesPerThread];
+#pragma unroll
+  for (int i = 0; i < ValuesPerThread; ++i) {
+    keys[i] = qwen38_bf16_packed_key(
+        row_logits, lane + i * kWarpSize);
+  }
+
+  // Sort each lane's 16 keys once.  The ten global selections then consume
+  // the head of each lane instead of rescanning all 16 entries ten times.
+#pragma unroll
+  for (int width = 2; width <= ValuesPerThread; width <<= 1) {
+#pragma unroll
+    for (int stride = width >> 1; stride > 0; stride >>= 1) {
+#pragma unroll
+      for (int i = 0; i < ValuesPerThread; ++i) {
+        const int partner = i ^ stride;
+        if (partner > i) {
+          const bool descending = (i & width) == 0;
+          const uint32_t a = keys[i];
+          const uint32_t b = keys[partner];
+          if ((descending && a < b) || (!descending && a > b)) {
+            keys[i] = b;
+            keys[partner] = a;
+          }
+        }
+      }
+    }
+  }
+
+#pragma unroll
+  for (int k_idx = 0; k_idx < TopK; ++k_idx) {
+    const uint32_t selected_key = warp_max_u32(keys[0]);
+
+    if (lane == 0) {
+      const int expert =
+          NumExperts - 1 - static_cast<int>(selected_key & 0x1ffu);
+      const int out_idx = row * TopK + k_idx;
+      topk_ids[out_idx] = expert;
+      topk_weights[out_idx] =
+          sanitize_logit(to_float(gating_output[row * NumExperts + expert]));
+    }
+
+    if (keys[0] == selected_key) {
+#pragma unroll
+      for (int i = 0; i < TopK - 1; ++i) {
+        keys[i] = keys[i + 1];
+      }
+      keys[TopK - 1] = 0;
+    }
+  }
+
+  if (lane == 0) {
+    const float selected_max = topk_weights[row * TopK];
+    const bool finite_max = selected_max > kMaskedLogit;
+    float selected_sum = 0.0f;
+#pragma unroll
+    for (int k_idx = 0; k_idx < TopK; ++k_idx) {
+      const int out_idx = row * TopK + k_idx;
+      const float logit = topk_weights[out_idx];
+      const float value = finite_max && logit > kMaskedLogit
+          ? __expf(logit - selected_max)
+          : 0.0f;
+      topk_weights[out_idx] = value;
+      selected_sum += value;
+    }
+    const float inv_selected_sum =
+        selected_sum > 0.0f ? 1.0f / selected_sum : 0.0f;
+#pragma unroll
+    for (int k_idx = 0; k_idx < TopK; ++k_idx) {
+      const int out_idx = row * TopK + k_idx;
+      topk_weights[out_idx] *= inv_selected_sum;
+    }
   }
 }
 
@@ -1092,11 +1220,25 @@ void launch_topk(ffi::TensorView topk_weights, ffi::TensorView topk_ids,
           << musaGetErrorString(err);
       return;
     }
+    if (num_fused_shared_experts == 1 && num_experts == 513 && topk == 11 &&
+        renormalize && !has_correction_bias && moe_softcapping <= 0.0f) {
+      constexpr int values_per_thread = 16;
+      const int blocks = (num_tokens + kWarpsPerCta - 1) / kWarpsPerCta;
+      topk_softmax_no_bias_renorm_warp_combined_shared1_kernel_fixed_k<
+          T, 512, values_per_thread, 10>
+          <<<blocks, kWarpsPerCta * kWarpSize, 0, stream>>>(
+              input_ptr, weights_ptr, ids_ptr, num_tokens);
+      const musaError_t err = musaGetLastError();
+      TVM_FFI_ICHECK_EQ(err, musaSuccess)
+          << "MUSA fused-shared topk kernel failed: "
+          << musaGetErrorString(err);
+      return;
+    }
   }
 
   TVM_FFI_ICHECK_EQ(num_fused_shared_experts, 0)
-      << "Fused shared top-k currently supports only softmax-renorm "
-         "E=256, topk=8, shared=1.";
+      << "Fused shared top-k currently supports softmax-renorm "
+         "(E=256, topk=8) and (E=512, topk=10) with one shared expert.";
 
   if (num_experts == 128) {
     constexpr int values_per_thread = 4;
@@ -1179,6 +1321,20 @@ void launch_topk(ffi::TensorView topk_weights, ffi::TensorView topk_ids,
           topk_softmax_no_bias_warp_kernel_fixed_k<T, 512, values_per_thread, 8>
               <<<blocks, kWarpsPerCta * kWarpSize, 0, stream>>>(
                   input_ptr, weights_ptr, ids_ptr, num_tokens, renormalize);
+        }
+      } else if (topk == 10 && renormalize && !has_correction_bias &&
+                 moe_softcapping <= 0.0f) {
+        // Qwen3.8-Flash-Next uses E=512, top-k=10 without bias or softcap.
+        // Keep the specialization fail-closed for every other routing mode.
+        if constexpr (std::is_same_v<T, __mt_bfloat16>) {
+          topk_softmax_bf16_e512_no_bias_renorm_packed_key_kernel<10>
+              <<<blocks, kWarpsPerCta * kWarpSize, 0, stream>>>(
+                  input_ptr, weights_ptr, ids_ptr, num_tokens);
+        } else {
+          topk_softmax_no_bias_renorm_warp_kernel_fixed_k<
+              T, 512, values_per_thread, 10>
+              <<<blocks, kWarpsPerCta * kWarpSize, 0, stream>>>(
+                  input_ptr, weights_ptr, ids_ptr, num_tokens);
         }
       } else {
         topk_softmax_warp_kernel<T, 512, values_per_thread>
@@ -1309,9 +1465,11 @@ void check_topk_inputs(ffi::TensorView topk_weights, ffi::TensorView topk_ids,
   }
   if (!has_shared_experts && num_fused_shared_experts > 0) {
     TVM_FFI_ICHECK_EQ(num_fused_shared_experts, 1);
-    TVM_FFI_ICHECK_EQ(gating_output.size(1), 257);
-    TVM_FFI_ICHECK_EQ(routed_topk, 8);
-    TVM_FFI_ICHECK_EQ(topk_weights.size(1), 9);
+    const int combined_experts = static_cast<int>(gating_output.size(1));
+    TVM_FFI_ICHECK(
+        (combined_experts == 257 && routed_topk == 8) ||
+        (combined_experts == 513 && routed_topk == 10));
+    TVM_FFI_ICHECK_EQ(topk_weights.size(1), routed_topk + 1);
   }
 }
 

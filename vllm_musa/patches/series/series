@@ -93,6 +93,7 @@
 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch
 01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch
 01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch
+01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch
 01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch
 01-components/vllm/model_executor/layers/fused_moe/routed_experts.py.patch
 01-components/vllm/model_executor/layers/fused_moe/router/gate_linear.py.patch
@@ -195,7 +196,7 @@
 02-models/vllm/tokenizers/registry.py.patch
 02-models/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
 
-# 99-upstream: upstream backports and dependent MUSA follow-ups
+# 99-upstream: upstream cherry-picks (see upgrade-plan on pin bumps)
 99-upstream/pp-shared-indexer-topk.patch
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/deepencoder-log2e-constexpr.patch

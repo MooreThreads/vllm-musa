@@ -159,10 +159,10 @@ class MusaRMSNormGated(RMSNormGated):
             and self.bias is None
             and (self.group_size is None or self.group_size == x.shape[-1])
             and self.norm_before_gate
-            and self.activation in ("silu", "swish")
+            and self.activation in ("silu", "swish", "sigmoid")
             and x.dtype in (torch.float16, torch.bfloat16)
-            and x.is_contiguous()
-            and z.is_contiguous()
+            and x.stride(-1) == 1
+            and z.stride(-1) == 1
         ):
             try:
                 from vllm_musa.jit_kernel.tilelang.layernorm_gated import rms_norm_gated
@@ -176,7 +176,7 @@ class MusaRMSNormGated(RMSNormGated):
                     group_size=None,
                     norm_before_gate=True,
                     is_rms_norm=True,
-                    activation="silu",
+                    activation=self.activation,
                 )
             except Exception:
                 pass

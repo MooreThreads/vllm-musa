@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, IntFlag
 
 
 class ModelFamily(str, Enum):
@@ -13,6 +13,7 @@ class ModelFamily(str, Enum):
     QWEN2 = "qwen2"
     QWEN3 = "qwen3"
     QWEN35_36 = "qwen3.5_3.6"
+    QWEN4_EXP = "qwen4_exp"
 
 
 class ModelRole(str, Enum):
@@ -67,6 +68,8 @@ class OptimizationFeature(str, Enum):
     QWEN_LEGACY_GUMBEL = "qwen.legacy_gumbel"
     QWEN_V2_GUMBEL = "qwen.v2_gumbel"
     QWEN_TP4_SHARDED_GUMBEL = "qwen.tp4_sharded_gumbel"
+    QWEN4_EXP_FP8_BLOCK_MOE_GEMV = "qwen4_exp.fp8_block_moe_gemv"
+    QWEN4_EXP_DEEPGEMM_PREFILL = "qwen4_exp.deepgemm_prefill"
     QWEN35_SHARED_EXPERT_FOLD = "qwen3.5_3.6.shared_expert_fold"
     QWEN35_INTERLEAVED_MROPE_QK = "qwen3.5_3.6.interleaved_mrope_qk"
     QWEN35_VISION_ROTARY_BF16 = "qwen3.5_3.6.vision_rotary_bf16"
@@ -84,6 +87,13 @@ class OptimizationFeature(str, Enum):
     SPARSE_MLA_SHARD_Q = "sparse_mla.shard_q"
     SPARSE_MLA_QKV_A_ROW_SPLIT = "sparse_mla.qkv_a_row_split"
     PADDLEOCR_VL_ROTARY = "paddleocr_vl.rotary"
+
+
+class FusedMoEOptimizationFeature(IntFlag):
+    """Graph-static feature bits carried through the MUSA fused-MoE op."""
+
+    QWEN4_FP8_BLOCK_MOE_GEMV = 1 << 0
+    QWEN4_DEEPGEMM_PREFILL = 1 << 1
 
 
 @dataclass(frozen=True, slots=True)

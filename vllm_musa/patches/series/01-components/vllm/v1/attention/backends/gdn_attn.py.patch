@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/gdn_attn.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/gdn_attn.py.patch
 ---
- vllm/v1/attention/backends/gdn_attn.py | 45 ++++++++++++++++++--------
- 1 file changed, 32 insertions(+), 13 deletions(-)
+ vllm/v1/attention/backends/gdn_attn.py | 84 ++++++++++++++++++++------
+ 1 file changed, 64 insertions(+), 20 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/gdn_attn.py b/vllm/v1/attention/backends/gdn_attn.py
-index 08369adcb1..0eb22520a0 100644
+index 08369adcb1..24234df206 100644
 --- a/vllm/v1/attention/backends/gdn_attn.py
 +++ b/vllm/v1/attention/backends/gdn_attn.py
 @@ -60,6 +60,9 @@ class GDNAttentionMetadata:
@@ -22,21 +22,61 @@ index 08369adcb1..0eb22520a0 100644
  
      spec_state_indices_tensor: torch.Tensor | None = None  # shape: [batch, num_spec]
      non_spec_state_indices_tensor: torch.Tensor | None = (
-@@ -409,7 +412,12 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
-                     query_lens,
-                     output_size=query_start_loc_cpu[-1].item(),
-                 )
+@@ -404,15 +407,45 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
+                 non_spec_query_start_loc = None
+                 non_spec_query_start_loc_cpu = None
+             else:
+-                spec_token_masks = torch.repeat_interleave(
+-                    spec_sequence_masks,
+-                    query_lens,
+-                    output_size=query_start_loc_cpu[-1].item(),
+-                )
 -                index = torch.argsort(spec_token_masks, stable=True)
-+                sort_key = (
-+                    spec_token_masks.to(torch.int32)
-+                    if spec_token_masks.device.type == "musa"
-+                    else spec_token_masks
-+                )
-+                index = torch.argsort(sort_key, stable=True)
                  num_non_spec_tokens = num_prefill_tokens + num_decode_tokens
-                 non_spec_token_indx = index[:num_non_spec_tokens]
-                 spec_token_indx = index[num_non_spec_tokens:]
-@@ -582,20 +590,30 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
+-                non_spec_token_indx = index[:num_non_spec_tokens]
+-                spec_token_indx = index[num_non_spec_tokens:]
++                if query_start_loc.device.type == "musa":
++                    # MUSA's MUDNN argsort can stall for large mixed batches.
++                    # The scheduler normally emits non-spec sequences before
++                    # spec sequences, so slice one arange instead of sorting.
++                    spec_seq_pos = torch.nonzero(
++                        spec_sequence_masks_cpu, as_tuple=True
++                    )[0]
++                    already_partitioned = (
++                        spec_seq_pos.numel() == 0
++                        or spec_sequence_masks_cpu[spec_seq_pos[0].item() :]
++                        .all()
++                        .item()
++                    )
++                    if already_partitioned:
++                        token_indices = torch.arange(
++                            query_start_loc_cpu[-1].item(),
++                            dtype=torch.int64,
++                            device=query_start_loc.device,
++                        )
++                        non_spec_token_indx = token_indices[:num_non_spec_tokens]
++                        spec_token_indx = token_indices[num_non_spec_tokens:]
++                    else:
++                        spec_token_masks = torch.repeat_interleave(
++                            spec_sequence_masks,
++                            query_lens,
++                            output_size=query_start_loc_cpu[-1].item(),
++                        )
++                        non_spec_token_indx = torch.where(~spec_token_masks)[0]
++                        spec_token_indx = torch.where(spec_token_masks)[0]
++                else:
++                    spec_token_masks = torch.repeat_interleave(
++                        spec_sequence_masks,
++                        query_lens,
++                        output_size=query_start_loc_cpu[-1].item(),
++                    )
++                    index = torch.argsort(spec_token_masks, stable=True)
++                    non_spec_token_indx = index[:num_non_spec_tokens]
++                    spec_token_indx = index[num_non_spec_tokens:]
+ 
+                 spec_state_indices_tensor = block_table_tensor[
+                     spec_sequence_masks_cpu, : self.num_spec + 1
+@@ -582,20 +615,30 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
              num_accepted_tokens[num_spec_decodes:].fill_(1)
  
          if self._stage_decode(num_prefills, num_decodes, num_spec_decodes):
@@ -79,7 +119,7 @@ index 08369adcb1..0eb22520a0 100644
  
          attn_metadata = GDNAttentionMetadata(
              num_prefills=num_prefills,
-@@ -615,6 +633,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
+@@ -615,6 +658,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
              aiter_prefill_metadata=aiter_prefill_metadata,
              spec_query_start_loc=spec_query_start_loc,
              non_spec_query_start_loc=non_spec_query_start_loc,
