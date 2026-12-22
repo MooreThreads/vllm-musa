@@ -62,7 +62,7 @@ def test_mate_provider_tuple_and_backend_aux_contract(monkeypatch) -> None:
             return self
 
         def new_empty(self, size):
-            return Tensor((size,))
+            return Tensor(tuple(size) if isinstance(size, tuple) else (size,))
 
     adapter = SOURCE.parents[2] / "ops/sparse_mla_mate.py"
     node = _function(adapter, "sparse_mla_fwd_bf16")
@@ -124,7 +124,7 @@ def test_mate_provider_tuple_and_backend_aux_contract(monkeypatch) -> None:
         if out is not None:
             out.copy_.assert_called_once_with(output)
         assert actual_max is actual_lse
-        assert actual_max.shape == (0,)
+        assert actual_max.shape == (0, output.shape[1])
         assert actual_max.dtype == output.dtype
         assert actual_max.device == output.device
 
