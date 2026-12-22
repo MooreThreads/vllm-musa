@@ -5,9 +5,13 @@ Subject: [PATCH] [Bugfix][DSA] Stage ShardQ indexer indices in fresh host
  memory each step (#66052)
 
 Backport to v0.32 of https://github.com/vllm-project/vllm/pull/66052.
-Keep the v0.32 CpuGpuBuffer upload path. Allocate fresh buffers for
-asynchronous compressed ShardQ prefills so the next step cannot overwrite
-indices or query offsets still being copied to the device.
+Upstream author: AMD-yanfeiwang <yanfei.wang@amd.com>
+
+Allocate fresh buffers for each asynchronous compressed ShardQ prefill
+so the next step cannot overwrite indices or query offsets in flight.
+Keep the v0.32 CpuGpuBuffer upload path instead of introducing the
+upstream upload_shardq_indices() helper.
+The following authorship and sign-offs are from the original commit:
 
 Signed-off-by: AMD-yanfeiwang <yanfei.wang@amd.com>
 Signed-off-by: Yanfei Wang <yanfei.wang@amd.com>

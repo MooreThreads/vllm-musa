@@ -5,8 +5,13 @@ Subject: [PATCH] [ROCm][DSv4] Score the sparse-indexer prefill on ShardQ token
  slices (#70007)
 
 Backport to v0.32 of https://github.com/vllm-project/vllm/pull/70007.
-Port the local query projection to the v0.32 fused indexer path.
-Keep the compressor on all rows and leave enablement to the backend.
+Upstream author: pei.zhang <pei.zhang@amd.com>
+
+Project only this rank's indexer queries in the v0.32 fused path.
+Keep the compressor and attention on all rows.
+Omit the ROCm model hooks and attention backend changes. The MUSA
+backend enables the indexer optimization separately.
+The following authorship and sign-offs are from the original commit:
 
 Signed-off-by: pei.zhang <pei.zhang@amd.com>
 Co-authored-by: Cursor <cursoragent@cursor.com>
