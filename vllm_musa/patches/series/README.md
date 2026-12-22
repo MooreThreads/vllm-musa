@@ -1,6 +1,6 @@
 # vLLM v0.36.0rc1 build-time patch series
 
-Currently **154 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **155 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`89a179d9749db0b58f34f7e2fc4e230d5a7051de`,
 release `v0.36.0rc1`). Build-time source patches are separate from the runtime
@@ -19,17 +19,16 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (55 single-file patches): shared operator and subsystem
+- `01-components/` (56 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (40 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (3 entries): `no-repeat-ngram-logits-processor.patch`,
-  `index-cache-dsv4.patch`, and `mhc-prenorm-warmup.patch`. The latter two
-  adapt upstream functionality to the MUSA attention/kernel contracts. On a
-  pin bump, compare local edits with the upstream implementation before
-  retiring a backport marked `review` by `upgrade-plan`.
+- `99-upstream/` (2 entries): `no-repeat-ngram-logits-processor.patch` and
+  `index-cache-dsv4.patch`. The latter adapts IndexCache to the MUSA attention
+  path. On a pin bump, compare local edits with the upstream implementation
+  before retiring a backport marked `review` by `upgrade-plan`.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
@@ -110,6 +109,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/kernels/linear/fp8/block_base.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/kernels/linear/fp8/block_base.py` |
 | `01-components/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py` |
 | `01-components/vllm/model_executor/kernels/mhc/tilelang.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/kernels/mhc/tilelang.py` |
+| `01-components/vllm/model_executor/kernels/mhc/warmup.py.patch` | `01-components` | Match MATE prenorm GEMM warmup: `splits == 1` requires `(M, N)` and `(M,)`; keep until the unpatched warmup and MATE agree for both single and multiple splits. |
 | `01-components/vllm/model_executor/layers/attention/attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/attention/attention.py` |
 | `01-components/vllm/model_executor/layers/attention/mla_attention.py.patch` | `01-components` | Pack sparse MLA K and V projection weights once at load time. |
 | `01-components/vllm/model_executor/layers/fused_moe/activation.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/activation.py` |
@@ -196,4 +196,3 @@ commits directly), then verify with
 | `02-models/vllm/tokenizers/registry.py.patch` | `02-models` | MUSA source adaptation for `vllm/tokenizers/registry.py` |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation; DBO/ubatching falls back to the full indexer |
-| `99-upstream/mhc-prenorm-warmup.patch` | `99-upstream` | MUSA shape adaptation for the upstream MHC prenorm GEMM warmup contract (`splits == 1` uses 2D outputs) |

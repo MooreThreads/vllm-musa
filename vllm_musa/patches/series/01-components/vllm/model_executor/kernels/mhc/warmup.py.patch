@@ -3,7 +3,7 @@ From: musa <musa@local>
 Date: Fri, 18 Dec 2026 16:12:01 +0800
 Subject: [PATCH] MUSA: adapt MHC prenorm GEMM warmup shapes
 
-Musa-Series: 99-upstream/mhc-prenorm-warmup.patch
+Musa-Series: 01-components/vllm/model_executor/kernels/mhc/warmup.py.patch
 ---
  vllm/model_executor/kernels/mhc/warmup.py | 8 ++++++--
  1 file changed, 6 insertions(+), 2 deletions(-)

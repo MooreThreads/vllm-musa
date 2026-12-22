@@ -73,6 +73,7 @@
 01-components/vllm/model_executor/kernels/linear/fp8/block_base.py.patch
 01-components/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py.patch
 01-components/vllm/model_executor/kernels/mhc/tilelang.py.patch
+01-components/vllm/model_executor/kernels/mhc/warmup.py.patch
 01-components/vllm/model_executor/layers/attention/attention.py.patch
 01-components/vllm/model_executor/layers/attention/mla_attention.py.patch
 01-components/vllm/model_executor/layers/fused_moe/activation.py.patch
@@ -163,4 +164,3 @@
 # 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/index-cache-dsv4.patch
-99-upstream/mhc-prenorm-warmup.patch
