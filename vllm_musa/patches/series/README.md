@@ -1,9 +1,9 @@
-# vLLM v0.36.0rc0 build-time patch series
+# vLLM v0.36.0rc1 build-time patch series
 
 Currently **154 patches** (+ **3 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
-`VLLM_COMMIT` in `third_party/PINS` (`86057816a993ee69884bd171e6dc5def9497b5ac`,
-release `v0.36.0rc0`). Build-time source patches are separate from the runtime
+`VLLM_COMMIT` in `third_party/PINS` (`89a179d9749db0b58f34f7e2fc4e230d5a7051de`,
+release `v0.36.0rc1`). Build-time source patches are separate from the runtime
 registrations in `vllm_musa/patches/`.
 
 ## Four-tier 1:1 file-mapped layout

@@ -3,8 +3,8 @@
 # bump edits ONE place and the generation base can never desync from the build
 # base. KEY=VALUE only, so the build and the Makefile need no parser dependency.
 # Human-readable release label plus the immutable source commit used by builds.
-VLLM_TAG=v0.36.0rc0
-VLLM_COMMIT=86057816a993ee69884bd171e6dc5def9497b5ac
+VLLM_TAG=v0.36.0rc1
+VLLM_COMMIT=89a179d9749db0b58f34f7e2fc4e230d5a7051de
 # FlashInfer is intentionally DECOUPLED from upstream vLLM's choice. This is the
 # validated sampling/norm source revision; bump it consciously, not in lockstep
 # with VLLM_TAG/VLLM_COMMIT.

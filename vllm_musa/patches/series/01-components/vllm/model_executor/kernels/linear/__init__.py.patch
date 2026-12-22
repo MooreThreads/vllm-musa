@@ -9,10 +9,10 @@ Musa-Series: 01-components/vllm/model_executor/kernels/linear/__init__.py.patch
  1 file changed, 56 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/model_executor/kernels/linear/__init__.py b/vllm/model_executor/kernels/linear/__init__.py
-index c2d2e66a5e..0f1096acee 100644
+index d7677d8fac..91733f0d0a 100644
 --- a/vllm/model_executor/kernels/linear/__init__.py
 +++ b/vllm/model_executor/kernels/linear/__init__.py
-@@ -435,7 +435,13 @@ def _filter_kernels_by_backend(
+@@ -438,7 +438,13 @@ def _filter_kernels_by_backend(
  ) -> list[type]:
      """Prefer matching kernels, falling back to auto by layer type."""
      backend_kernels = _LINEAR_BACKEND_KERNEL_MAP.get(backend, set())
@@ -27,7 +27,7 @@ index c2d2e66a5e..0f1096acee 100644
      if not filtered:
          logger.warning_once(
              "--linear-backend=%s has no kernel for this linear layer type; "
-@@ -840,7 +846,46 @@ def choose_scaled_mm_linear_kernel(
+@@ -844,7 +850,46 @@ def choose_scaled_mm_linear_kernel(
              scope="global",
          )
  
@@ -75,7 +75,7 @@ index c2d2e66a5e..0f1096acee 100644
  
      # Apply --linear-backend filtering when set.
      platform_kernels = _resolve_backend_kernels(
-@@ -1055,7 +1100,15 @@ def choose_mp_linear_kernel(
+@@ -1059,7 +1104,15 @@ def choose_mp_linear_kernel(
          if _cc is not None:
              compute_capability = _cc[0] * 10 + _cc[1]
  

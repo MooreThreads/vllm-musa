@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/v1/worker/gpu_worker.py.patch
  1 file changed, 106 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index e3544e3e09..8a18b0420a 100644
+index 7879d2271a..6ac5b952c3 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -5,6 +5,7 @@
@@ -20,7 +20,7 @@ index e3544e3e09..8a18b0420a 100644
  import time
  from collections.abc import Iterable
  from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
-@@ -155,6 +156,88 @@ from .utils import request_memory
+@@ -159,6 +160,88 @@ from .utils import request_memory
  logger = init_logger(__name__)
  
  
@@ -109,7 +109,7 @@ index e3544e3e09..8a18b0420a 100644
  def _bound_model_loader(model_runner: "GPUModelRunner") -> BaseModelLoader | None:
      """The loader that loaded the runner's model, if it recorded itself."""
      return get_bound_model_loader(getattr(model_runner, "model", None))
-@@ -451,6 +534,8 @@ class Worker(WorkerBase):
+@@ -455,6 +538,8 @@ class Worker(WorkerBase):
          """Limit CUDA/ROCm allocator splitting, restoring settings on exit."""
          if (
              not current_platform.is_cuda_alike()
@@ -118,7 +118,7 @@ index e3544e3e09..8a18b0420a 100644
              or torch.cuda.memory.get_allocator_backend() != "native"
          ):
              yield
-@@ -477,7 +562,7 @@ class Worker(WorkerBase):
+@@ -481,7 +566,7 @@ class Worker(WorkerBase):
  
      @instrument(span_name="Init device")
      def init_device(self):
@@ -127,7 +127,7 @@ index e3544e3e09..8a18b0420a 100644
              # This env var set by Ray causes exceptions with graph building.
              os.environ.pop("NCCL_ASYNC_ERROR_HANDLING", None)
              parallel_config = self.parallel_config
-@@ -884,6 +969,23 @@ class Worker(WorkerBase):
+@@ -888,6 +973,23 @@ class Worker(WorkerBase):
              - profile_result.non_kv_cache_memory
              - cudagraph_memory_estimate
          )
@@ -151,7 +151,7 @@ index e3544e3e09..8a18b0420a 100644
  
          unrequested_memory = self.init_snapshot.free_memory - self.requested_memory
          logger.debug(
-@@ -1196,8 +1298,9 @@ class Worker(WorkerBase):
+@@ -1201,8 +1303,9 @@ class Worker(WorkerBase):
  
          cuda_graph_memory_bytes = 0
          if not self.model_config.enforce_eager:

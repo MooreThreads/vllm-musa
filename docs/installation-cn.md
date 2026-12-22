@@ -7,7 +7,7 @@
 
 - x86_64 Linux、CPython 3.12（固定版本的 MUSA wheel 针对这一组合发布）。
 - 配备兼容 MUSA 驱动和工具包的摩尔线程（Moore Threads）GPU。
-- 本分支的 vLLM `0.36.0rc0` 候选版本及配套 PyTorch/MUSA wheel。
+- 本分支的 vLLM `0.36.0rc1` 候选版本及配套 PyTorch/MUSA wheel。
 
 MUSA 构建使用 `requirements/musa_private.txt` 固定的 PyTorch 与 torch_musa
 `2.13.0.post1+musa5.2.0`，不能替换成上游 CPU CI 使用的 wheel。

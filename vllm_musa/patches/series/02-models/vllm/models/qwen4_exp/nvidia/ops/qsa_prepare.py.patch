@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py.patch
  1 file changed, 13 insertions(+)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py
-index 315beb7d09..8043dd54f7 100644
+index 1c4264d417..85a5f540ec 100644
 --- a/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py
 @@ -158,6 +158,7 @@ def _qsa_prepare_kernel(

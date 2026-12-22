@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/vllm/v1/worker/gpu/block_table.py.patch
  1 file changed, 10 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/block_table.py b/vllm/v1/worker/gpu/block_table.py
-index 56f4855a61..6627864930 100644
+index 1511c8574d..64d458b65c 100644
 --- a/vllm/v1/worker/gpu/block_table.py
 +++ b/vllm/v1/worker/gpu/block_table.py
 @@ -305,7 +305,7 @@ def _gather_block_tables_kernel(

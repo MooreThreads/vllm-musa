@@ -73,6 +73,7 @@ starlette>=1.0.1
 tiktoken>=0.6.0
 tqdm
 typing_extensions>=4.10
+urllib3>=2.0.0
 watchfiles
 xgrammar==0.2.9
 model-hosting-container-standards >= 0.1.14, < 1.0.0

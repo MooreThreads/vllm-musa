@@ -16,6 +16,19 @@ NVIDIA = ROOT / "third_party/vllm/vllm/models/qwen4_exp/nvidia"
 PREPARE = ROOT / "vllm_musa/kernels/qsa_prepare.py"
 
 
+def test_fused_prepare_excludes_null_and_out_of_range_ring_blocks():
+    mask = next(
+        node.value
+        for node in ast.walk(ast.parse(PREPARE.read_text()))
+        if isinstance(node, ast.Assign)
+        and ast.unparse(node.targets[0]) == "state_block_valid"
+    )
+    predicate = compile(ast.Expression(mask), str(PREPARE), "eval")
+    for block in (-1, 0, 1, 3, 4):
+        inputs = {"state_block": block, "num_state_blocks": 4}
+        assert eval(predicate, inputs) == (0 < block < 4)
+
+
 @pytest.mark.parametrize(
     "musa,cache_dtype,supports_fp8,expected",
     [

@@ -320,7 +320,7 @@ comments in `docker/musa.Dockerfile`.
 ## Installing the wheel outside the image
 
 In the bundled runtime, `vllm --version` reports the `vllm-musa` distribution
-version from `pyproject.toml` (`0.1.36rc0` for this candidate). To check the
+version from `pyproject.toml` (`0.1.36rc1` for this candidate). To check the
 upstream source instead, compare `vllm.__version__` and
 `vllm._version.__commit_id__` with `VLLM_TAG` (without the leading `v`) and
 `VLLM_COMMIT` in `third_party/PINS`. The published `v0.32.0` image does not

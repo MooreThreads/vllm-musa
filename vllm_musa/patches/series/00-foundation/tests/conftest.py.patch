@@ -9,7 +9,7 @@ Musa-Series: 00-foundation/tests/conftest.py.patch
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/tests/conftest.py b/tests/conftest.py
-index 5ada3ae2a9..4e810e66e2 100644
+index 1fea40cbfb..f9d4397c15 100644
 --- a/tests/conftest.py
 +++ b/tests/conftest.py
 @@ -1050,6 +1050,11 @@ def _default_block_size() -> int:

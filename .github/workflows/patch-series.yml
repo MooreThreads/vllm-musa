@@ -208,6 +208,9 @@ jobs:
         env:
           PYTHONPATH: third_party/vllm
           SHARDQ_OFFLINE_CPU: '1'
+          GLOO_SOCKET_IFNAME: lo
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
         run: python -m pytest -v -rs tests/test_sparse_mla_shardq.py
       - name: Check platform, RoPE and attention regressions on CPU
         env:
