@@ -5,8 +5,8 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/indexer_qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/indexer_qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 12 +++++++++++-
- 1 file changed, 11 insertions(+), 1 deletion(-)
+ vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/indexer_qsa.py b/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
 index c8ffa0dbfb..4e1ac9cd86 100644
@@ -50,7 +50,21 @@ index c8ffa0dbfb..4e1ac9cd86 100644
              # Preserve step-0 indices when later MTP steps reuse the buffer.
              if self.skip_topk and out is not None:
                  return out, None
-@@ -409,6 +417,7 @@ class QSAIndexer(nn.Module):
+@@ -342,7 +350,12 @@ class QSAIndexer(nn.Module):
+             )
+         else:
+             # Unfused reference path
+-            from flashinfer.norm import gemma_rmsnorm
++            try:
++                from flashinfer.norm import gemma_rmsnorm
++            except ImportError:
++                if not current_platform.is_musa():
++                    raise
++                from vllm_musa.jit_kernel.csrc.norm import gemma_rmsnorm
+ 
+             q = projected_q.reshape(-1, self.index_n_heads, self.index_head_dim)
+             q = gemma_rmsnorm(
+@@ -409,6 +422,7 @@ class QSAIndexer(nn.Module):
          if self.skip_topk:
              if out is None:
                  raise RuntimeError("QSA top-k reuse requires an output buffer")
@@ -58,7 +72,7 @@ index c8ffa0dbfb..4e1ac9cd86 100644
              return out, main_outputs
  
          if out is None:
-@@ -472,6 +481,7 @@ class QSAIndexer(nn.Module):
+@@ -472,6 +486,7 @@ class QSAIndexer(nn.Module):
              self.token_topk,
              out,
          )
