@@ -10,8 +10,8 @@
 # the whole invocation. It would then route the ordinary public-PyPI deps
 # (torchada, numpy, transformers, ...) at the Moore Threads index, which does not
 # carry torchada and mirrors the rest only at versions that miss the common.txt
-# pins. Names such as torch, mate and apache-tvm-ffi also exist as unrelated
-# projects on public PyPI, so they must resolve from the Moore Threads index
+# pins. Names such as torch and apache-tvm-ffi also exist as unrelated projects
+# on public PyPI, so they must resolve from the Moore Threads index
 # only. Versions below track the MUSA release_5.2.0 Python Wheel guide; the image
 # targets CPython 3.12, the only ABI the torch 2.13 wheels are published for.
 

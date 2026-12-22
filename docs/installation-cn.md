@@ -18,13 +18,10 @@ MUSA 构建使用 `requirements/musa_private.txt` 固定的 PyTorch 与 torch_mu
 
 | 索引 | 提供内容 |
 |---|---|
-| 摩尔线程 | [requirements/musa_private.txt](../requirements/musa_private.txt) 中的 `torch`、`torch_musa`、MATE 及其兼容包、`triton` 等 MUSA wheel |
+| 摩尔线程 | [requirements/musa_private.txt](../requirements/musa_private.txt) 中的 `torch`、`torch_musa`、`triton` 等 MUSA runtime wheel |
 | 公共 PyPI | `torchada`、普通构建/运行依赖以及内置 vLLM 所需的依赖 |
 
-当前分支将 `mate` 和 `mate-mubin` 固定为 `0.2.9`，配套的五个兼容包
-（`flash_attn_3`、`flash_mla`、`deep-gemm`、`flashinfer-python` 和 `sageattention`）
-使用 `0.2.9+musa`。构建镜像时，校验脚本从 MATE 的 wheel 元数据中读取
-`tilelang-musa` 的预期版本。
+当前分支只固定一个 MATE commit。构建镜像时，脚本会从该 checkout 中发现每个 PEP 517 项目，本地构建 core、MUBIN 和全部 wrappers，并从生成 wheel 的 metadata 读取依赖。
 
 请先使用摩尔线程索引和 `--no-deps` 安装 MUSA wheel；否则未固定版本的
 `torch` 可能会解析为公共 CUDA wheel，而不是 MUSA wheel。
@@ -65,9 +62,26 @@ pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
-pip install --index-url "${MUSA_PIP_INDEX_URL}" \
-  --extra-index-url "${PYPI_INDEX_URL}" \
-  -r requirements/musa_private.txt
+
+# 从固定 checkout 构建 MATE core、MUBIN 和全部 wrappers。命令只从最终 wheel
+# metadata 读取依赖，并生成按索引拆分的依赖文件。
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
+  --wheel-requirements /tmp/mate-built-wheel-requirements.txt \
+  --private-requirements requirements/musa_private.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --no-deps --only-binary=:all: -r /tmp/mate-build-private-dependencies.txt
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --no-deps --only-binary=:all: -r /tmp/mate-build-tilelang-dependencies.txt
+python docker/install_mate_dependencies.py \
+  --distribution tilelang-musa \
+  --private-requirements requirements/musa_private.txt \
+  --output /tmp/mate-tilelang-public-dependencies.txt
+python -m pip install --index-url "${PYPI_INDEX_URL}" \
+  -r /tmp/mate-tilelang-public-dependencies.txt \
+  -r /tmp/mate-build-public-dependencies.txt
+python -m pip install --no-index --force-reinstall --no-deps /tmp/mate-wheels/*.whl
 
 export PIP_INDEX_URL="${PYPI_INDEX_URL}"
 pip install . --no-build-isolation -v

@@ -7,6 +7,7 @@ cd "${REPO_ROOT}"
 
 PYTHON_VERSION="${PYTHON_VERSION:-3.12}"
 BASE_IMAGE="${BASE_IMAGE:-ubuntu:22.04}"
+UBUNTU_APT_MIRROR="${UBUNTU_APT_MIRROR:-http://mirrors.aliyun.com/ubuntu}"
 
 if [[ "${PYTHON_VERSION}" != "3.12" ]]; then
     echo "vllm-musa supports only PYTHON_VERSION=3.12 (got ${PYTHON_VERSION})" >&2
@@ -50,6 +51,7 @@ PYTORCH_RELEASE_TAG="$(printf '%s' "${PYTORCH_RELEASE}" | sed 's/[^A-Za-z0-9_.-]
 VLLM_MUSA_COMMIT="$(git rev-parse HEAD)"
 VLLM_MUSA_REF="$(git describe --tags --exact-match 2>/dev/null || git branch --show-current)"
 VLLM_TAG="$(awk -F= '$1 == "VLLM_TAG" {print $2; exit}' third_party/PINS)"
+MATE_COMMIT="$(awk -F= '$1 == "MATE_COMMIT" {print $2; exit}' third_party/PINS)"
 
 MOONCAKE_VERSION="${MOONCAKE_VERSION:-0.3.14}"
 BUILD_VLLM_RS="${BUILD_VLLM_RS:-1}"
@@ -63,6 +65,7 @@ docker build \
     -f docker/musa.Dockerfile \
     -t "${IMAGE_TAG}" \
     --build-arg BASE_IMAGE="${BASE_IMAGE}" \
+    --build-arg UBUNTU_APT_MIRROR="${UBUNTU_APT_MIRROR}" \
     --build-arg PYTHON_VERSION="${PYTHON_VERSION}" \
     --build-arg DEADSNAKES_MIRROR_URL="${DEADSNAKES_MIRROR_URL}" \
     --build-arg DEADSNAKES_GPGKEY_URL="${DEADSNAKES_GPGKEY_URL}" \
@@ -72,6 +75,7 @@ docker build \
     --build-arg PYPI_INDEX_URL="${PYPI_INDEX_URL}" \
     --build-arg VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
     --build-arg MATE_REPOSITORY="${MATE_REPOSITORY}" \
+    --build-arg MATE_COMMIT="${MATE_COMMIT}" \
     --build-arg MUSA_PIP_INDEX_URL="${MUSA_PIP_INDEX_URL}" \
     --build-arg INSTALL_MUSA_STACK="${INSTALL_MUSA_STACK}" \
     --build-arg MUSA_RUNTIME_VERSION="${MUSA_RUNTIME_VERSION}" \

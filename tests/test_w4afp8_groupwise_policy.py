@@ -15,11 +15,15 @@ def test_use_group128(capacity, k, expected):
 
 
 def test_mate_pin_has_been_reviewed_for_masked_group128():
-    pin_file = Path(__file__).resolve().parents[1] / "requirements/musa_private.txt"
-    mate_pins = [
-        line for line in pin_file.read_text().splitlines() if line.startswith("mate==")
-    ]
-    assert mate_pins == ["mate==0.2.9"], (
+    pin_file = Path(__file__).resolve().parents[1] / "third_party/PINS"
+    mate_pins = {
+        line.split("=", 1)[0]: line.split("=", 1)[1]
+        for line in pin_file.read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    }
+    assert mate_pins.get("MATE_COMMIT") == (
+        "d266318599834bb071d2fd629c52150774198fb7"
+    ), (
         "Requalify masked group-128 at K=5120 and 2304 on S5000 with "
         "'python tests/kernels/test_w4afp8_moe.py' before accepting the new MATE pin."
     )

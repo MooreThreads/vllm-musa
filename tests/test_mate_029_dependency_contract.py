@@ -32,24 +32,28 @@ MATE_TILELANG_MODULE = "tilelang"
 
 def _exact_requirements() -> dict[str, str]:
     requirements: dict[str, str] = {}
-    for raw_line in PRIVATE_REQUIREMENTS.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        match = re.fullmatch(r"([^=<>!~\s]+)==([^\s]+)", line)
-        assert match is not None, f"expected an exact private requirement: {line}"
-        distribution, version = match.groups()
-        distribution = distribution.split("[", 1)[0]
-        assert distribution not in requirements, f"duplicate pin: {distribution}"
-        requirements[distribution] = version
+    for requirement_file in (PRIVATE_REQUIREMENTS,):
+        for raw_line in requirement_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = re.fullmatch(r"([^=<>!~\s]+)==([^\s]+)", line)
+            assert match is not None, f"expected an exact requirement: {line}"
+            distribution, version = match.groups()
+            distribution = distribution.split("[", 1)[0]
+            assert distribution not in requirements, f"duplicate pin: {distribution}"
+            requirements[distribution] = version
     return requirements
 
 
 def test_mate_029_cohort_is_exactly_pinned() -> None:
     requirements = _exact_requirements()
 
-    for distribution, (version, _) in MATE_029_COHORT.items():
-        assert requirements.get(distribution) == version
+    assert "mate-mubin" not in requirements
+    assert requirements.get("apache-tvm-ffi") == MATE_029_COHORT["apache-tvm-ffi"][0]
+    pins = (ROOT / "third_party/PINS").read_text(encoding="utf-8")
+    assert "MATE_TAG=" not in pins
+    assert "_discover_projects" in (ROOT / "docker/build_mate_packages.py").read_text()
 
 
 def test_image_verifier_reads_every_version_from_the_requirements() -> None:
@@ -60,10 +64,10 @@ def test_image_verifier_reads_every_version_from_the_requirements() -> None:
 
     for distribution, (version, module) in MATE_029_COHORT.items():
         assert f'"{distribution}"' in verifier, distribution
-        assert f'requirement_prefix("{distribution}")' in verifier, distribution
+        assert "requirement_prefix(distribution)" in verifier
         assert f'"{distribution}"' in exact_gate, distribution
         assert f"{distribution}=={version}" not in verifier, (
-            f"{distribution} version must come from requirements/musa_private.txt"
+            f"{distribution} version must come from the MATE source manifest"
         )
 
     # The Dockerfile only runs the verifier, so cohort changes stay in one file.
@@ -74,7 +78,10 @@ def test_image_verifier_reads_every_version_from_the_requirements() -> None:
 
 def test_tilelang_comes_from_mate() -> None:
     requirements_text = PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
-    assert MATE_PIN in requirements_text.splitlines()
+    source_text = (ROOT / "third_party/PINS").read_text(encoding="utf-8")
+    assert "MATE_TAG=" not in source_text
+    assert MATE_PIN not in requirements_text.splitlines()
+    assert "mate-mubin" not in requirements_text
     assert "tilelang_musa==" not in requirements_text, (
         "tilelang-musa must not be pinned by hand: mate requires it directly"
     )

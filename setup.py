@@ -89,10 +89,13 @@ def _musa_requirements() -> list[str]:
     """
     requirements = _read_requirements("musa_private.txt")
     generated_path = os.environ.get("MATE_WHEEL_REQUIREMENTS_FILE")
-    if generated_path and Path(generated_path).is_file():
+    if generated_path:
+        generated_file = Path(generated_path)
+        if not generated_file.is_file():
+            raise FileNotFoundError(generated_file)
         requirements.extend(
             line.strip()
-            for line in Path(generated_path).read_text().splitlines()
+            for line in generated_file.read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         )
     return list(dict.fromkeys(requirements))

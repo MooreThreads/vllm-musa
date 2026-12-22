@@ -4,19 +4,15 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from email.parser import Parser
 from pathlib import Path
 from zipfile import ZipFile
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 build images
-    import tomli as tomllib
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name, parse_wheel_filename
@@ -29,7 +25,13 @@ if (_REPO_ROOT / "build_utils").is_dir():
 try:
     from build_utils.git_proxy import candidate_commands
 except ModuleNotFoundError:
-    from git_proxy import candidate_commands
+    try:
+        from git_proxy import candidate_commands
+    except ModuleNotFoundError:
+
+        def candidate_commands(command: list[str]) -> list[list[str]]:
+            return [command]
+
 
 _MATE_REPOSITORY = "https://github.com/MooreThreads/mate.git"
 
@@ -110,80 +112,94 @@ def _read_source_version(source_dir: Path) -> str:
     return version
 
 
-def _project_name(project_dir: Path) -> str:
-    pyproject = project_dir / "pyproject.toml"
-    if pyproject.is_file():
-        with pyproject.open("rb") as pyproject_file:
-            metadata = tomllib.load(pyproject_file)
-        name = metadata.get("project", {}).get("name")
-        if isinstance(name, str):
-            return name
-        raise RuntimeError(f"MATE project has no static project name: {pyproject}")
-
-    setup_py = project_dir / "setup.py"
-    tree = ast.parse(setup_py.read_text(encoding="utf-8"), filename=str(setup_py))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if not (isinstance(node.func, ast.Name) and node.func.id == "setup"):
-            continue
-        for keyword in node.keywords:
-            if (
-                keyword.arg == "name"
-                and isinstance(keyword.value, ast.Constant)
-                and isinstance(keyword.value.value, str)
-            ):
-                return keyword.value.value
-    raise RuntimeError(f"MATE setup.py has no static project name: {setup_py}")
-
-
-def _discover_projects(source_dir: Path) -> list[tuple[Path, str]]:
-    """Discover projects using MATE's pyproject.toml or setup.py entrypoints."""
-    project_dirs = {path.parent for path in source_dir.rglob("pyproject.toml")}
-    project_dirs.update(
-        path.parent
-        for path in source_dir.rglob("setup.py")
-        if path.parent not in project_dirs
-    )
-    project_dirs = sorted(
-        project_dirs,
-        key=lambda path: (path != source_dir, str(path)),
-    )
-    projects = [
-        (project_dir, _project_name(project_dir)) for project_dir in project_dirs
-    ]
-    if not projects:
-        raise RuntimeError(
-            f"pinned MATE checkout has no buildable projects: {source_dir}"
+def _discover_projects(source_dir: Path) -> list[Path]:
+    """Discover MATE core, MUBIN, and direct wrapper projects only."""
+    projects = [source_dir, source_dir / "mate-mubin"]
+    wrappers = source_dir / "wrappers"
+    if wrappers.is_dir():
+        projects.extend(
+            sorted(
+                path
+                for path in wrappers.iterdir()
+                if path.is_dir()
+                and (
+                    (path / "pyproject.toml").is_file() or (path / "setup.py").is_file()
+                )
+            )
         )
+    for project_dir in projects:
+        if not (
+            (project_dir / "pyproject.toml").is_file()
+            or (project_dir / "setup.py").is_file()
+        ):
+            raise RuntimeError(f"MATE project has no build entrypoint: {project_dir}")
     return projects
+
+
+def _expected_project_names(source_dir: Path) -> set[str]:
+    names = set()
+    for project_dir in _discover_projects(source_dir):
+        pyproject = project_dir / "pyproject.toml"
+        match = (
+            re.search(
+                r'^name\s*=\s*["\']([^"\']+)["\']',
+                pyproject.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+            if pyproject.is_file()
+            else None
+        )
+        if match:
+            names.add(canonicalize_name(match.group(1)))
+            continue
+        setup_py = project_dir / "setup.py"
+        setup_match = (
+            re.search(
+                r"setup\s*\([^)]*?name\s*=\s*[\"']([^\"']+)[\"']",
+                setup_py.read_text(encoding="utf-8"),
+                re.DOTALL,
+            )
+            if setup_py.is_file()
+            else None
+        )
+        project_name = setup_match.group(1) if setup_match else project_dir.name
+        names.add(canonicalize_name(project_name))
+    return names
 
 
 def _build_packages(
     source_dir: Path, wheel_dir: Path, *, mubin_source_dir: Path | None = None
-) -> None:
+) -> set[str]:
     wheel_dir.mkdir(parents=True, exist_ok=True)
-    for wheel in wheel_dir.glob("*.whl"):
-        wheel.unlink()
+    projects = _discover_projects(source_dir)
     env = os.environ.copy()
     if mubin_source_dir is not None:
         env["MATE_MUBIN_SOURCE_DIR"] = str(mubin_source_dir)
-    for project_dir, name in _discover_projects(source_dir):
-        print(f"Building MATE project {name} from {project_dir}", flush=True)
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "build",
-                "--wheel",
-                "--no-isolation",
-                "--outdir",
-                str(wheel_dir),
-            ],
-            cwd=project_dir,
-            check=True,
-            env=env,
-        )
+    with tempfile.TemporaryDirectory(
+        prefix=f".{wheel_dir.name}.build-", dir=wheel_dir.parent
+    ) as staging:
+        staging_dir = Path(staging)
+        for project_dir in projects:
+            print(f"Building MATE project from {project_dir}", flush=True)
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "build",
+                    "--wheel",
+                    "--no-isolation",
+                    "--outdir",
+                    str(staging_dir),
+                ],
+                cwd=project_dir,
+                check=True,
+                env=env,
+            )
+        _verify_wheels(staging_dir, source_dir)
+        wheel_names = {wheel.name for wheel in staging_dir.glob("*.whl")}
+        for wheel in staging_dir.glob("*.whl"):
+            shutil.copy2(wheel, wheel_dir / wheel.name)
+    return wheel_names
 
 
 def _wheel_metadata(wheel: Path):
@@ -196,11 +212,19 @@ def _wheel_metadata(wheel: Path):
         return Parser().parsestr(archive.read(metadata_files[0]).decode("utf-8"))
 
 
-def _read_wheel_dependencies(wheel_dir: Path) -> list[str]:
+def _read_wheel_dependencies(
+    wheel_dir: Path, wheel_names: set[str] | None = None
+) -> list[str]:
     dependencies: list[str] = []
-    for wheel in sorted(wheel_dir.glob("*.whl")):
+    for wheel in _wheel_paths(wheel_dir, wheel_names):
         dependencies.extend(_wheel_metadata(wheel).get_all("Requires-Dist", []))
     return list(dict.fromkeys(dependencies))
+
+
+def _wheel_paths(wheel_dir: Path, wheel_names: set[str] | None = None) -> list[Path]:
+    if wheel_names is None:
+        return sorted(wheel_dir.glob("*.whl"))
+    return sorted(wheel_dir / name for name in wheel_names)
 
 
 def _requirement_name(requirement: str) -> str:
@@ -223,17 +247,21 @@ def _pinned_names(path: Path) -> set[str]:
 
 
 def _write_dependency_requirements(
-    wheel_dir: Path, output: Path, private_requirements: Path | None = None
+    wheel_dir: Path,
+    output: Path,
+    private_requirements: Path | None = None,
+    wheel_names: set[str] | None = None,
 ) -> None:
     """Write dependencies from final wheel metadata, excluding local wheels."""
     local_names = set()
-    for wheel in wheel_dir.glob("*.whl"):
+    wheels = _wheel_paths(wheel_dir, wheel_names)
+    for wheel in wheels:
         name, _, _, _ = parse_wheel_filename(wheel.name)
         local_names.add(canonicalize_name(str(name)))
 
     dependencies = [
         dependency
-        for dependency in _read_wheel_dependencies(wheel_dir)
+        for dependency in _read_wheel_dependencies(wheel_dir, wheel_names)
         if _requirement_name(dependency) not in local_names
     ]
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -279,9 +307,11 @@ def _write_dependency_requirements(
     )
 
 
-def _write_wheel_requirements(wheel_dir: Path, output: Path) -> None:
+def _write_wheel_requirements(
+    wheel_dir: Path, output: Path, wheel_names: set[str] | None = None
+) -> None:
     records = []
-    for wheel in sorted(wheel_dir.glob("*.whl")):
+    for wheel in _wheel_paths(wheel_dir, wheel_names):
         name, version, _, _ = parse_wheel_filename(wheel.name)
         records.append((canonicalize_name(str(name)), str(version)))
     if not records:
@@ -293,11 +323,13 @@ def _write_wheel_requirements(wheel_dir: Path, output: Path) -> None:
     )
 
 
-def _verify_wheels(wheel_dir: Path, source_dir: Path) -> None:
-    expected_names = {
-        canonicalize_name(name) for _, name in _discover_projects(source_dir)
-    }
-    wheels = sorted(wheel_dir.glob("*.whl"))
+def _verify_wheels(
+    wheel_dir: Path, source_dir: Path, wheel_names: set[str] | None = None
+) -> None:
+    expected_names = _expected_project_names(source_dir)
+    version_file = source_dir / "version.txt"
+    mate_version = _read_source_version(source_dir) if version_file.is_file() else None
+    wheels = _wheel_paths(wheel_dir, wheel_names)
     actual = {}
     for wheel in wheels:
         name, version, _, _ = parse_wheel_filename(wheel.name)
@@ -310,6 +342,19 @@ def _verify_wheels(wheel_dir: Path, source_dir: Path) -> None:
             f"MATE project wheel set drifted: expected {sorted(expected_names)}, "
             f"got {sorted(actual)}"
         )
+    if mate_version is not None:
+        valid_versions = {mate_version, f"{mate_version}+musa"}
+        invalid = {
+            name: version
+            for name, version in actual.items()
+            if version not in valid_versions
+        }
+        if invalid:
+            raise RuntimeError(
+                "MATE wheel versions drifted: expected one of "
+                f"{sorted(valid_versions)}, "
+                f"got {invalid}"
+            )
 
 
 def main() -> None:
@@ -332,21 +377,22 @@ def main() -> None:
         raise RuntimeError(f"MATE_COMMIT must be a 40-character SHA, got {commit!r}")
     _materialize_source(args.source_dir, args.repository, commit)
     source_version = _read_source_version(args.source_dir)
-    _build_packages(
+    built_wheels = _build_packages(
         args.source_dir, args.wheel_dir, mubin_source_dir=args.mubin_source_dir
     )
-    _verify_wheels(args.wheel_dir, args.source_dir)
+    _verify_wheels(args.wheel_dir, args.source_dir, built_wheels)
     _write_dependency_requirements(
         args.wheel_dir,
         args.requirements,
         args.private_requirements,
+        built_wheels,
     )
     if args.wheel_requirements:
-        _write_wheel_requirements(args.wheel_dir, args.wheel_requirements)
+        _write_wheel_requirements(args.wheel_dir, args.wheel_requirements, built_wheels)
     print(
         f"PASS MATE source build commit={commit} source_version={source_version} "
         "wheels="
-        + ", ".join(wheel.name for wheel in sorted(args.wheel_dir.glob("*.whl")))
+        + ", ".join(wheel.name for wheel in _wheel_paths(args.wheel_dir, built_wheels))
     )
 
 

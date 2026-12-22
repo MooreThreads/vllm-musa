@@ -182,6 +182,7 @@ under `/vllm-workspace`.
 | Variable | Default | Purpose |
 |---|---|---|
 | `BASE_IMAGE` | `ubuntu:22.04` | Base image. Point at a local/mirror image if Docker Hub is unreachable, or an `mthreads/musa:*-devel` image to reuse its runtime. |
+| `UBUNTU_APT_MIRROR` | `http://mirrors.aliyun.com/ubuntu` | Ubuntu archive and security mirror used by the bootstrap apt transaction. HTTP is intentional because a minimal base image may not have `ca-certificates` yet. Override with an HTTPS or internal mirror when its CA is already trusted. |
 | `PYTHON_VERSION` | `3.12` | System Python version. Only `3.12` is accepted: the torch wheels pinned in `requirements/musa_private.txt` are published for cp312 on x86_64 only. |
 | `DEADSNAKES_MIRROR_URL` | empty | Optional apt mirror for the Python 3.12 packages; empty uses `ppa:deadsnakes/ppa`. |
 | `DEADSNAKES_GPGKEY_URL` | empty | Signing key URL; required with `DEADSNAKES_MIRROR_URL`. |
@@ -291,8 +292,8 @@ for the documented container shape and host-runtime prerequisite.
    2. ordinary third-party wheels from `PYPI_INDEX_URL`,
    3. the MUSA wheels' remaining ordinary deps from `PYPI_INDEX_URL`.
 
-   The split keeps names like `torch`/`mate`/`apache-tvm-ffi` resolving from the
-   internal index only, so pip never pulls the unrelated public (CUDA) builds.
+   The split keeps MUSA-owned names such as `torch` and `torch_musa` on the
+   internal index, so pip never pulls unrelated public CUDA builds.
 5. **mate_packages** — checks out the immutable `MATE_COMMIT` from
    `third_party/PINS`, builds the core, `mate-mubin`, and every wrapper discovered in the checkout,
    then installs their local wheels. It also reads the complete pinned MATE metadata,
@@ -368,8 +369,8 @@ python docker/install_mate_dependencies.py \
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
   -r /tmp/mate-tilelang-public-dependencies.txt \
   -r /tmp/mate-build-public-dependencies.txt
-python -m pip install --no-deps /tmp/mate-wheels/*.whl
-python -m pip install --index-url "${PYPI_INDEX_URL}" \
+python -m pip install --no-index --force-reinstall --no-deps /tmp/mate-wheels/*.whl
+python -m pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
   -c requirements/musa_private.txt -c /tmp/mate-built-requirements.txt \

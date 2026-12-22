@@ -2,9 +2,8 @@
 """third_party/PINS is the single source of truth for upstream pins.
 
 Asserts setup.py and Makefile.sync BOTH prefer the immutable vLLM commit from
-`third_party/PINS` (and neither hardcodes it), while retaining the release tag as
-a human-readable label. Pure file parsing + `sed` — no MUSA hardware or heavy
-setup.py import.
+`third_party/PINS` (and neither hardcodes it). Pure file parsing + `sed` — no
+MUSA hardware or heavy setup.py import.
 """
 
 import shutil
@@ -35,8 +34,9 @@ def test_pins_exists_with_required_keys():
     assert pins.get("VLLM_TAG"), pins
     assert pins.get("VLLM_COMMIT"), pins
     assert pins.get("FLASHINFER_COMMIT"), pins
-    for key in ("DEEPSELECT_COMMIT",):
+    for key in ("DEEPSELECT_COMMIT", "MATE_COMMIT"):
         assert len(pins.get(key, "")) == 40, pins
+    assert "MATE_TAG" not in pins, pins
 
 
 def test_pins_is_tracked_not_ignored():
