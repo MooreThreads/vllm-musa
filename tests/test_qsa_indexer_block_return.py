@@ -1,43 +1,65 @@
 import sys
 import types
+from importlib import import_module
+from importlib.machinery import ModuleSpec
 from types import SimpleNamespace
 
 import torch
-import vllm.models.qwen4_exp.nvidia.indexer_qsa as indexer_mod
-import vllm.models.qwen4_exp.nvidia.model  # noqa: F401
-import vllm.models.qwen4_exp.nvidia.qsa as qsa_mod
-from vllm.models.qwen4_exp.nvidia.indexer_qsa import QSAIndexer
-from vllm.models.qwen4_exp.nvidia.ops import qsa as qsa_ops
-from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer as qsa_indexer_ops
+
+
+def _identity_norm(x, _weight, _eps):
+    return x
+
+
+def _stub_flashinfer(monkeypatch):
+    fake_flashinfer = types.ModuleType("flashinfer")
+    fake_flashinfer.__spec__ = ModuleSpec("flashinfer", loader=None, is_package=True)
+    fake_flashinfer.__path__ = []
+    fake_norm_module = types.ModuleType("flashinfer.norm")
+    fake_norm_module.__spec__ = ModuleSpec("flashinfer.norm", loader=None)
+    fake_norm_module.gemma_rmsnorm = _identity_norm
+    fake_flashinfer.norm = fake_norm_module
+    monkeypatch.setitem(sys.modules, "flashinfer", fake_flashinfer)
+    monkeypatch.setitem(sys.modules, "flashinfer.norm", fake_norm_module)
+
+
+def _load_modules():
+    qwen4_exp = import_module("vllm.models.qwen4_exp")
+    _ = qwen4_exp.Qwen4ExpForConditionalGeneration
+    indexer_mod = import_module("vllm.models.qwen4_exp.nvidia.indexer_qsa")
+    qsa_mod = import_module("vllm.models.qwen4_exp.nvidia.qsa")
+    qsa_ops = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa")
+    qsa_indexer_ops = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa_indexer")
+
+    return SimpleNamespace(
+        indexer_mod=indexer_mod,
+        qsa_mod=qsa_mod,
+        qsa_ops=qsa_ops,
+        qsa_indexer_ops=qsa_indexer_ops,
+        QSAIndexer=indexer_mod.QSAIndexer,
+    )
 
 
 def _run_forward(monkeypatch, *, skip_topk: bool):
+    _stub_flashinfer(monkeypatch)
+    mods = _load_modules()
     head_dim = 256
     num_tokens = 2
-
-    def identity_norm(x, _weight, _eps):
-        return x
 
     def fake_compress(raw_keys, *_args, **_kwargs):
         first_positions = torch.zeros((num_tokens, 1), dtype=torch.int32)
         return raw_keys, first_positions
 
-    fake_flashinfer = types.ModuleType("flashinfer")
-    fake_norm_module = types.ModuleType("flashinfer.norm")
-    fake_norm_module.gemma_rmsnorm = identity_norm
-    fake_flashinfer.norm = fake_norm_module
-    monkeypatch.setitem(sys.modules, "flashinfer", fake_flashinfer)
-    monkeypatch.setitem(sys.modules, "flashinfer.norm", fake_norm_module)
-    monkeypatch.setattr(indexer_mod, "apply_qsa_rope", lambda _rotary, _pos, x: x)
-    monkeypatch.setattr(qsa_ops, "qsa_compress_groups_with_ratio", fake_compress)
-    monkeypatch.setattr(qsa_ops, "qsa_store_cache_rows", lambda *_args: None)
+    monkeypatch.setattr(mods.indexer_mod, "apply_qsa_rope", lambda _rotary, _pos, x: x)
+    monkeypatch.setattr(mods.qsa_ops, "qsa_compress_groups_with_ratio", fake_compress)
+    monkeypatch.setattr(mods.qsa_ops, "qsa_store_cache_rows", lambda *_args: None)
 
     def fake_prefill(*args):
         args[-2].fill_(3)
 
-    monkeypatch.setattr(qsa_indexer_ops, "qsa_select_paged_prefill", fake_prefill)
+    monkeypatch.setattr(mods.qsa_indexer_ops, "qsa_select_paged_prefill", fake_prefill)
     monkeypatch.setattr(
-        qsa_indexer_ops, "expand_qsa_block_indices", lambda *_args: None
+        mods.qsa_indexer_ops, "expand_qsa_block_indices", lambda *_args: None
     )
 
     raw_key_cache = SimpleNamespace(
@@ -82,7 +104,9 @@ def _run_forward(monkeypatch, *, skip_topk: bool):
         raw_key_cache=raw_key_cache,
         compressed_key_cache=compressed_key_cache,
         skip_topk=skip_topk,
-        _last_block_indices=None,
+        _last_block_indices=(
+            torch.ones(num_tokens, 1, dtype=torch.int32) if skip_topk else None
+        ),
         packed_output_width=8,
         _metadata=lambda: (raw_metadata, compressed_metadata),
     )
@@ -91,7 +115,7 @@ def _run_forward(monkeypatch, *, skip_topk: bool):
     positions = torch.arange(num_tokens, dtype=torch.int32)
     out = torch.empty(num_tokens, 8, dtype=torch.int32)
 
-    result = QSAIndexer.forward(
+    result = mods.QSAIndexer.forward(
         indexer,
         projected_qk,
         positions,
@@ -101,7 +125,8 @@ def _run_forward(monkeypatch, *, skip_topk: bool):
     return out, result, indexer
 
 
-def test_forward_exposes_current_block_indices(monkeypatch):
+def test_forward_exposes_current_block_indices(monkeypatch, offline_vllm_imports):
+    offline_vllm_imports()
     out, (selected, main_outputs), indexer = _run_forward(monkeypatch, skip_topk=False)
 
     assert selected is out
@@ -111,7 +136,10 @@ def test_forward_exposes_current_block_indices(monkeypatch):
     assert torch.all(indexer._last_block_indices == 3)
 
 
-def test_forward_drops_block_indices_when_reusing_mtp_topk(monkeypatch):
+def test_forward_drops_block_indices_when_reusing_mtp_topk(
+    monkeypatch, offline_vllm_imports
+):
+    offline_vllm_imports()
     out, (selected, main_outputs), indexer = _run_forward(monkeypatch, skip_topk=True)
 
     assert selected is out
@@ -119,7 +147,10 @@ def test_forward_drops_block_indices_when_reusing_mtp_topk(monkeypatch):
     assert indexer._last_block_indices is None
 
 
-def test_run_qsa_forwards_and_releases_block_indices(monkeypatch):
+def test_run_qsa_forwards_and_releases_block_indices(monkeypatch, offline_vllm_imports):
+    offline_vllm_imports()
+    _stub_flashinfer(monkeypatch)
+    mods = _load_modules()
     block_indices = torch.tensor([[0, 1], [2, 3]], dtype=torch.int32)
     selected = torch.empty(2, 8, dtype=torch.int32)
     captured = {}
@@ -157,14 +188,14 @@ def test_run_qsa_forwards_and_releases_block_indices(monkeypatch):
         _max_decode_query_len=1,
     )
     monkeypatch.setattr(
-        qsa_mod,
+        mods.qsa_mod,
         "get_forward_context",
         lambda: SimpleNamespace(
             attn_metadata={"qsa": main_metadata, "qsa-indexer": side_metadata}
         ),
     )
 
-    qsa_mod.Qwen4ExpQSAAttention._run_qsa(
+    mods.qsa_mod.Qwen4ExpQSAAttention._run_qsa(
         attention,
         projected_qk=torch.empty(2, 1),
         positions=torch.zeros(2, dtype=torch.int32),
