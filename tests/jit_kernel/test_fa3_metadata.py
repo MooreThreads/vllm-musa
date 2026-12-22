@@ -35,6 +35,7 @@ def _make_builder(flash_attn):
     builder.headdim = 128
     builder.block_size = 64
     builder.kv_cache_dtype = torch.bfloat16
+    builder.kv_cache_dtype_str = "auto"
     builder.model_config = SimpleNamespace(dtype=torch.bfloat16)
     builder._musa_optimization_contract = qwen_sampler()._musa_optimization_contract
     builder.cache_config = SimpleNamespace(cache_dtype="auto")

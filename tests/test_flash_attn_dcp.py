@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -75,6 +76,44 @@ def _make_metadata(**kwargs) -> FlashAttentionMetadata:
     return FlashAttentionMetadata(**defaults)
 
 
+def _run_forward(impl, metadata, output):
+    tokens = metadata.num_actual_tokens
+    layer = SimpleNamespace(
+        _q_scale=torch.ones((1, 1)),
+        _k_scale=torch.ones((1, 1)),
+        _v_scale=torch.ones((1, 1)),
+    )
+    cache_shape = flash_attn_module.MUSAFlashAttentionBackend.get_kv_cache_shape(
+        num_blocks=2, block_size=16, num_kv_heads=1, head_size=4
+    )
+    return impl.forward(
+        layer,
+        torch.zeros((tokens, 2, 4)),
+        torch.zeros((tokens, 1, 4)),
+        torch.zeros((tokens, 1, 4)),
+        torch.zeros(cache_shape),
+        metadata,
+        output,
+    )
+
+
+@pytest.mark.parametrize(
+    ("window", "causal", "expected"),
+    [(2048, False, [2047, 2047]), (2048, True, [2047, 0]), (None, False, [-1, -1])],
+)
+def test_forward_paged_attention_window(monkeypatch, window, causal, expected):
+    impl = _make_impl(sliding_window=window)
+    impl.dcp_world_size = 1
+    kernel = Mock()
+    monkeypatch.setattr(flash_attn_module, "flash_attn_varlen_func", kernel)
+
+    _run_forward(impl, _make_metadata(causal=causal), torch.zeros((3, 2, 4)))
+
+    kernel.assert_called_once()
+    assert kernel.call_args.kwargs["causal"] is causal
+    assert kernel.call_args.kwargs["window_size"] == expected
+
+
 def test_forward_dispatches_to_dcp_path(monkeypatch):
     impl = _make_impl()
     metadata = _make_metadata(num_actual_tokens=1)
@@ -85,22 +124,8 @@ def test_forward_dispatches_to_dcp_path(monkeypatch):
         args[5].fill_(7)
 
     monkeypatch.setattr(impl, "_forward_with_dcp", fake_forward_with_dcp)
-
-    layer = SimpleNamespace(
-        _q_scale=torch.ones((1, 1)),
-        _k_scale=torch.ones((1, 1)),
-        _v_scale=torch.ones((1, 1)),
-    )
     output = torch.zeros((1, 2, 4))
-    result = impl.forward(
-        layer,
-        torch.zeros((1, 2, 4)),
-        torch.zeros((1, 1, 4)),
-        torch.zeros((1, 1, 4)),
-        torch.zeros((2, 1, 16, 1, 4)),
-        metadata,
-        output,
-    )
+    result = _run_forward(impl, metadata, output)
 
     assert result is output
     assert torch.all(output == 7)

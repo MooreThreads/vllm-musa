@@ -4,6 +4,7 @@ import ast
 import subprocess
 import sys
 import types
+from bisect import bisect_right
 from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -88,17 +89,32 @@ def env(monkeypatch):
     group = NS(world_size=2, is_first_rank=True, is_last_rank=False)
     state = types.ModuleType("vllm.distributed.parallel_state")
     state.get_pp_group = lambda: group
+    state.model_parallel_is_initialized = lambda: True
     distutils = types.ModuleType("vllm.distributed.utils")
     # Mock partition service only; sharing algorithms are actual upstream code.
     distutils.get_pp_indices = lambda total, rank, size: (group.split, total)
     monkeypatch.setitem(sys.modules, state.__name__, state)
     monkeypatch.setitem(sys.modules, distutils.__name__, distutils)
+
+    class Packet(dict):
+        @property
+        def tensors(self):
+            return self
+
     ns = dict(
         torch=NS(zeros=zeros),
-        IntermediateTensors=dict,
+        IntermediateTensors=Packet,
         get_pp_group=lambda: group,
         islice=islice,
+        bisect_right=bisect_right,
     )
+    interfaces = SOURCE.with_name("interfaces.py")
+    mixin = next(
+        node
+        for node in ast.parse(interfaces.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "EagleModelMixin"
+    )
+    exec("from __future__ import annotations\n" + ast.unparse(mixin), ns)
     exec(
         compile(
             extract(
@@ -116,10 +132,22 @@ def env(monkeypatch):
         ),
         ns,
     )
-    exec(
-        compile(extract(SOURCE, ["forward"], "DeepseekV2Model"), str(SOURCE), "exec"),
-        ns,
+    # Keep the class context for super() and execute the real local tap selection.
+    decoder = next(
+        node
+        for node in ast.parse(SOURCE.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "DeepseekV2Model"
     )
+    decoder.decorator_list = []
+    decoder.body = [
+        node
+        for node in decoder.body
+        if isinstance(node, ast.Assign)
+        or isinstance(node, ast.FunctionDef)
+        and node.name in {"forward", "_set_aux_hidden_state_layers"}
+    ]
+    ns["nn"] = NS(Module=type("Module", (), {}))
+    exec("from __future__ import annotations\n" + ast.unparse(decoder), ns)
     return group, ns
 
 
@@ -146,7 +174,8 @@ def candidate_buffers(ns, c, buffer):
     init = next(
         n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"
     )
-    obj = NS(hidden_size=c.hidden_size)
+    obj = ns["DeepseekV2Model"]()
+    obj.hidden_size = c.hidden_size
     scope = dict(ns, self=obj, config=c, topk_indices_buffer=buffer)
     for attr in ("_pp_buffers", "make_empty_intermediate_tensors"):
         node = next(
@@ -242,7 +271,7 @@ def test_poisoned_receiver_multiframe_actual_forward(env):
     for rows in (1, 3, 5, 7, 8, 1, 7, 3):
         group.is_first_rank, group.is_last_rank = True, False
         positions = NS(shape=(rows,))
-        frame = ns["forward"](tx, positions, positions, None)
+        frame = tx.forward(positions, positions, None)
         assert frame["topk_indices"].shape == (rows, 3)
         assert frame["topk_indices"].storage is tx._pp_buffers["topk_indices"].storage
         expected = [row[:] for row in frame["topk_indices"].storage[:rows]]
@@ -256,8 +285,44 @@ def test_poisoned_receiver_multiframe_actual_forward(env):
         rx.layers = [Layer(consumer)]
         rx.norm = lambda h, r: (h, r)
         group.is_first_rank, group.is_last_rank = False, True
-        assert ns["forward"](rx, None, positions, frame).shape == (rows, 4)
+        assert rx.forward(None, positions, frame).shape == (rows, 4)
         assert consumer_calls == [rows]
+
+
+@pytest.mark.parametrize("split", [34, 39, 78])
+def test_aux_states_sent_by_producing_stage(env, split):
+    group, ns = env
+    group.split = split
+    group.world_size = 1 if split == 78 else 2
+    taps = (0, 6, 20, 34, 48, 62, 76, 78)
+
+    class State(int):
+        """The value identifies how many decoder layers have run."""
+
+        shape = (1, 4)
+
+        def clone(self):
+            return State(self)
+
+    def layer(positions, hidden, residual, scaling, *, input_is_sequence_parallel):
+        return State(hidden + 1), 0
+
+    layer.use_sequence_parallel_moe = False
+    frame = None
+    stages = [(0, split), (split, 78)] if split < 78 else [(0, 78)]
+    for start, end in stages:
+        group.is_first_rank = start == 0
+        group.is_last_rank = end == 78
+        model = candidate_buffers(ns, config(False), None)
+        model.config = config(False)
+        model.start_layer, model.end_layer = start, end
+        model.layers = [layer] * 78
+        model.norm = lambda h, r: (h, r)
+        model._set_aux_hidden_state_layers((*reversed(taps), 34))
+        frame = model.forward(None, NS(shape=(1,)), frame, State(0))
+        if not group.is_last_rank:
+            assert frame["aux_hidden_states_3"] == 34
+    assert frame == (78, list(taps))
 
 
 def test_attention_actual_skip_assignment_and_preservation(env):

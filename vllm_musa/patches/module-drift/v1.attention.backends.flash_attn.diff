@@ -62,7 +62,7 @@
  import vllm.envs as envs
  from vllm.config import (
      VllmConfig,
-@@ -60,340 +17,272 @@
+@@ -60,340 +17,274 @@
      get_layers_from_vllm_config,
  )
  from vllm.config.cache import CacheDType
@@ -92,10 +92,12 @@
 -    KVCacheSpec,
 -    KVQuantMode,
 -    SlidingWindowSpec,
++from vllm.v1.attention.backends.flash_attn import _maybe_symmetrize_window
 +from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
 +from vllm.v1.attention.backends.utils import (
 +    get_dcp_local_seq_lens,
 +    get_kv_cache_layout,
++    get_num_attention_heads_from_layers,
 +    split_decodes_and_prefills,
  )
 -from vllm.v1.worker.cp_utils import (
@@ -640,7 +642,7 @@
          return True
 
      @classmethod
-@@ -408,8 +297,9 @@
+@@ -408,8 +299,9 @@
 
      @classmethod
      def supports_per_head_quant_scales(cls) -> bool:
@@ -652,7 +654,7 @@
 
      @staticmethod
      def get_impl_cls() -> type["FlashAttentionImpl"]:
-@@ -419,29 +309,60 @@
+@@ -419,29 +311,60 @@
      def get_builder_cls() -> type["FlashAttentionMetadataBuilder"]:
          return FlashAttentionMetadataBuilder
 
@@ -729,7 +731,7 @@
 
      @classmethod
      def supports_sink(cls) -> bool:
-@@ -451,7 +372,7 @@
+@@ -451,7 +374,7 @@
 
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -738,7 +740,7 @@
 
      @classmethod
      def supports_combination(
-@@ -466,46 +387,11 @@
+@@ -466,46 +389,11 @@
          use_mm_prefix: bool,
          device_capability: DeviceCapability,
      ) -> str | None:
@@ -788,7 +790,7 @@
          return None
 
 
-@@ -527,69 +413,62 @@
+@@ -527,69 +415,62 @@
      block_table: torch.Tensor
      slot_mapping: torch.Tensor
 
@@ -897,7 +899,7 @@
 
 
  class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetadata]):
-@@ -618,18 +497,141 @@
+@@ -618,18 +499,147 @@
      )
      supports_update_block_table: bool = True
 
@@ -929,12 +931,18 @@
 +        self.compilation_config = vllm_config.compilation_config
 +        self.attention_config = vllm_config.attention_config
 +
-+        self.num_heads_q = self.model_config.get_num_attention_heads(
-+            self.parallel_config
-+        )
-+        self.num_heads_kv = self.model_config.get_num_kv_heads(self.parallel_config)
++        self.num_heads_q = get_num_attention_heads_from_layers(
++            vllm_config, layer_names
++        ) or self.model_config.get_num_attention_heads(self.parallel_config)
++        self.num_heads_kv = kv_cache_spec.num_kv_heads
 +        self.kv_cache_dtype = kv_cache_spec.dtype
-+        self.headdim = self.model_config.get_head_size()
++        # The draft can override the target's KV format. FP8 storage is uint8.
++        layers = get_layers_from_vllm_config(vllm_config, Attention, layer_names)
++        self.kv_cache_dtype_str = next(
++            (layer.kv_cache_dtype for layer in layers.values()),
++            self.cache_config.cache_dtype,
++        )
++        self.headdim = kv_cache_spec.head_size
 +        self.block_size = kv_cache_spec.block_size
 +
 +        self.max_num_splits = 0  # No upper bound on the number of splits.
@@ -1042,21 +1050,22 @@
          batch_size: int,
          cu_query_lens: torch.Tensor,
          max_query_len: int,
-@@ -638,12 +640,16 @@
+@@ -638,12 +648,16 @@
          causal: bool | torch.Tensor,
          max_num_splits: int,
      ) -> torch.Tensor | None:
 -        if not aot_schedule:
 -            return None
 -
+-        cache_dtype = self.cache_config.cache_dtype
+-        if is_quantized_kv_cache(cache_dtype):
+-            qkv_dtype = current_platform.fp8_dtype()
 +        """FA3 AOT schedule for one decode batch.
 +
 +        Reads only device buffers (seq_lens / cu_seqlens_q), so it is safe to
 +        record inside a CUDA graph.
 +        """
-         cache_dtype = self.cache_config.cache_dtype
--        if is_quantized_kv_cache(cache_dtype):
--            qkv_dtype = current_platform.fp8_dtype()
++        cache_dtype = self.kv_cache_dtype_str
 +        if cache_dtype.startswith("fp8"):
 +            qkv_dtype = MUSAFlashAttentionBackend.get_fp8_dtype_for_flashattn(
 +                cache_dtype
@@ -1064,7 +1073,7 @@
          else:
              qkv_dtype = self.kv_cache_dtype
          return get_scheduler_metadata(
-@@ -658,153 +664,9 @@
+@@ -658,153 +672,9 @@
              cu_seqlens_q=cu_query_lens,
              page_size=self.block_size,
              causal=causal,
@@ -1219,7 +1228,7 @@
 
      def build(
          self,
-@@ -812,7 +674,8 @@
+@@ -812,7 +682,8 @@
          common_attn_metadata: CommonAttentionMetadata,
          fast_build: bool = False,
      ) -> FlashAttentionMetadata:
@@ -1229,7 +1238,7 @@
          iterations i.e. spec-decode
          """
          num_reqs = common_attn_metadata.num_reqs
-@@ -825,11 +688,37 @@
+@@ -825,11 +696,37 @@
          slot_mapping = common_attn_metadata.slot_mapping
          causal = common_attn_metadata.causal
 
@@ -1272,7 +1281,7 @@
 
          if self.aot_sliding_window is None:
              self.aot_sliding_window = (-1, -1)
-@@ -857,100 +746,253 @@
+@@ -857,100 +754,253 @@
              # usage, because the intermediate buffers of size [num_splits,
              # num_heads, num_tokens, head_size] are allocated. Therefore,
              # we only set num_splits when using cuda graphs.
@@ -1600,7 +1609,7 @@
 
          attn_metadata = FlashAttentionMetadata(
              num_actual_tokens=num_actual_tokens,
-@@ -958,63 +1000,87 @@
+@@ -958,63 +1008,87 @@
              query_start_loc=query_start_loc,
              max_seq_len=max_seq_len,
              seq_lens=seq_lens,
@@ -1736,7 +1745,7 @@
 
      def update_block_table(
          self,
-@@ -1024,34 +1090,20 @@
+@@ -1024,34 +1098,20 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1778,7 +1787,7 @@
 
      def __init__(
          self,
-@@ -1090,51 +1142,21 @@
+@@ -1090,51 +1150,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -1834,7 +1843,7 @@
              )
 
          self.sinks = sinks
-@@ -1147,32 +1169,30 @@
+@@ -1147,32 +1177,30 @@
                  "heads in the layer"
              )
 
@@ -1886,7 +1895,7 @@
 
      def forward(
          self,
-@@ -1182,33 +1202,28 @@
+@@ -1182,33 +1210,28 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -1925,7 +1934,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1248,181 +1263,695 @@
+@@ -1248,181 +1271,696 @@
                  layer,
              )
 
@@ -1992,10 +2001,11 @@
 +                )
 +                return output
 +            else:
-+                sliding_window_size = (
-+                    list(self.sliding_window)
-+                    if self.sliding_window is not None
-+                    else None
++                window = _maybe_symmetrize_window(
++                    self.sliding_window, attn_metadata.causal
++                )
++                sliding_window_size: list[int] | None = (
++                    list(window) if window is not None else None
 +                )
 +
 +                # ==================== MUSA ADAPTATION ====================
@@ -2789,7 +2799,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1437,9 +1966,7 @@
+@@ -1437,9 +1975,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2800,7 +2810,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1460,182 +1987,6 @@
+@@ -1460,182 +1996,6 @@
              layer._v_scale,
          )
 
@@ -2983,7 +2993,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1654,14 +2005,13 @@
+@@ -1654,14 +2014,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -2999,7 +3009,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1672,203 +2022,198 @@
+@@ -1672,203 +2031,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 

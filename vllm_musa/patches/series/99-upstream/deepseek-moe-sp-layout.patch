@@ -162,10 +162,10 @@ index d8ef109af9..0f9042bb7b 100644
  
  
 diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
-index 7470319cd8..d5d595cbd4 100644
+index 4950c11536..9f99ed0d59 100644
 --- a/vllm/model_executor/models/deepseek_v2.py
 +++ b/vllm/model_executor/models/deepseek_v2.py
-@@ -1363,13 +1363,9 @@ class DeepseekV2DecoderLayer(nn.Module):
+@@ -1365,13 +1365,9 @@ class DeepseekV2DecoderLayer(nn.Module):
          hidden_states: torch.Tensor,
          residual: torch.Tensor | None,
          llama_4_scaling: torch.Tensor | None = None,
@@ -180,7 +180,7 @@ index 7470319cd8..d5d595cbd4 100644
  
          # Self Attention
          if residual is None:
-@@ -1559,13 +1555,14 @@ class DeepseekV2Model(nn.Module):
+@@ -1577,13 +1573,14 @@ class DeepseekV2Model(nn.Module, EagleModelMixin):
              llama_4_scaling = None
  
          aux_hidden_states = []
@@ -196,7 +196,7 @@ index 7470319cd8..d5d595cbd4 100644
                  and not layer.use_sequence_parallel_moe
              ):
                  combined_states = torch.cat([hidden_states, residual], dim=-1)
-@@ -1574,16 +1571,29 @@ class DeepseekV2Model(nn.Module):
+@@ -1592,16 +1589,29 @@ class DeepseekV2Model(nn.Module, EagleModelMixin):
                  hidden_states, residual = combined_states.split(
                      [self.hidden_size, self.hidden_size], dim=-1
                  )
@@ -228,7 +228,7 @@ index 7470319cd8..d5d595cbd4 100644
              )
  
          if not get_pp_group().is_last_rank:
-@@ -1596,12 +1606,8 @@ class DeepseekV2Model(nn.Module):
+@@ -1618,12 +1628,8 @@ class DeepseekV2Model(nn.Module, EagleModelMixin):
              )
  
          if hidden_states.shape[0] != positions.shape[0]:

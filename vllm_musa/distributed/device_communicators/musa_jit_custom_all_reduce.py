@@ -1336,10 +1336,10 @@ class _MusaJitCustomAllreduceImpl:
             return None
         if self._IS_CAPTURING:
             if not self._is_current_stream_capturing():
-                # Match vLLM's CustomAllreduce warmup semantics. During graph
-                # warmup no communication should run; the real graph capture
-                # below records the registered-input JIT AR kernel.
-                return torch.empty_like(input)
+                # Warmup skips communication, but downstream ops still consume
+                # the result. Uninitialized values can propagate NaNs into
+                # DFlash2's top-k and produce out-of-range candidate indices.
+                return torch.zeros_like(input)
             return self._custom_all_reduce_custom_op(input)
         if self._is_torch_compiling():
             # Keep Dynamo/Inductor from tracing into the Python Tile/JIT module
