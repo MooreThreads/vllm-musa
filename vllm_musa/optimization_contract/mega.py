@@ -1,26 +1,12 @@
 """MATE Mega dispatch limits shared by warmup and execution."""
 
-from collections.abc import Mapping
-from typing import Any
-
-from .types import OptimizationFeature
-
-MEGA_MHC = OptimizationFeature.DEEPSEEK_V41_MEGA_MHC
 MEGA_MHC_CONFIG_KEY = "musa_enable_mega_mhc"
 MEGA_MHC_MIN_TOKENS = 257
 MEGA_MHC_STREAMS = 4
 MEGA_MHC_HIDDEN_SIZES = (3072, 4096, 5120)
 MEGA_MHC_WARMUP_TOKENS = (MEGA_MHC_MIN_TOKENS, 512, 4096)
 MEGA_MAX_TOKENS = 1 << 20
-MEGA_MOE_EXPANSION_EXPERT_CHUNK = 8
-
-
-def mega_mhc_enabled(vllm_config: Any | None) -> bool:
-    additional_config = getattr(vllm_config, "additional_config", None)
-    return (
-        isinstance(additional_config, Mapping)
-        and additional_config.get(MEGA_MHC_CONFIG_KEY) is True
-    )
+MEGA_MOE_EXPANSION_EXPERT_CHUNK = 6
 
 
 def mega_mhc_supports_tokens(tokens: int) -> bool:

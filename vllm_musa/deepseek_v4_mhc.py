@@ -667,20 +667,6 @@ def _mhc_pre_delayed_big_fuse(
     )
 
 
-def _mega_mhc_enabled() -> bool:
-    from vllm.forward_context import get_forward_context, is_forward_context_available
-
-    return (
-        is_forward_context_available()
-        and get_forward_context().additional_kwargs.get(mega.MEGA_MHC.value, False)
-    )
-
-
-def _fn_is_16byte_aligned(fn: torch.Tensor) -> bool:
-    data_ptr = getattr(fn, "data_ptr", None)
-    return True if data_ptr is None else (int(data_ptr()) & 15) == 0
-
-
 def _can_use_mate_mega_mhc_delayed(
     x: torch.Tensor,
     residual: torch.Tensor,
@@ -695,58 +681,35 @@ def _can_use_mate_mega_mhc_delayed(
 ) -> bool:
     if capture_aux or pre_mix is None or norm_weight is None:
         return False
-    if residual.dim() != 3 or x.dim() != 2:
+    device = residual.device
+    if residual.ndim != 3 or device.type != "musa":
         return False
     num_tokens, hc_mult, hidden_size = residual.shape
-    if (
-        hc_mult != mega.MEGA_MHC_STREAMS
-        or hidden_size not in mega.MEGA_MHC_HIDDEN_SIZES
-        or not mega.mega_mhc_supports_tokens(num_tokens)
-    ):
-        return False
-    hc_mult3 = hc_mult * (2 + hc_mult)
+    tensors = (
+        x,
+        residual,
+        post_layer_mix,
+        comb_res_mix,
+        pre_mix,
+        fn,
+        hc_scale,
+        hc_base,
+        norm_weight,
+    )
     return (
-        residual.device.type == "musa"
-        and _fn_is_16byte_aligned(fn)
-        and x.device == residual.device
-        and post_layer_mix.device == residual.device
-        and comb_res_mix.device == residual.device
-        and fn.device == residual.device
-        and hc_scale.device == residual.device
-        and hc_base.device == residual.device
-        and pre_mix.device == residual.device
-        and norm_weight.device == residual.device
-        and x.dtype == torch.bfloat16
-        and residual.dtype == torch.bfloat16
-        and post_layer_mix.dtype == torch.float32
-        and comb_res_mix.dtype == torch.float32
-        and fn.dtype == torch.float32
-        and hc_scale.dtype == torch.float32
-        and hc_base.dtype == torch.float32
-        and pre_mix.dtype == torch.float32
-        and norm_weight.dtype == torch.bfloat16
+        mega.mega_mhc_supports_tokens(num_tokens)
+        and hc_mult == mega.MEGA_MHC_STREAMS
+        and hidden_size in mega.MEGA_MHC_HIDDEN_SIZES
         and x.shape == (num_tokens, hidden_size)
+        and x.dtype == residual.dtype == torch.bfloat16
         and post_layer_mix.shape in ((num_tokens, hc_mult, 1), (num_tokens, hc_mult))
         and comb_res_mix.shape == (num_tokens, hc_mult, hc_mult)
         and pre_mix.shape in ((num_tokens, hc_mult), (num_tokens, hc_mult, 1))
-        and norm_weight.shape == (hidden_size,)
-        and fn.shape == (hc_mult3, hc_mult * hidden_size)
-        and hc_scale.shape == (3,)
-        and hc_base.shape == (hc_mult3,)
+        and post_layer_mix.dtype == comb_res_mix.dtype == pre_mix.dtype == torch.float32
         and all(
-            tensor.is_contiguous()
-            for tensor in (
-                x,
-                residual,
-                post_layer_mix,
-                comb_res_mix,
-                pre_mix,
-                fn,
-                hc_scale,
-                hc_base,
-                norm_weight,
-            )
+            tensor.device == device and tensor.is_contiguous() for tensor in tensors
         )
+        and fn.data_ptr() % 16 == 0
     )
 
 
@@ -778,7 +741,13 @@ def _try_mhc_shifted_post_pre_mate_mega_mhc(
     ]
     | None
 ):
-    if not _mega_mhc_enabled() or not _can_use_mate_mega_mhc_delayed(
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    if not is_forward_context_available():
+        return None
+    if not get_forward_context().additional_kwargs.get(mega.MEGA_MHC_CONFIG_KEY, False):
+        return None
+    if not _can_use_mate_mega_mhc_delayed(
         x,
         residual,
         post_layer_mix,

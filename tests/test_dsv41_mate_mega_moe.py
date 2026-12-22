@@ -75,8 +75,7 @@ class _FakeGateTensor:
 
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.int8])
 def test_mxfp4_expansion_preserves_nibbles_and_scales_across_chunks(adapter, dtype):
-    # 10 experts crosses the 8-expert chunk boundary.
-    num_experts = 10
+    num_experts = adapter.MEGA_MOE_EXPANSION_EXPERT_CHUNK + 2
     packed = (
         torch.arange(256)
         .to(dtype)

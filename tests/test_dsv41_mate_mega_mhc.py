@@ -22,22 +22,43 @@ from .test_deepseek_v41_optimization_contract import (
 def test_mega_mhc_is_independent_of_moe_backend(backend):
     config = _v41_mxfp4_config(speculative_method="dspark")
     config.kernel_config = SimpleNamespace(moe_backend=backend)
-    assert not mega.mega_mhc_enabled(config)
     assert policy.musa_forward_context(config, 4096) == {}
-    config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
+    config.additional_config = {"musa_enable_mega_mhc": True}
     assert policy.musa_forward_context(config, 256) == {}
-    assert policy.musa_forward_context(config, 257) == {mega.MEGA_MHC.value: True}
-    assert not policy.use_mega_mhc(_v41_flash_config(), 512)
-    assert not policy.use_mega_mhc(_v41_w4afp8_config(), 512)
-    assert not policy.use_mega_mhc(_v41_mxfp4_config(tp=4), 512)
+    assert policy.musa_forward_context(config, 257) == {mega.MEGA_MHC_CONFIG_KEY: True}
+
+
+def test_mega_mhc_requires_supported_v41_mxfp4() -> None:
+    for unsupported in (
+        _v41_flash_config(),
+        _v41_w4afp8_config(),
+        _v41_mxfp4_config(tp=4),
+        _v41_mxfp4_config(model_type="deepseek_v4"),
+    ):
+        unsupported.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
+        assert policy.musa_forward_context(unsupported, 512) == {}
+
+
+def test_mega_mhc_requires_explicit_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_resolve(*args, **kwargs):
+        pytest.fail("disabled MegaMHC should not resolve the model contract")
+
+    monkeypatch.setattr(policy, "resolve_optimization_contract", unexpected_resolve)
+    config = _v41_mxfp4_config()
+    for value in (False, "true", 1, None):
+        config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: value}
+        assert policy.musa_forward_context(config, 512) == {}
+
+
+def test_mega_mhc_token_limits() -> None:
     assert not mega.mega_mhc_supports_tokens(256)
     assert mega.mega_mhc_supports_tokens(257)
     assert not mega.mega_mhc_supports_tokens((1 << 20) + 1)
 
 
-def _enable_mega_mhc(monkeypatch: pytest.MonkeyPatch) -> None:
+def _set_mega_mhc_context(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
     config = _v41_mxfp4_config()
-    config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
+    config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: enabled}
     context = SimpleNamespace(
         additional_kwargs=policy.musa_forward_context(config, 512)
     )
@@ -180,6 +201,10 @@ def test_mate_mega_mhc_eligibility_gates() -> None:
     assert not mhc._can_use_mate_mega_mhc_delayed(
         cpu_x, residual, post, comb, fn, scales, bases, pre_mix, norm_w, False
     )
+    other_fn = _FakeTensor(fn.shape, fn.dtype, _FakeMusaDevice("musa", 1))
+    assert not mhc._can_use_mate_mega_mhc_delayed(
+        x, residual, post, comb, other_fn, scales, bases, pre_mix, norm_w, False
+    )
     # Misaligned 16-byte fn pointer is rejected cleanly instead of crashing MATE.
     misaligned_fn = _FakeTensor((24, 4 * 5120), torch.float32, fn.device, ptr=0x1004)
     assert not mhc._can_use_mate_mega_mhc_delayed(
@@ -193,7 +218,7 @@ def test_mhc_fused_post_pre_delayed_dispatches_to_mate_mega_mhc(
     torch = pytest.importorskip("torch")
     import vllm_musa.deepseek_v4_mhc as mhc
 
-    _enable_mega_mhc(monkeypatch)
+    _set_mega_mhc_context(monkeypatch, enabled=True)
 
     x, residual, post, comb, fn, scales, bases, pre_mix, norm_w = _make_fake_seam(512)
     recorded: dict[str, Any] = {}
@@ -249,8 +274,10 @@ def test_mhc_fused_post_pre_delayed_dispatches_to_mate_mega_mhc(
     assert out_aux.shape == (0, 5120)
 
 
+@pytest.mark.parametrize("error", [RuntimeError, ValueError])
 def test_mhc_fused_post_pre_delayed_falls_back_when_disabled_or_kernel_fails(
     monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
 ) -> None:
     torch = pytest.importorskip("torch")
     import vllm_musa.deepseek_v4_mhc as mhc
@@ -268,6 +295,7 @@ def test_mhc_fused_post_pre_delayed_falls_back_when_disabled_or_kernel_fails(
 
     monkeypatch.setattr(mhc, "mhc_post_musa", fake_post)
     monkeypatch.setattr(mhc, "mhc_pre_delayed_musa", fake_pre)
+    _set_mega_mhc_context(monkeypatch, enabled=False)
 
     mhc.mhc_fused_post_pre_delayed_musa(
         x,
@@ -289,13 +317,15 @@ def test_mhc_fused_post_pre_delayed_falls_back_when_disabled_or_kernel_fails(
     )
     assert fallback_calls == ["post", "pre"]
 
-    # Runtime error inside mega_mhc also falls back cleanly instead of crashing.
     fallback_calls.clear()
+    if error is ValueError:
+        scales = _FakeTensor((2,), scales.dtype, scales.device)
 
     def broken_mega_mhc(**kwargs: Any) -> None:
-        raise RuntimeError("synthetic kernel failure")
+        fallback_calls.append("mega")
+        raise error("synthetic MATE failure")
 
-    _enable_mega_mhc(monkeypatch)
+    _set_mega_mhc_context(monkeypatch, enabled=True)
     monkeypatch.setitem(sys.modules, "mate", SimpleNamespace(mega_mhc=broken_mega_mhc))
     monkeypatch.setattr(
         torch,
@@ -320,7 +350,7 @@ def test_mhc_fused_post_pre_delayed_falls_back_when_disabled_or_kernel_fails(
         norm_eps=1e-6,
         capture_aux=False,
     )
-    assert fallback_calls == ["post", "pre"]
+    assert fallback_calls == ["mega", "post", "pre"]
 
 
 def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
@@ -330,7 +360,7 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
     import vllm_musa.deepseek_v4_mhc as mhc
 
     dev = _FakeMusaDevice("musa", 0)
-    real_fn = torch.empty((24, 20480), dtype=torch.float32)
+    real_fn = torch.empty((24, 20480), dtype=torch.float32, device="cpu")
 
     class _FnProxy(torch.Tensor):
         @property
@@ -414,6 +444,16 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
     )
     assert warmed == [257, 300, 384]
 
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.platforms",
+        SimpleNamespace(current_platform=SimpleNamespace(is_musa=lambda: True)),
+    )
+    fake_layer.hc_attn_fn = real_fn
+    warmed.clear()
+    mhc.warmup_mate_mega_mhc_for_model(_FakeModel(), max_tokens=4096)
+    assert warmed == []
+
 
 @pytest.mark.parametrize("tokens", [1, 5, 16, 64, 257, 1024])
 def test_mate_mega_mhc_hardware_parity_and_graph_replay(
@@ -464,7 +504,7 @@ def test_mate_mega_mhc_hardware_parity_and_graph_replay(
 
     ref_outputs = mhc.mhc_fused_post_pre_delayed_musa(*args, **kwargs)
 
-    _enable_mega_mhc(monkeypatch)
+    _set_mega_mhc_context(monkeypatch, enabled=True)
     monkeypatch.setattr(mega, "MEGA_MHC_MIN_TOKENS", 1)
 
     def forbid_post(*_a: Any, **_kw: Any) -> None:

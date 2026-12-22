@@ -10,12 +10,13 @@ consumer.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from . import mega
+from .deepseek_v41 import matches_mxfp4_execution
 from .resolver import config_attr, resolve_optimization_contract
 from .types import ModelFamily, MusaOptimizationContract, OptimizationFeature
 
@@ -599,13 +600,19 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
 
 
 def use_mega_mhc(vllm_config: Any, num_tokens: int | None) -> bool:
+    config = getattr(vllm_config, "additional_config", None)
     return (
-        num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS
-    ) and prefers_feature(vllm_config, mega.MEGA_MHC)
+        (num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS)
+        and isinstance(config, Mapping)
+        and config.get(mega.MEGA_MHC_CONFIG_KEY) is True
+        and matches_mxfp4_execution(resolve_optimization_contract(vllm_config))
+    )
 
 
 def musa_forward_context(vllm_config: Any, num_tokens: int | None) -> dict[str, bool]:
-    return {mega.MEGA_MHC.value: True} if use_mega_mhc(vllm_config, num_tokens) else {}
+    if use_mega_mhc(vllm_config, num_tokens):
+        return {mega.MEGA_MHC_CONFIG_KEY: True}
+    return {}
 
 
 def run_musa_pre_input_prep_warmup(

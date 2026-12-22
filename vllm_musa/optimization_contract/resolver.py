@@ -21,7 +21,6 @@ except ModuleNotFoundError as exc:
         pass
 
 
-from . import mega
 from .providers import CONTRACT_PROVIDERS
 from .types import (
     ExecutionSignature,
@@ -317,7 +316,6 @@ def _execution_signature(
         enable_eplb=bool(getattr(parallel_config, "enable_eplb", False)),
         enable_dbo=bool(getattr(parallel_config, "enable_dbo", False)),
         prefill_context_parallel_size=size("prefill_context_parallel_size"),
-        mega_mhc_enabled=mega.mega_mhc_enabled(vllm_config),
     )
 
 

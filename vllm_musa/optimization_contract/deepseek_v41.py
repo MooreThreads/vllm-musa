@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from . import mega
 from .types import (
     ExecutionSignature,
     ModelFamily,
@@ -75,6 +74,15 @@ def _matches_w4afp8_shape(model: ModelSignature) -> bool:
     )
 
 
+def _matches_mxfp4(model: ModelSignature) -> bool:
+    return (
+        _has_complete_identity(model)
+        and _matches_flash_shape(model)
+        and model.quantization in _DEEPSEEK_V41_QUANTIZATION
+        and model.expert_dtype == "fp4"
+    )
+
+
 def _matches_dense_block128_execution(execution: ExecutionSignature) -> bool:
     if execution.has_speculative_config and execution.speculative_method != "dspark":
         return False
@@ -115,6 +123,16 @@ def _matches_packed_expert_overlap_execution(execution: ExecutionSignature) -> b
     )
 
 
+def matches_mxfp4_execution(contract: MusaOptimizationContract) -> bool:
+    execution = contract.execution
+    return (
+        _matches_mxfp4(contract.model)
+        and _matches_dense_block128_execution(execution)
+        and not execution.enable_dbo
+        and not execution.enable_eplb
+    )
+
+
 def resolve_deepseek_v41_contract(
     model: ModelSignature,
     execution: ExecutionSignature,
@@ -127,13 +145,7 @@ def resolve_deepseek_v41_contract(
     preferred: set[OptimizationFeature] = set()
     flash_fp8 = _has_complete_identity(model) and _matches_flash_fp8_shape(model)
     w4afp8 = _has_complete_identity(model) and _matches_w4afp8_shape(model)
-
-    mxfp4 = (
-        _has_complete_identity(model)
-        and _matches_flash_shape(model)
-        and model.quantization in _DEEPSEEK_V41_QUANTIZATION
-        and model.expert_dtype == "fp4"
-    )
+    mxfp4 = _matches_mxfp4(model)
 
     if flash_fp8 or w4afp8 or mxfp4:
         supported.add(OptimizationFeature.SPARSE_INDEXER_PREFILL_SCHEDULE)
@@ -176,16 +188,6 @@ def resolve_deepseek_v41_contract(
             and not execution.enable_expert_parallel
         ):
             preferred.add(OptimizationFeature.DEEPSEEK_V41_DENSE_FP8_BLOCK128)
-
-    if (
-        execution.mega_mhc_enabled
-        and mxfp4
-        and _matches_dense_block128_execution(execution)
-        and not execution.enable_dbo
-        and not execution.enable_eplb
-    ):
-        supported.add(mega.MEGA_MHC)
-        preferred.add(mega.MEGA_MHC)
 
     pcp = execution.prefill_context_parallel_size
     tp = execution.tensor_parallel_size

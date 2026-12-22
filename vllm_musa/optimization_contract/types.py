@@ -44,7 +44,6 @@ class OptimizationFeature(str, Enum):
         "deepseek_v4.mtp_car_graph_registered_inputs"
     )
     DEEPSEEK_V4_MTP_CAR_GRAPH_STAGING_ARENA = "deepseek_v4.mtp_car_graph_staging_arena"
-    DEEPSEEK_V41_MEGA_MHC = "deepseek_v4.1.mega_mhc"
     DEEPSEEK_V41_MXFP4_SHARED_EXPERT_OVERLAP = (
         "deepseek_v4.1.mxfp4_shared_expert_overlap"
     )
@@ -145,7 +144,6 @@ class ExecutionSignature:
     enable_dbo: bool = False
     v2_model_runner: bool = True
     prefill_context_parallel_size: int = 1
-    mega_mhc_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
