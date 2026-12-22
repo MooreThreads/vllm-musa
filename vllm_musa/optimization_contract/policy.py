@@ -190,6 +190,15 @@ def select_masked_fp8_quant(moe_config: Any, default: Callable) -> Callable:
     return default
 
 
+def use_packed_routes(moe_config: Any) -> bool:
+    """Compatibility hook for the PR435 fused-MoE config on v0.36.
+
+    v0.36 does not carry the v0.32 GLM packed-route kernel.  Keep this feature
+    disabled so the port preserves v0.36's existing fused-MoE dispatch.
+    """
+    return False
+
+
 def per_expert_fp8_gemm_token_threshold() -> int | None:
     from vllm.compilation.backends import model_tag
     from vllm.config import get_current_vllm_config_or_none

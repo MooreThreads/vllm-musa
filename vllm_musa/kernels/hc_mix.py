@@ -113,6 +113,12 @@ def supports_hc_combine_prefill(
         or torch.is_grad_enabled()
     ):
         return False
+    if not isinstance(residual, torch.Tensor) or not isinstance(
+        block_output, torch.Tensor
+    ):
+        # v0.36 may defer a GatedSharedMoEOutput until hc_combine; only tensor
+        # block outputs can enter the fused MUSA prefill helper.
+        return False
     if (
         residual.ndim != 2
         or block_output.ndim != 2
