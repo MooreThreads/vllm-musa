@@ -3,8 +3,9 @@ import types
 from types import SimpleNamespace
 
 import torch
-
 import vllm.models.qwen4_exp.nvidia.indexer_qsa as indexer_mod
+import vllm.models.qwen4_exp.nvidia.model  # noqa: F401
+import vllm.models.qwen4_exp.nvidia.qsa as qsa_mod
 from vllm.models.qwen4_exp.nvidia.indexer_qsa import QSAIndexer
 from vllm.models.qwen4_exp.nvidia.ops import qsa as qsa_ops
 from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer as qsa_indexer_ops
@@ -116,3 +117,64 @@ def test_forward_drops_block_indices_when_reusing_mtp_topk(monkeypatch):
     assert selected is out
     assert main_outputs is None
     assert indexer._last_block_indices is None
+
+
+def test_run_qsa_forwards_and_releases_block_indices(monkeypatch):
+    block_indices = torch.tensor([[0, 1], [2, 3]], dtype=torch.int32)
+    selected = torch.empty(2, 8, dtype=torch.int32)
+    captured = {}
+
+    class FakeIndexer:
+        raw_key_cache = SimpleNamespace(prefix="qsa-indexer")
+        packed_output_width = 8
+        _last_block_indices = block_indices
+
+        def __call__(self, *_args, **_kwargs):
+            return selected, None
+
+    class FakeImpl:
+        def do_kv_cache_update(self, *_args):
+            pass
+
+        def forward_qsa(self, *_args, **kwargs):
+            captured["block_indices"] = kwargs["block_indices"]
+
+    main_metadata = SimpleNamespace(
+        num_actual_tokens=2,
+        slot_mapping=torch.zeros(2, dtype=torch.int32),
+        max_query_len=2,
+    )
+    side_metadata = SimpleNamespace(
+        num_actual_tokens=2,
+        token_to_req=torch.zeros(2, dtype=torch.int32),
+    )
+    attention = SimpleNamespace(
+        layer_name="qsa",
+        kv_cache=torch.empty(1),
+        topk_indices_buffer=torch.empty(2, 8, dtype=torch.int32),
+        indexer=FakeIndexer(),
+        impl=FakeImpl(),
+        _max_decode_query_len=1,
+    )
+    monkeypatch.setattr(
+        qsa_mod,
+        "get_forward_context",
+        lambda: SimpleNamespace(
+            attn_metadata={"qsa": main_metadata, "qsa-indexer": side_metadata}
+        ),
+    )
+
+    qsa_mod.Qwen4ExpQSAAttention._run_qsa(
+        attention,
+        projected_qk=torch.empty(2, 1),
+        positions=torch.zeros(2, dtype=torch.int32),
+        query=torch.empty(2, 3, 256),
+        key=torch.empty(2, 1, 256),
+        value=torch.empty(2, 1, 256),
+        output=torch.empty(2, 3, 256),
+        output_gate=torch.empty(2, 3),
+        qkv=torch.empty(2, 1),
+    )
+
+    assert captured["block_indices"] is block_indices
+    assert attention.indexer._last_block_indices is None
