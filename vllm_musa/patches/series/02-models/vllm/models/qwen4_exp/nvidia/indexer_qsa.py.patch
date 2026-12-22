@@ -5,22 +5,22 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/indexer_qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/indexer_qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 36 ++++++++++++++++++++++++++++++------
- 1 file changed, 30 insertions(+), 6 deletions(-)
+ vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 26 +++++++++++++++------
+ 1 file changed, 19 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/indexer_qsa.py b/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
-index c8ffa0dbfb..677f89f122 100644
+index c8ffa0dbfb..21aa606fbc 100644
 --- a/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,7 @@ from vllm.model_executor.layers.layernorm import GemmaRMSNorm
  from vllm.model_executor.layers.linear import ReplicatedLinear
  from vllm.model_executor.layers.quantization import QuantizationConfig
  from vllm.model_executor.layers.rotary_embedding.mrope import triton_mrope
 +from vllm.platforms import current_platform
-
+ 
  from ..common.qsa_cache import (
      QSACompressedKeyCache,
-@@ -21,7 +22,12 @@
+@@ -21,7 +22,12 @@ from ..common.qsa_cache import (
      QSAKeyStateCache,
      canonical_qsa_rope_positions,
  )
@@ -31,55 +31,64 @@ index c8ffa0dbfb..677f89f122 100644
 +    from vllm_musa.kernels.qsa_prepare import qsa_prepare
 +else:
 +    from .ops.qsa_prepare import qsa_prepare
-
+ 
  if TYPE_CHECKING:
      from .qsa import Qwen4ExpQSAAttention
-@@ -125,6 +131,18 @@
-             self.compress_ratio,
-         )
-         self.prefix = prefix
-+        if current_platform.is_musa():
-+            self.register_buffer(
-+                "block_indices_buffer",
-+                torch.empty(
-+                    vllm_config.scheduler_config.max_num_batched_tokens,
-+                    self.token_topk // self.compress_ratio,
-+                    dtype=torch.int32,
-+                ),
-+                persistent=False,
-+            )
-+        else:
-+            self.block_indices_buffer = None
-         # MTP step 0 selects the target-aligned rows; later steps reuse them
-         # while continuing to update the QSA side cache.
-         self.skip_topk = False
-@@ -259,6 +277,8 @@
+@@ -240,7 +246,11 @@ class QSAIndexer(nn.Module):
+         attn: "Qwen4ExpQSAAttention",
+         qkv: torch.Tensor | None = None,
+         slot_mapping: torch.Tensor | None = None,
+-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
++    ) -> tuple[
++        torch.Tensor,
++        tuple[torch.Tensor, torch.Tensor] | None,
++        torch.Tensor | None,
++    ]:
+         """Update side caches and select token indices from pre-projected Q/K.
+ 
+         Returns the packed buffer of shape [num_tokens, output_width + 1]:
+@@ -253,12 +263,14 @@ class QSAIndexer(nn.Module):
+         ``attn``'s K/V into ``attn.kv_cache`` at ``slot_mapping`` and prepares
+         its Q and gate from ``qkv``, returned as the second element (None
+         otherwise). ``qkv`` and ``slot_mapping`` are only read in that mode.
++        The third element is the selected four-token blocks, or None when this
++        call reuses a previous top-k selection.
+         """
+         metadata = self._metadata()
+         if metadata is None:
              # Preserve step-0 indices when later MTP steps reuse the buffer.
              if self.skip_topk and out is not None:
-                 return out, None
-+            if self.block_indices_buffer is not None:
-+                self.block_indices_buffer[: projected_qk.shape[0]].fill_(-1)
+-                return out, None
++                return out, None, None
              result = torch.full(
                  (projected_qk.shape[0], self.packed_output_width),
                  -1,
-@@ -424,11 +444,15 @@
-         num_decode_tokens = compressed_metadata.num_decode_tokens
-         decode_query_len = compressed_metadata.decode_query_len
-         visible_blocks = compressed_metadata.visible_blocks[:num_tokens]
--        block_indices = torch.empty(
--            num_tokens,
--            self.token_topk // self.compress_ratio,
--            dtype=torch.int32,
--            device=q.device,
-+        block_indices = (
-+            self.block_indices_buffer[:num_tokens]
-+            if self.block_indices_buffer is not None
-+            else torch.empty(
-+                num_tokens,
-+                self.token_topk // self.compress_ratio,
-+                dtype=torch.int32,
-+                device=q.device,
-+            )
+@@ -269,8 +281,8 @@ class QSAIndexer(nn.Module):
+             result[:, -1] = 0
+             if out is not None:
+                 out.copy_(result)
+-                return out, None
+-            return result, None
++                return out, None, None
++            return result, None, None
+ 
+         from .ops.qsa import qsa_compress_groups_with_ratio, qsa_store_cache_rows
+         from .ops.qsa_indexer import (
+@@ -409,7 +421,7 @@ class QSAIndexer(nn.Module):
+         if self.skip_topk:
+             if out is None:
+                 raise RuntimeError("QSA top-k reuse requires an output buffer")
+-            return out, main_outputs
++            return out, main_outputs, None
+ 
+         if out is None:
+             out = torch.empty(
+@@ -472,7 +484,7 @@ class QSAIndexer(nn.Module):
+             self.token_topk,
+             out,
          )
-
-         # Decode requests occupy the leading rows and share one query length.
+-        return out, main_outputs
++        return out, main_outputs, block_indices
+ 
+ 
+ __all__ = ["QSAIndexer", "apply_qsa_rope"]
