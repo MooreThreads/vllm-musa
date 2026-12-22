@@ -52,17 +52,26 @@ def mate_qsa_attention(
     query_positions: torch.Tensor,
     num_requests: int,
     out: torch.Tensor,
+    block_indices: torch.Tensor | None = None,
 ) -> torch.Tensor:
     qsa_sparse_attention = _load_qsa()
 
     token_indices = packed_indices[:, :-1]
     if not token_indices.is_contiguous():
         token_indices = token_indices.contiguous()
+    # MATE's structured path decodes four-token blocks plus the current tail.
+    # Keep arbitrary token-list layouts on the generic path.
+    if (
+        block_indices is not None
+        and token_indices.shape[-1] != block_indices.shape[-1] * 4 + 3
+    ):
+        block_indices = None
     return qsa_sparse_attention(
         query,
         key_cache,
         value_cache,
         token_indices,
+        block_indices=block_indices,
         token_to_req=token_to_req,
         num_requests=num_requests,
         seq_lens_k=seq_lens_k.to(torch.int32),

@@ -209,14 +209,16 @@ jobs:
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt cbor2
           python -m pytest -q tests/test_platform_physical_capability.py \
             tests/test_p0_p1_scan_bugfixes.py
-      - name: Check DeepSeek IndexCache selection and MoE layout on CPU
+      - name: Check applied model selection, MoE layout, and QSA APIs on CPU
         env:
           PYTHONPATH: third_party/vllm:.
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu \
-            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt)
+            -r <(grep '^torch==' third_party/vllm/requirements/cpu.txt) \
+            torchvision
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt \
             -r third_party/vllm/requirements/common.txt
+          python -m pytest -q tests/test_qsa_indexer_block_return.py tests/test_qsa_mate_structured_blocks.py
           python tools/run_applied_tests.py -q \
             tests/test_deepseek_v4_index_cache_selection.py
           python tools/run_applied_tests.py -q --noconftest \

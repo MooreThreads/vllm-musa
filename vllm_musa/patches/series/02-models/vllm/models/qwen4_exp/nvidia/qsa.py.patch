@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 217 ++++++++++++++++++++++++++--
- 1 file changed, 205 insertions(+), 12 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 264 ++++++++++++++++++++++++----
+ 1 file changed, 233 insertions(+), 31 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index 9f0934d5a0..50f9011ef2 100644
+index 9f0934d5a0..078dbb15c2 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -16,6 +16,7 @@ from vllm.config import VllmConfig
@@ -121,7 +121,15 @@ index 9f0934d5a0..50f9011ef2 100644
      def forward_qsa(
          self,
          layer: torch.nn.Module,
-@@ -313,20 +380,113 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+@@ -275,6 +342,7 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
+         output_gate: torch.Tensor,
+         output_scale: torch.Tensor | None = None,
+         output_block_scale: torch.Tensor | None = None,
++        block_indices: torch.Tensor | None = None,
+     ) -> torch.Tensor:
+         del key, value
+         if output_scale is not None or output_block_scale is not None:
+@@ -313,20 +381,114 @@ class Qwen4ExpQSAFlashAttentionImpl(FlashAttentionImpl):
                  "Qwen4Exp QSA requires BF16 Q and BF16 or FP8-e4m3 K/V"
              )
  
@@ -158,6 +166,7 @@ index 9f0934d5a0..50f9011ef2 100644
 +                    ),
 +                    int(attn_metadata.seq_lens.shape[0]),
 +                    out,
++                    block_indices=block_indices,
 +                )
 +                _apply_qsa_output_gate(out, gate)
 +                return output
@@ -238,7 +247,7 @@ index 9f0934d5a0..50f9011ef2 100644
          )
          return output
  
-@@ -447,14 +607,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -447,14 +609,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              torch.float16,
              torch.bfloat16,
          )
@@ -264,7 +273,7 @@ index 9f0934d5a0..50f9011ef2 100644
          self.layer_name = f"{prefix}.attn"
          self.attn_type = AttentionType.DECODER
          self.kv_cache_dtype = qsa_kv_cache_dtype(cache_config, prefix)
-@@ -527,6 +697,27 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -527,6 +699,27 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              raise ValueError(f"Duplicate layer name: {self.layer_name}")
          static_context[self.layer_name] = self
  
@@ -292,7 +301,64 @@ index 9f0934d5a0..50f9011ef2 100644
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          mapper = None
          if self.fuse_indexer_projection:
-@@ -631,7 +822,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -592,30 +785,37 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+         if selected.shape != (num_tokens, self.indexer.packed_output_width):
+             raise RuntimeError("QSA indexer returned an invalid selection shape")
+         impl = cast(Qwen4ExpQSAFlashAttentionImpl, self.impl)
+-        if main_outputs is None:
+-            assert key is not None and value is not None
+-            impl.do_kv_cache_update(
++        block_indices = self.indexer._last_block_indices
++        try:
++            if main_outputs is None:
++                assert key is not None and value is not None
++                impl.do_kv_cache_update(
++                    self,
++                    key,
++                    value,
++                    self.kv_cache,
++                    main_metadata.slot_mapping,
++                )
++            else:
++                query, output_gate = main_outputs
++            assert query is not None and output_gate is not None
++            impl.forward_qsa(
+                 self,
++                query,
+                 key,
+                 value,
+                 self.kv_cache,
+-                main_metadata.slot_mapping,
++                main_metadata,
++                output,
++                token_to_req=side_metadata.token_to_req,
++                use_prefill_config=(
++                    main_metadata.max_query_len > self._max_decode_query_len
++                ),
++                output_gate=output_gate,
++                block_indices=block_indices,
+             )
+-        else:
+-            query, output_gate = main_outputs
+-        assert query is not None and output_gate is not None
+-        impl.forward_qsa(
+-            self,
+-            query,
+-            key,
+-            value,
+-            self.kv_cache,
+-            main_metadata,
+-            output,
+-            token_to_req=side_metadata.token_to_req,
+-            use_prefill_config=main_metadata.max_query_len > self._max_decode_query_len,
+-            output_gate=output_gate,
+-        )
++        finally:
++            self.indexer._last_block_indices = None
+ 
+     def forward(
+         self,
+@@ -631,7 +831,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              projected_qk, _ = self.indexer.index_qk_proj(hidden_states)
          num_tokens = hidden_states.shape[0]
          if not self.use_fused_qsa_prepare:
