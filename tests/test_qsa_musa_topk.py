@@ -55,7 +55,9 @@ def test_musa_fast_topk_initializes_shared_selection_state():
     assert "struct SharedState" not in source
 
 
-@pytest.mark.skipif(not torch.musa.is_available(), reason="MUSA required")
+@pytest.mark.skipif(
+    not hasattr(torch, "musa") or not torch.musa.is_available(), reason="MUSA required"
+)
 @pytest.mark.parametrize(
     "block_topk,lengths",
     [
@@ -115,7 +117,9 @@ def test_musa_fast_topk_reuses_preallocated_workspace():
     assert after == before, (before, after)
 
 
-@pytest.mark.skipif(not torch.musa.is_available(), reason="MUSA required")
+@pytest.mark.skipif(
+    not hasattr(torch, "musa") or not torch.musa.is_available(), reason="MUSA required"
+)
 @pytest.mark.parametrize(
     "rows,columns,block_topk,length",
     [
@@ -151,7 +155,9 @@ def test_musa_fast_topk_specialization_paths(rows, columns, block_topk, length):
         )
 
 
-@pytest.mark.skipif(not torch.musa.is_available(), reason="MUSA required")
+@pytest.mark.skipif(
+    not hasattr(torch, "musa") or not torch.musa.is_available(), reason="MUSA required"
+)
 def test_musa_fast_topk_equal_and_near_equal_scores():
     device = torch.device("musa")
     columns, block_topk = 4096, 512
@@ -191,7 +197,9 @@ def test_musa_fast_topk_equal_and_near_equal_scores():
     assert set(out[0].tolist()) == set(range(columns - block_topk, columns))
 
 
-@pytest.mark.skipif(not torch.musa.is_available(), reason="MUSA required")
+@pytest.mark.skipif(
+    not hasattr(torch, "musa") or not torch.musa.is_available(), reason="MUSA required"
+)
 def test_musa_fast_topk_nonzero_row_starts_are_relative():
     from vllm_musa.jit_kernel.csrc.qsa_topk import qsa_fast_topk
 
