@@ -23,6 +23,35 @@ pytestmark = pytest.mark.skipif(
     reason="requires MUSA",
 )
 
+
+def _merged_linear(weight: torch.Tensor):
+    from vllm.model_executor.layers.linear import MergedColumnParallelLinear
+
+    class DummyMergedColumnParallelLinear(MergedColumnParallelLinear):
+        def __init__(self, weight: torch.Tensor) -> None:
+            torch.nn.Module.__init__(self)
+            self.weight = weight
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return F.linear(x, self.weight)
+
+    return DummyMergedColumnParallelLinear(weight)
+
+
+def _replicated_linear(weight: torch.Tensor):
+    from vllm.model_executor.layers.linear import ReplicatedLinear
+
+    class DummyReplicatedLinear(ReplicatedLinear):
+        def __init__(self, weight: torch.Tensor) -> None:
+            torch.nn.Module.__init__(self)
+            self.weight = weight
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return F.linear(x, self.weight)
+
+    return DummyReplicatedLinear(weight)
+
+
 MODEL_SHAPES = [
     pytest.param(2048, 256, 4, 12, id="qwen4-2048-r256"),
     pytest.param(2560, 320, 4, 12, id="qwen38-2560-r320"),
@@ -250,9 +279,10 @@ def test_gated_residual_prefill_dispatch_matches_fallback(
         use_combine=True,
         _use_hc_down_silu=False,
         _use_musa_hc_down_silu=False,
-        input_mix_weight_down_block_inject=down,
-        input_mix_weight_up=up,
+        input_mix_weight_down_block_inject=_merged_linear(down.weight),
+        input_mix_weight_up=_replicated_linear(up.weight),
         lora_rank=rank,
+        hc_lowrank=rank,
         hc_count=hc_count,
         pad_size=pad,
     )

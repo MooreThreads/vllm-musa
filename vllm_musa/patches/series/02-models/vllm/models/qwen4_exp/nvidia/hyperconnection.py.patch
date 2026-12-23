@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/hyperconnection.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/hyperconnection.py.patch
 ---
- .../qwen4_exp/nvidia/hyperconnection.py       | 98 ++++++++++++++++++-
- 1 file changed, 94 insertions(+), 4 deletions(-)
+ .../qwen4_exp/nvidia/hyperconnection.py       | 105 +++++++++++++++++-
+ 1 file changed, 101 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/hyperconnection.py b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
-index 27a6940bc3..7a416c5258 100644
+index 27a6940..75f741d 100644
 --- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py
 +++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
 @@ -57,6 +57,28 @@ from .ops.hc import (
@@ -54,7 +54,7 @@ index 27a6940bc3..7a416c5258 100644
          else:
              self._use_hc_down_silu_sm100 = False
              self.input_mix_weight_down = ReplicatedLinear(
-@@ -198,6 +226,26 @@ class GatedResidual(nn.Module):
+@@ -198,6 +226,29 @@ class GatedResidual(nn.Module):
          if not self.use_combine:
              return hc_silu(self.input_mix_weight_down(xn), self.hc_count), None
  
@@ -62,6 +62,9 @@ index 27a6940bc3..7a416c5258 100644
 +        # fused kernel that actually beats the padded ssgemm path.
 +        use_musa_fused = (
 +            self._use_musa_hc_down_silu
++            and isinstance(
++                self.input_mix_weight_down_block_inject, MergedColumnParallelLinear
++            )
 +            and not envs.VLLM_BATCH_INVARIANT
 +            and _musa_supports_hc_down_silu(
 +                xn,
@@ -81,7 +84,7 @@ index 27a6940bc3..7a416c5258 100644
          num_tokens = xn.shape[0]
          use_sm100 = self._use_hc_down_silu_sm100 and isinstance(
              self.input_mix_weight_down_block_inject, MergedColumnParallelLinear
-@@ -279,6 +327,34 @@ class GatedResidual(nn.Module):
+@@ -279,6 +330,38 @@ class GatedResidual(nn.Module):
          gate = self.input_mix_weight_up(lowrank)  # [M, D]
          return hc_gate_mix(xn, gate, self.hc_count)
  
@@ -92,6 +95,10 @@ index 27a6940bc3..7a416c5258 100644
 +        if (
 +            current_platform.is_musa()
 +            and self.use_combine
++            and isinstance(
++                self.input_mix_weight_down_block_inject, MergedColumnParallelLinear
++            )
++            and isinstance(self.input_mix_weight_up, ReplicatedLinear)
 +            and not envs.VLLM_BATCH_INVARIANT
 +            and _musa_supports_hc_mix_prefill(
 +                xn,
@@ -116,7 +123,7 @@ index 27a6940bc3..7a416c5258 100644
      def mix(
          self, hidden_states: torch.Tensor
      ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-@@ -289,8 +365,7 @@ class GatedResidual(nn.Module):
+@@ -289,8 +372,7 @@ class GatedResidual(nn.Module):
              self.hc_count,
          )
  
@@ -126,7 +133,7 @@ index 27a6940bc3..7a416c5258 100644
  
          return hidden_states, block_input, injection
  
-@@ -316,8 +391,7 @@ class GatedResidual(nn.Module):
+@@ -316,8 +398,7 @@ class GatedResidual(nn.Module):
              self.hc_count,
          )
  
@@ -136,7 +143,7 @@ index 27a6940bc3..7a416c5258 100644
  
          return hidden_states, block_input, injection
  
-@@ -327,6 +401,22 @@ class GatedResidual(nn.Module):
+@@ -327,6 +408,22 @@ class GatedResidual(nn.Module):
          block_output: BlockOutput,
          injection: torch.Tensor | None,
      ) -> torch.Tensor:

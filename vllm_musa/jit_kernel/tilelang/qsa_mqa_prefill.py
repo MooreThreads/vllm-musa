@@ -197,10 +197,10 @@ def _paged_prefill_kernel(
                                 if (
                                     (row >= request_start)
                                     and (row < request_end)
-                                    and (row < num_queries)
+                                    and (row < query_offset + num_queries)
                                     and (column < logits_width)
                                 ):
-                                    logits[group_row + qi, key_base + n] = (
+                                    logits[row - query_offset, key_base + n] = (
                                         T.if_then_else(
                                             column < visible_blocks[row],
                                             reduced[n, qi] * inv_scale,
@@ -264,10 +264,10 @@ def _paged_prefill_kernel(
                                 if (
                                     (row >= request_start)
                                     and (row < request_end)
-                                    and (row < num_queries)
+                                    and (row < query_offset + num_queries)
                                     and (column < logits_width)
                                 ):
-                                    logits[tile_start + qi, key_base + n] = (
+                                    logits[row - query_offset, key_base + n] = (
                                         T.if_then_else(
                                             column < visible_blocks[row],
                                             reduced[n, qi] * inv_scale,
