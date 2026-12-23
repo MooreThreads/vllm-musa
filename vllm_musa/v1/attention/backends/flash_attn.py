@@ -1201,16 +1201,18 @@ class FlashAttentionImpl(AttentionImpl):
             max_seqlen_q=1,
         ):
             return False
-        mp22_split_kv_decode(
-            q,
-            key_cache,
-            value_cache,
-            page_table,
-            cache_seqlens,
-            out,
-            self.scale,
+        return (
+            mp22_split_kv_decode(
+                q,
+                key_cache,
+                value_cache,
+                page_table,
+                cache_seqlens,
+                out,
+                self.scale,
+            )
+            is not None
         )
-        return True
 
     def forward(
         self,
@@ -1348,16 +1350,18 @@ class FlashAttentionImpl(AttentionImpl):
                     decode_q = query[:num_decode_tokens].view(
                         -1, self.num_heads, self.head_size
                     )
-                    decode_out = output[:num_decode_tokens].view(
-                        -1, self.num_heads, self.head_size
-                    )
-                    if not self._try_mp22_split_kv_decode(
-                        decode_q,
-                        key_cache,
-                        value_cache,
-                        attn_metadata.decode_block_table,
-                        attn_metadata.decode_seq_lens,
-                        decode_out,
+                    if not (
+                        self._mp22_split_kv_ok
+                        and self._try_mp22_split_kv_decode(
+                            decode_q,
+                            key_cache,
+                            value_cache,
+                            attn_metadata.decode_block_table,
+                            attn_metadata.decode_seq_lens,
+                            output[:num_decode_tokens].view(
+                                -1, self.num_heads, self.head_size
+                            ),
+                        )
                     ):
                         decode_descale_shape = (num_decodes, self.num_kv_heads)
                         decode_output = flash_attn_with_kvcache(
@@ -1442,16 +1446,18 @@ class FlashAttentionImpl(AttentionImpl):
                     decode_q = query[:num_decode_tokens].view(
                         -1, self.num_heads, self.head_size
                     )
-                    decode_out = output[:num_decode_tokens].view(
-                        -1, self.num_heads, self.head_size
-                    )
-                    if not self._try_mp22_split_kv_decode(
-                        decode_q,
-                        key_cache,
-                        value_cache,
-                        attn_metadata.decode_block_table,
-                        attn_metadata.decode_seq_lens,
-                        decode_out,
+                    if not (
+                        self._mp22_split_kv_ok
+                        and self._try_mp22_split_kv_decode(
+                            decode_q,
+                            key_cache,
+                            value_cache,
+                            attn_metadata.decode_block_table,
+                            attn_metadata.decode_seq_lens,
+                            output[:num_decode_tokens].view(
+                                -1, self.num_heads, self.head_size
+                            ),
+                        )
                     ):
                         output[:num_decode_tokens] = flash_attn_with_kvcache(
                             q=decode_q,

@@ -6,11 +6,20 @@ This module is intentionally not imported from :mod:`vllm_musa.kernels`.
 ``vllm_musa.v1.attention.backends.flash_attn`` imports it lazily only for
 pure decode calls on MP22 devices (compute capability ``(2, 2)``).
 
-MP22 executes with native ``warpSize=128``, so ``num_warps=1`` paired with
-``BLOCK_N=32 == page_size`` and ``HEAD_DIM=128`` maps each tile cleanly to a
-single wave and requires one block-table lookup per tile.  All MTT S5000
-(``mp_31``) / MATE paths and unsupported shapes/dtypes remain untouched and
-fall back to ``flash_attn_with_kvcache``.
+Why this module is separate from upstream ``triton_decode_attention``:
+On MTT S4000 (``mp_22``), both ``torch.musa.get_device_properties(0).warp_size``
+and Triton's ``GPUTarget(backend='musa', arch=22, warp_size=128)`` report
+``warp_size=128`` (distinct from MTT S5000 / ``mp_31``, which uses 32-lane
+warps).  Upstream ``decode_attention_fwd`` launches ``num_warps=4`` and
+``BLOCK_H=16``; on MP22 (Qwen3-8B, BF16, ``H_q=32, H_kv=8, D=128, page=32``)
+that default is 10.1x-11.2x slower than this ``num_warps=1``, per-Q-head,
+``BLOCK_N=32 == page_size`` specialization (e.g. ``B=1,S=4K``: 1.1615 ms vs
+0.1138 ms; ``B=32,S=4K``: 26.0277 ms vs 2.3262 ms; ``B=64,S=4K``: 51.2597 ms
+vs 4.6735 ms).  Keeping the kernel isolated here avoids patching upstream
+``triton_decode_attention.py`` for a single non-S5000 arch.
+
+All MTT S5000 (``mp_31``) / MATE paths and unsupported shapes/dtypes remain
+untouched and fall back to ``flash_attn_with_kvcache``.
 """
 
 from __future__ import annotations
@@ -19,13 +28,15 @@ import torch
 from torch import Tensor
 from vllm.triton_utils import tl, triton
 
+from vllm_musa.utils.graph import is_current_stream_capturing
+
 _LOG2E = 1.4426950408889634
 _SUPPORTED_HEAD_DIM = 128
 _SUPPORTED_PAGE_SIZE = 32
 _SUPPORTED_DTYPES = (torch.float16, torch.bfloat16)
 
 _MP22_DEVICE_CACHE: dict[int, bool] = {}
-_SCRATCH: dict[tuple[torch.device, int, int, int], tuple[Tensor, Tensor]] = {}
+_SCRATCH: dict[tuple[torch.device, int, int, int, int], tuple[Tensor, Tensor]] = {}
 
 
 def is_mp22_device(device: torch.device) -> bool:
@@ -98,16 +109,28 @@ def can_use_mp22_split_kv_decode(
     return q.stride(2) == 1 and k_cache.stride(3) == 1 and v_cache.stride(3) == 1
 
 
+def _current_stream_id(device: torch.device) -> int:
+    if device.type == "musa":
+        return int(torch.musa.current_stream(device).musa_stream)
+    return 0
+
+
 def _get_scratch(
     device: torch.device,
     batch_size: int,
     num_q_heads: int,
     num_splits: int,
     head_dim: int,
-) -> tuple[Tensor, Tensor]:
-    key = (device, num_q_heads, num_splits, head_dim)
+) -> tuple[Tensor, Tensor] | None:
+    # Reuse is ordered on one stream; concurrent streams (e.g. DBO) need
+    # separate scratch buffers.
+    stream_id = _current_stream_id(device)
+    key = (device, stream_id, num_q_heads, num_splits, head_dim)
     entry = _SCRATCH.get(key)
     if entry is None or entry[0].shape[0] < batch_size:
+        # Never allocate new scratch tensors inside graph capture.
+        if is_current_stream_capturing():
+            return None
         cap = max(batch_size, 256 if entry is None else entry[0].shape[0] * 2)
         mid_out = torch.empty(
             (cap, num_q_heads, num_splits, head_dim),
@@ -198,8 +221,8 @@ def _mp22_split_kv_stage1(
     for cur_n in range(start_n, end_n, BLOCK_N):
         pos = cur_n + offs_n
         mask_n = pos < end_n
-        # BLOCK_N == PAGE_SIZE == 32: one block-table lookup per tile.
-        phys_blk = tl.load(base_bt + (cur_n // PAGE_SIZE) * stride_btn)
+        # Cast to int64 so phys_blk * stride_kb does not wrap past 32k blocks.
+        phys_blk = tl.load(base_bt + (cur_n // PAGE_SIZE) * stride_btn).to(tl.int64)
         k_ptrs = base_k + phys_blk * stride_kb + offs_n[:, None] * stride_kp
         v_ptrs = base_v + phys_blk * stride_vb + offs_n[:, None] * stride_vp
 
@@ -281,15 +304,20 @@ def mp22_split_kv_decode(
     cache_seqlens: Tensor,
     out: Tensor,
     softmax_scale: float,
-) -> Tensor:
-    """Run two-stage Split-KV paged attention for a pure decode batch on MP22."""
+) -> Tensor | None:
+    """Run two-stage Split-KV paged attention for a pure decode batch on MP22.
+
+    Returns ``None`` if scratch buffers are unavailable inside graph capture so
+    the caller can fall back cleanly to ``flash_attn_with_kvcache``.
+    """
     batch_size, num_q_heads, head_dim = q.shape
     num_kv_heads = k_cache.shape[2]
     gqa_group = num_q_heads // num_kv_heads
     num_splits = pick_num_splits(batch_size)
-    mid_out, mid_lse = _get_scratch(
-        q.device, batch_size, num_q_heads, num_splits, head_dim
-    )
+    scratch = _get_scratch(q.device, batch_size, num_q_heads, num_splits, head_dim)
+    if scratch is None:
+        return None
+    mid_out, mid_lse = scratch
 
     _mp22_split_kv_stage1[(batch_size, num_q_heads, num_splits)](
         q,
