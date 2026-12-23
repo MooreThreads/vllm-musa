@@ -19,13 +19,15 @@ from .test_deepseek_v41_optimization_contract import (
 
 
 @pytest.mark.parametrize("backend", ["auto", "packed_fp8_moe", "deep_gemm_mega_moe"])
-def test_mega_mhc_is_independent_of_moe_backend(backend):
-    config = _v41_mxfp4_config(speculative_method="dspark")
+@pytest.mark.parametrize("speculative_method", [None, "dspark"])
+def test_mega_mhc_enabled_by_default(backend, speculative_method):
+    config = _v41_mxfp4_config(speculative_method=speculative_method)
     config.kernel_config = SimpleNamespace(moe_backend=backend)
-    assert policy.musa_forward_context(config, 4096) == {}
-    config.additional_config = {"musa_enable_mega_mhc": True}
+    config.additional_config = {}
     assert policy.musa_forward_context(config, 256) == {}
     assert policy.musa_forward_context(config, 257) == {mega.MEGA_MHC_CONFIG_KEY: True}
+    config.additional_config = {"musa_enable_mega_mhc": False}
+    assert policy.musa_forward_context(config, 4096) == {}
 
 
 def test_mega_mhc_requires_supported_v41_mxfp4() -> None:
@@ -39,7 +41,7 @@ def test_mega_mhc_requires_supported_v41_mxfp4() -> None:
         assert policy.musa_forward_context(unsupported, 512) == {}
 
 
-def test_mega_mhc_requires_explicit_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mega_mhc_disabled_or_invalid_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     def unexpected_resolve(*args, **kwargs):
         pytest.fail("disabled MegaMHC should not resolve the model contract")
 
@@ -429,9 +431,10 @@ def test_warmup_mate_mega_mhc_for_model_selects_eligible_buckets(
         get_model=_FakeModel,
         scheduler_config=SimpleNamespace(max_num_batched_tokens=1024),
     )
+    worker.vllm_config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: False}
     policy.run_musa_pre_input_prep_warmup(worker, [320])
     assert warmed == []
-    worker.vllm_config.additional_config = {mega.MEGA_MHC_CONFIG_KEY: True}
+    worker.vllm_config.additional_config = {}
     policy.run_musa_pre_input_prep_warmup(worker, [4, 5, 10, 20, 40, 80, 160, 320])
     # Capture sizes <= 256 are excluded by default; >= 257 and <= 1024 are warmed.
     assert warmed == [257, 320, 512, 1024]

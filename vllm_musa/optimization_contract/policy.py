@@ -600,11 +600,11 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
 
 
 def use_mega_mhc(vllm_config: Any, num_tokens: int | None) -> bool:
-    config = getattr(vllm_config, "additional_config", None)
+    config = getattr(vllm_config, "additional_config", {})
     return (
         (num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS)
         and isinstance(config, Mapping)
-        and config.get(mega.MEGA_MHC_CONFIG_KEY) is True
+        and config.get(mega.MEGA_MHC_CONFIG_KEY, True) is True
         and matches_mxfp4_execution(resolve_optimization_contract(vllm_config))
     )
 
