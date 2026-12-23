@@ -10,8 +10,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def _run_contract_checks() -> None:
     import importlib.util
-    from types import SimpleNamespace
+    from types import ModuleType, SimpleNamespace
     from unittest import mock
+
+    import torch
+    import vllm.platforms as platforms
+
+    if not hasattr(torch, "musa") or not torch.musa.is_available():
+        platforms.Platform.is_musa = lambda self=None: False
+        mate_stub = ModuleType("mate")
+        setattr(mate_stub, "moe_fused_gate", lambda *args, **kwargs: None)
+        sys.modules["mate"] = mate_stub
 
     package_root = REPO_ROOT / "vllm_musa"
     spec = importlib.util.spec_from_file_location(
@@ -23,8 +32,6 @@ def _run_contract_checks() -> None:
     candidate = importlib.util.module_from_spec(spec)
     sys.modules["vllm_musa"] = candidate
     spec.loader.exec_module(candidate)
-
-    import torch
 
     from vllm_musa.model_executor.layers.fused_moe.router import (
         fused_topk_router as plain_router,

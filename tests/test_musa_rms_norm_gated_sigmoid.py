@@ -2,6 +2,9 @@
 # ruff: noqa: I001
 """MUSA RMSNormGated sigmoid gating and strided-gate fast path."""
 
+import sys
+from types import ModuleType
+
 import pytest
 
 # isort: off
@@ -32,10 +35,9 @@ def test_musa_rms_norm_gated_dispatches_sigmoid_with_strided_gate(monkeypatch):
         calls.append(kwargs)
         return torch.empty_like(kwargs["x"])
 
-    monkeypatch.setattr(
-        "vllm_musa.jit_kernel.tilelang.layernorm_gated.rms_norm_gated",
-        _fake_rms_norm_gated,
-    )
+    fake_module = ModuleType("vllm_musa.jit_kernel.tilelang.layernorm_gated")
+    setattr(fake_module, "rms_norm_gated", _fake_rms_norm_gated)
+    monkeypatch.setitem(sys.modules, fake_module.__name__, fake_module)
     norm = object.__new__(MusaRMSNormGated)
     torch.nn.Module.__init__(norm)
     norm.bias = None
