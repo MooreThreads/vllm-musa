@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/hyperconnection.py.patch
  1 file changed, 101 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/hyperconnection.py b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
-index 27a6940..75f741d 100644
+index 27a6940bc3..75f741d287 100644
 --- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py
 +++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
 @@ -57,6 +57,28 @@ from .ops.hc import (
