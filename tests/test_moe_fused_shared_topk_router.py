@@ -19,7 +19,7 @@ def _run_contract_checks() -> None:
     if not hasattr(torch, "musa") or not torch.musa.is_available():
         platforms.Platform.is_musa = lambda self=None: False
         mate_stub = ModuleType("mate")
-        setattr(mate_stub, "moe_fused_gate", lambda *args, **kwargs: None)
+        mate_stub.moe_fused_gate = lambda *args, **kwargs: None
         sys.modules["mate"] = mate_stub
 
     package_root = REPO_ROOT / "vllm_musa"

@@ -36,7 +36,7 @@ def test_musa_rms_norm_gated_dispatches_sigmoid_with_strided_gate(monkeypatch):
         return torch.empty_like(kwargs["x"])
 
     fake_module = ModuleType("vllm_musa.jit_kernel.tilelang.layernorm_gated")
-    setattr(fake_module, "rms_norm_gated", _fake_rms_norm_gated)
+    fake_module.rms_norm_gated = _fake_rms_norm_gated
     monkeypatch.setitem(sys.modules, fake_module.__name__, fake_module)
     norm = object.__new__(MusaRMSNormGated)
     torch.nn.Module.__init__(norm)
