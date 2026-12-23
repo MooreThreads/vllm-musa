@@ -257,6 +257,12 @@ use the original path, 1025 use per-expert GEMM. Zero allows every nonempty
 eligible step. Draft layers and unsupported models keep the original path.
 To disable it regardless of row count, pass `--kernel-config '{"enable_moe_per_expert_gemm": false}'`.
 
+With EP enabled and expert load balancing disabled, eligible per-expert steps
+pack local routes by default. To compare only the permutation, keep the threshold
+unchanged and pass `--kernel-config '{"enable_moe_packed_routes": false}'`.
+If `--kernel-config` is already set, merge the key into the existing JSON
+object to preserve the tuned threshold.
+
 With expert parallelism the per-expert path quantizes through the last
 aligned expert row, including padding between experts.
 
