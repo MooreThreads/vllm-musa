@@ -233,6 +233,7 @@ def test_fp8_fold_hook_appends_a_padded_shared_slot() -> None:
 
 def test_qwen4_moe_fold_bypasses_outside_shared(monkeypatch) -> None:
     from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
+
     import vllm_musa.model_executor.layers.fused_moe.shared_expert_fold as shared_fold
 
     monkeypatch.setattr(

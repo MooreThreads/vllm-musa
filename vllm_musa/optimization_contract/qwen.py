@@ -94,7 +94,6 @@ _QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES = frozenset(
         (2560, 320, 64),
     }
 )
-_QWEN4_DEEPGEMM_PREFILL_MIN_TOKENS = 16384
 
 
 def fused_moe_optimization_features(
@@ -107,8 +106,6 @@ def fused_moe_optimization_features(
     features = FusedMoEOptimizationFeature(0)
     if contract.prefers(OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV):
         features |= FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
-    if contract.prefers(OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL):
-        features |= FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
     return int(features)
 
 
@@ -148,28 +145,6 @@ def qwen4_fused_moe_gemv_allowed(
     return (hidden_size, intermediate_size, block_shape[0]) not in (
         _QWEN4_PAUSED_FUSED_MOE_GEMV_SHAPES
     )
-
-
-def qwen4_deepgemm_prefill_min_tokens(
-    *,
-    local_experts: int,
-    w1_output_size: int,
-    hidden_size: int,
-    top_k: int,
-    block_shape: list[int] | None,
-    musa_optimization_features: int,
-) -> int | None:
-    """Return the Qwen3.8 token floor, or ``None`` when ineligible."""
-
-    if not (
-        musa_optimization_features & FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
-        and block_shape == [128, 128]
-        and w1_output_size == 256
-        and hidden_size == 2560
-        and (local_experts, top_k) in ((512, 10), (513, 11))
-    ):
-        return None
-    return _QWEN4_DEEPGEMM_PREFILL_MIN_TOKENS
 
 
 def matches_qwen35_moe_bf16_prefill_layer(
@@ -466,12 +441,7 @@ def resolve_qwen_contract(
         and model.dtype == "bfloat16"
         and model.quantization == "fp8"
     ):
-        preferred.update(
-            {
-                OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV,
-                OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL,
-            }
-        )
+        preferred.add(OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV)
     if model.family is ModelFamily.QWEN35_36:
         # The FP8 fold is safe once the quant method observes a route that has
         # already been extended by the fused routed+shared gate. The quant

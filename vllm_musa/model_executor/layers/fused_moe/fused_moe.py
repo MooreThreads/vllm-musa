@@ -8,7 +8,6 @@ import time
 from functools import cache
 
 import torch
-from vllm import _custom_ops as ops
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.utils import moe_kernel_quantize_input
 from vllm.model_executor.layers.quantization.utils.mxfp4_utils import dequant_mxfp4
@@ -25,6 +24,7 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
 )
 from vllm.platforms import current_platform
 
+from vllm import _custom_ops as ops
 from vllm_musa import _custom_ops as musa_ops
 from vllm_musa.jit_kernel.csrc.moe import maybe_fast_moe_sum
 from vllm_musa.model_executor.layers.fused_moe.dispatch_policy import (
@@ -41,7 +41,6 @@ from vllm_musa.optimization_contract import (
     matches_qwen4_fp8_block_moe_gemv_shape,
     matches_qwen35_moe_bf16_decode_gemv_layer,
     matches_qwen35_moe_bf16_prefill_layer,
-    qwen4_deepgemm_prefill_min_tokens,
     qwen4_fused_moe_gemv_allowed,
 )
 
@@ -430,26 +429,15 @@ def _moe_deepgemm_prefill_shape_supported(
     hidden_size: int,
     top_k: int,
     block_shape: list[int] | None,
-    musa_optimization_features: int = 0,
 ) -> bool:
     """Match calibrated shapes and enforce their token bucket."""
 
-    qwen4_min_tokens = qwen4_deepgemm_prefill_min_tokens(
-        local_experts=local_experts,
-        w1_output_size=w1_output_size,
-        hidden_size=hidden_size,
-        top_k=top_k,
-        block_shape=block_shape,
-        musa_optimization_features=musa_optimization_features,
-    )
-    if local_experts in (256, 257):
-        default_min_tokens = _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
-    elif qwen4_min_tokens is not None:
-        default_min_tokens = qwen4_min_tokens
-    else:
+    if local_experts not in (256, 257):
         return False
 
-    min_tokens = _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, default_min_tokens)
+    min_tokens = _env_int(
+        _DEEPGEMM_PREFILL_MIN_TOKENS_ENV, _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
+    )
     return hidden_tokens >= min_tokens
 
 
@@ -475,7 +463,6 @@ def _can_use_moe_deepgemm_prefill(
     block_shape: list[int] | None,
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
-    musa_optimization_features: int = 0,
 ) -> bool:
     """Gate the established default-on large-M DeepGEMM prefill path."""
 
@@ -531,7 +518,6 @@ def _can_use_moe_deepgemm_prefill(
             hidden_size=K,
             top_k=topk_ids.size(1),
             block_shape=block_shape,
-            musa_optimization_features=musa_optimization_features,
         )
         and N % 256 == 0
         and K % 128 == 0
@@ -1119,7 +1105,6 @@ def _maybe_moe_deepgemm_prefill(
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
     swiglu_limit: float | None = None,
-    musa_optimization_features: int = 0,
 ) -> torch.Tensor | None:
     global _DEEPGEMM_PREFILL_WARNED
 
@@ -1144,7 +1129,6 @@ def _maybe_moe_deepgemm_prefill(
         block_shape=block_shape,
         w1_bias=w1_bias,
         w2_bias=w2_bias,
-        musa_optimization_features=musa_optimization_features,
     ):
         return None
 
@@ -2252,7 +2236,6 @@ def fused_experts_impl(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             swiglu_limit=_swiglu_limit,
-            musa_optimization_features=musa_optimization_features,
         )
         if deepgemm_prefill_output is not None:
             return deepgemm_prefill_output
@@ -2432,6 +2415,7 @@ def _musa_fused_experts_impl_dispatch(
     w2_bias: torch.Tensor | None = None,
     per_out_ch_quant: bool | None = None,
     gemm1_clamp_limit: float | None = None,
+    *,
     musa_optimization_features: int = 0,
 ) -> torch.Tensor:
     if gemm1_clamp_limit is not None and gemm1_clamp_limit <= 0:
@@ -2923,7 +2907,6 @@ def _musa_fused_experts_impl_dispatch(
             hidden_size=w1.shape[2],
             top_k=topk_ids.size(1),
             block_shape=block_shape,
-            musa_optimization_features=musa_optimization_features,
         )
     )
     if (
@@ -2963,7 +2946,6 @@ def _musa_fused_experts_impl_dispatch(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             swiglu_limit=gemm1_clamp_limit,
-            musa_optimization_features=musa_optimization_features,
         )
         if deepgemm_prefill_output is not None:
             return deepgemm_prefill_output
