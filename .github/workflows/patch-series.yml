@@ -220,7 +220,7 @@ jobs:
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt cbor2
           python -m pytest -q tests/test_platform_physical_capability.py \
             tests/test_p0_p1_scan_bugfixes.py
-      - name: Check FP8 graph policy, DeepSeek-V4 IndexCache, adaptive verification and QSA on CPU
+      - name: Check FP8 graph policy, DeepSeek IndexCache selection and MoE layout, adaptive verification and QSA on CPU
         env:
           PYTHONPATH: third_party/vllm:.
         run: |
@@ -231,6 +231,10 @@ jobs:
             tests/test_deepseek_v4_index_cache_selection.py \
             tests/test_dsv41_adaptive_verification.py \
             tests/test_qsa_musa_topk.py
+          python tools/run_applied_tests.py -q --noconftest \
+            third_party/vllm/tests/model_executor/test_deepseek_v2_sequence_parallel.py \
+            third_party/vllm/tests/model_executor/test_mistral_large_3_eagle.py \
+            -k "not loads_weights and not preserves_target_config"
       - name: Check FP8 TP loading, logits, sequence parallelism and graph registration on CPU
         env:
           PYTHONPATH: third_party/vllm:.

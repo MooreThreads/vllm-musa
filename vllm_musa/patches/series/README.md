@@ -1,6 +1,6 @@
 # vLLM v0.36.0rc1 build-time patch series
 
-Currently **155 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **156 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`89a179d9749db0b58f34f7e2fc4e230d5a7051de`,
 release `v0.36.0rc1`). Build-time source patches are separate from the runtime
@@ -13,7 +13,7 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (59 single-file patches): `csrc/` LibTorch Stable ABI and
+- `00-foundation/` (60 single-file patches): `csrc/` LibTorch Stable ABI and
   `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral GPU worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
@@ -41,6 +41,7 @@ commits directly), then verify with
 | --- | --- | --- |
 | `00-foundation/csrc/activation_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/activation_kernels.cu` |
 | `00-foundation/csrc/core/cuda_compat.h.patch` | `00-foundation` | MUSA source adaptation for `csrc/core/cuda_compat.h` |
+| `00-foundation/csrc/core/vec_dtypes/dtype_float16.cuh.patch` | `00-foundation` | Use MUSA FP16 intrinsics instead of inline PTX conversions and arithmetic. |
 | `00-foundation/csrc/custom_all_reduce.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/custom_all_reduce.cu` |
 | `00-foundation/csrc/custom_all_reduce.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/custom_all_reduce.cuh` |
 | `00-foundation/csrc/moe/topk_softmax_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/moe/topk_softmax_kernels.cu` |
@@ -113,7 +114,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/attention/attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/attention/attention.py` |
 | `01-components/vllm/model_executor/layers/attention/mla_attention.py.patch` | `01-components` | Pack sparse MLA K and V projection weights once at load time. |
 | `01-components/vllm/model_executor/layers/fused_moe/activation.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/activation.py` |
-| `01-components/vllm/model_executor/layers/fused_moe/all2all_utils.py.patch` | `01-components` | Defer importing the optional Mooncake EP extension until the backend is selected. |
+| `01-components/vllm/model_executor/layers/fused_moe/all2all_utils.py.patch` | `01-components` | Defer optional Mooncake EP import and size DeepEP LL buffers per shard. |
 | `01-components/vllm/model_executor/layers/fused_moe/config.py.patch` | `01-components` | Select per-expert GEMM eligibility at layer construction. |
 | `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch` | `01-components` | Bind the masked activation quantizer when constructing DeepEP LL experts. |
