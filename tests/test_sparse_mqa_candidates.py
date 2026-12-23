@@ -1408,10 +1408,9 @@ def test_update_draft_decode_metadata_refreshes_musa_schedule_metadata(
         arange_buffer=[0, 1, 2, 3, 4],
         compress_ratio=1,
         kv_cache_spec=SimpleNamespace(num_states=64),
-        num_sms=32,
     )
     namespace["update_draft_decode_metadata"](builder, metadata)
-    get_meta.assert_called_once_with(squeezed, 64, 32)
+    get_meta.assert_called_once_with(squeezed, 64, 8)
     schedule.copy_.assert_called_once_with(refreshed)
 
     get_meta.return_value = SimpleNamespace(shape=(1, 2))

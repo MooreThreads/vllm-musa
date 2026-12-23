@@ -27,6 +27,7 @@ def _row_split_masked_silu_mul_quant(
     SPLITS: tl.constexpr,
     FP8_MIN: tl.constexpr,
     FP8_MAX: tl.constexpr,
+    CLAMP_LIMIT: tl.constexpr,
 ):
     groups = WIDTH // GROUP
     expert = (tl.program_id(0) // groups).to(tl.int64)
@@ -41,6 +42,10 @@ def _row_split_masked_silu_mul_quant(
     for row in tl.range(tl.program_id(1), rows, SPLITS, num_stages=4):
         gate = tl.load(gate_ptr + row * stride_row).to(tl.float32)
         up = tl.load(gate_ptr + row * stride_row + WIDTH * stride_col)
+        if CLAMP_LIMIT is not None:
+            limit = tl.full((), CLAMP_LIMIT, x.dtype.element_ty).to(tl.float32)
+            gate = tl.minimum(gate, limit)
+            up = tl.clamp(up, -limit, limit)
         value = gate * (1.0 / (1.0 + tl.exp(-gate))) * up
         scale = tl.maximum(tl.max(tl.abs(value)), 1e-10) * (1.0 / FP8_MAX)
         quant = tl.clamp(value / scale, FP8_MIN, FP8_MAX).to(output.dtype.element_ty)
@@ -53,6 +58,7 @@ def row_split_masked_silu_mul_quant(
     tokens_per_expert: torch.Tensor,
     *,
     quant_scale_fmt: Literal[DeepGemmQuantScaleFMT.FLOAT32],
+    clamp_limit: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Quantize valid expert rows with the column-major FP32 scales W2 expects."""
     group = 128
@@ -78,6 +84,7 @@ def row_split_masked_silu_mul_quant(
         group,
         splits,
         *get_fp8_min_max(),
+        clamp_limit,
         num_warps=1,
     )
     return output, scales

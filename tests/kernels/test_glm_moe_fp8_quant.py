@@ -17,16 +17,17 @@ split = import_module("vllm_musa.model_executor.layers.fused_moe.masked_quant")
 
 
 @pytest.mark.parametrize("capacity", [64, 1024])
-def test_masked_silu_row_split(capacity):
+@pytest.mark.parametrize("clamp_limit", [None, 0.75])
+def test_masked_silu_row_split(capacity, clamp_limit):
     rows = [0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 24, 31, 39, 47, 48, capacity]
     counts = torch.tensor(rows, dtype=torch.int32, device="musa")
     x = torch.randn((len(rows), capacity, 4096), dtype=torch.bfloat16, device="musa")
     fmt = native.DeepGemmQuantScaleFMT.FLOAT32
     expected, scales = native.persistent_masked_m_silu_mul_quant(
-        x, counts, quant_scale_fmt=fmt
+        x, counts, quant_scale_fmt=fmt, clamp_limit=clamp_limit
     )
     actual, actual_scales = split.row_split_masked_silu_mul_quant(
-        x, counts, quant_scale_fmt=fmt
+        x, counts, quant_scale_fmt=fmt, clamp_limit=clamp_limit
     )
 
     assert actual.dtype == expected.dtype
