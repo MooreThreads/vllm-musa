@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/dspark.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/dspark.py.patch
 ---
- vllm/models/deepseek_v4/nvidia/dspark.py | 25 +++++++++++++++++++++---
- 1 file changed, 22 insertions(+), 3 deletions(-)
+ vllm/models/deepseek_v4/nvidia/dspark.py | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/dspark.py b/vllm/models/deepseek_v4/nvidia/dspark.py
-index 2a40412e93..a032e8ed7e 100644
+index 2a40412e93..ede1646661 100644
 --- a/vllm/models/deepseek_v4/nvidia/dspark.py
 +++ b/vllm/models/deepseek_v4/nvidia/dspark.py
 @@ -24,6 +24,7 @@ from vllm.distributed import (
@@ -20,7 +20,15 @@ index 2a40412e93..a032e8ed7e 100644
  from vllm.model_executor.kernels.mhc.tilelang import (
      hc_head_fused_kernel_tilelang,
      mhc_post_tilelang,
-@@ -298,6 +299,19 @@ def _insert_context_kv(
+@@ -60,6 +61,7 @@ from .model import (
+     DeepseekV4MixtureOfExperts,
+     DeepseekV4Model,
+     DeepseekV4MoE,
++    _resolve_expert_dtype,
+     _use_sequence_parallel,
+     make_deepseek_v4_expert_params_mapping,
+     prepare_mega_gate_routing_metadata,
+@@ -298,6 +300,19 @@ def _insert_context_kv(
      block_size = attn.swa_cache_layer.block_size
      cos_sin_cache = attn.rotary_emb.cos_sin_cache
      cache_dtype = swa_cache.dtype
@@ -40,17 +48,11 @@ index 2a40412e93..a032e8ed7e 100644
      n_ctx = kv.shape[0]
      dummy_q = torch.zeros(
          (n_ctx, attn.n_local_heads, attn.head_dim),
-@@ -466,10 +480,15 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
+@@ -466,10 +481,9 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
                  num_experts=self.config.n_routed_experts,
                  num_redundant_experts=first_layer.ffn.n_redundant_experts,
              )
-+        expert_dtype = getattr(self.config, "expert_dtype", None)
-+        resolved_quant_dtype = getattr(self.quant_config, "expert_dtype", None)
-+        if resolved_quant_dtype in ("fp4", "fp8") and (
-+            expert_dtype is None
-+            or (expert_dtype == "fp4" and resolved_quant_dtype == "fp8")
-+        ):
-+            expert_dtype = resolved_quant_dtype
++        expert_dtype = _resolve_expert_dtype(self.config, self.quant_config)
          expert_scale_suffix = (
 -            ".weight_scale"
 -            if getattr(self.config, "expert_dtype", "fp4") == "fp4"

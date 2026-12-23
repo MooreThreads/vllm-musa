@@ -189,6 +189,42 @@ vllm serve /models/DeepSeek-V4.1-Flash-1017 \
   --speculative-config '{"method":"dspark","num_speculative_tokens":4,"draft_sample_method":"greedy","enable_adaptive_verification":false}'
 ```
 
+## MATE kernels
+
+### MegaMHC (enabled by default)
+
+MegaMHC runs independently of `moe_backend` for eligible MXFP4 delayed post/pre
+operations with at least 257 tokens per rank, counted after any sequence-parallel
+sharding. Smaller batches use the existing mHC path. Look for
+`MATE MegaMHC executed` in the worker logs.
+
+To disable MegaMHC, add `--additional-config '{"musa_enable_mega_mhc":false}'`.
+
+### Optional MegaMoE and MegaGate
+
+MegaMoE and MegaGate are off by default. With MATE `0.2.9`, add
+`--kernel-config '{"moe_backend":"deep_gemm_mega_moe"}'` to enable MegaMoE and
+eligible MegaGate calls. Look for `MATE MegaMoE executed` and
+`MATE MegaGate executed` in the worker logs.
+
+On S5000, MATE MegaMoE uses FP8 × FP8. It loads the same MXFP4 checkpoint
+but expands routed experts to E4M3 with FP32 block scales in memory. Loading
+fails if the weights cannot be represented exactly. This path uses more GPU
+memory than the default packed FP4 path. Shared experts run separately.
+
+For a single 512K-token prompt plus 1K output tokens with MegaMoE on eight
+80 GiB S5000s, set `PYTORCH_MUSA_ALLOC_CONF=expandable_segments:True` and
+apply these memory overrides. The graph sizes below assume six tokens per
+decode step.
+
+```bash
+  --max-model-len 528384 \
+  --max-num-seqs 1 \
+  --max-num-batched-tokens 3072 \
+  --gpu-memory-utilization 0.942 \
+  --compilation-config '{"mode":"NONE","cudagraph_mode":"FULL_DECODE_ONLY","max_cudagraph_capture_size":6,"cudagraph_capture_sizes":[4,6],"cudagraph_copy_inputs":false}'
+```
+
 ## 1M long-context overrides
 
 To run 1M (`1,048,576`) context testing on a single 8x S5000 (80 GiB) node,

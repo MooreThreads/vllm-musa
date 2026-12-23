@@ -10,12 +10,14 @@ consumer.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from .resolver import config_attr, resolve_optimization_contract
+from . import mega
+from .deepseek_v41 import _DEEPSEEK_V41_MODEL_TYPES, matches_mxfp4_execution
+from .resolver import _text_config, config_attr, resolve_optimization_contract
 from .types import ModelFamily, MusaOptimizationContract, OptimizationFeature
 
 _DEEPSEEK_V4_SPARSE_PADDED_HEADS = 64
@@ -597,6 +599,27 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
     return getattr(hf_config, "model_type", None) in ("qwen3_5", "qwen3_5_moe")
 
 
+def use_mega_mhc(vllm_config: Any, num_tokens: int | None) -> bool:
+    if num_tokens is not None and num_tokens < mega.MEGA_MHC_MIN_TOKENS:
+        return False
+    config = getattr(vllm_config, "additional_config", {})
+    if (
+        not isinstance(config, Mapping)
+        or config.get(mega.MEGA_MHC_CONFIG_KEY, True) is not True
+    ):
+        return False
+    text_config = _text_config(getattr(vllm_config, "model_config", None))
+    if getattr(text_config, "model_type", None) not in _DEEPSEEK_V41_MODEL_TYPES:
+        return False
+    return matches_mxfp4_execution(resolve_optimization_contract(vllm_config))
+
+
+def musa_forward_context(vllm_config: Any, num_tokens: int | None) -> dict[str, bool]:
+    if use_mega_mhc(vllm_config, num_tokens):
+        return {mega.MEGA_MHC_CONFIG_KEY: True}
+    return {}
+
+
 def run_musa_pre_input_prep_warmup(
     worker: Any, cudagraph_capture_sizes: list[int]
 ) -> None:
@@ -604,13 +627,26 @@ def run_musa_pre_input_prep_warmup(
     import sys
 
     kw = sys.modules.get("vllm.model_executor.warmup.kernel_warmup")
+    model = worker.get_model()
+    max_tokens = worker.scheduler_config.max_num_batched_tokens
     mhc_warmup = getattr(kw, "deepseek_v4_mhc_warmup", None)
     if mhc_warmup is not None:
         mhc_warmup(
-            worker.get_model(),
-            max_tokens=worker.scheduler_config.max_num_batched_tokens,
+            model,
+            max_tokens=max_tokens,
             cudagraph_capture_sizes=cudagraph_capture_sizes,
         )
+
+    if not use_mega_mhc(worker.vllm_config, max_tokens):
+        return
+
+    from vllm_musa.deepseek_v4_mhc import warmup_mate_mega_mhc_for_model
+
+    warmup_mate_mega_mhc_for_model(
+        model,
+        max_tokens=max_tokens,
+        cudagraph_capture_sizes=cudagraph_capture_sizes,
+    )
 
 
 def run_musa_jit_kernel_warmup(worker: Any) -> None:

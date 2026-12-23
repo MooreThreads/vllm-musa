@@ -1852,10 +1852,14 @@ class MusaJitCustomAllreduce:
             return self._jit_comm.custom_all_reduce(input)
         return None
 
+    def custom_reduce_scatter(self, input: torch.Tensor) -> torch.Tensor | None:
+        """Delegate sequence-parallel dim-0 reduction to the standard collective."""
+        return None
+
     def custom_all_gather(
         self,
         input: torch.Tensor,
-        dim: int = -1,
+        dim: int = 0,
         output_dtype: torch.dtype | None = None,
     ) -> torch.Tensor | None:
         if self._jit_available and self._jit_comm.should_custom_all_gather(
