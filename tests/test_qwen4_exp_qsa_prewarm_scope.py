@@ -12,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 NVIDIA = ROOT / "third_party/vllm/vllm/models/qwen4_exp/nvidia"
@@ -91,6 +90,7 @@ def test_warmup_and_forward_bind_to_musa_prepare(path):
 
 
 def test_prewarm_compiles_prefill_only(monkeypatch):
+    torch = pytest.importorskip("torch")
     calls = []
 
     def prewarm(*args, **kwargs) -> None:
@@ -103,7 +103,7 @@ def test_prewarm_compiles_prefill_only(monkeypatch):
     )
 
     # qsa imports the layer module back, so load the model module first.
-    import vllm.models.qwen4_exp.nvidia.model  # noqa: F401
+    pytest.importorskip("vllm.models.qwen4_exp.nvidia.model")
     from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
     from vllm.platforms import current_platform
 

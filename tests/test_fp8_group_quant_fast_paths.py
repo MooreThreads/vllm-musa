@@ -190,6 +190,7 @@ def test_musa_group_quant_parity_and_nonfinite() -> None:
 
     vllm_musa = pytest.importorskip("vllm_musa")
     from vllm import _custom_ops as vllm_ops
+
     from vllm_musa.jit_kernel.csrc.quant import per_token_group_quant_8bit
 
     torch.musa.set_device(0)
@@ -362,11 +363,10 @@ def test_musa_group_quant_graph_capture() -> None:
     import torch
 
     vllm_musa = pytest.importorskip("vllm_musa")
+    from vllm import _custom_ops as vllm_ops
     from vllm.model_executor.layers.quantization.utils import (
         fp8_utils as upstream_fp8_utils,
     )
-
-    from vllm import _custom_ops as vllm_ops
 
     torch.musa.set_device(0)
     vllm_musa.register_out_of_tree()
