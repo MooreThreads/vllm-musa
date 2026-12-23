@@ -1,6 +1,6 @@
 # vLLM `releases/v0.36.0` build-time patch series
 
-Currently **155 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **156 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`452a79aa358b36db10e29bd7b6698d81c4bba8c6`,
 snapshot of `releases/v0.36.0`). Build-time source patches are separate from the runtime
@@ -19,7 +19,7 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (56 single-file patches): shared operator and subsystem
+- `01-components/` (57 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (40 single-file patches): model-family adaptations mirroring
@@ -131,6 +131,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mamba/ops/ssd_combined.py` |
 | `01-components/vllm/model_executor/layers/mhc.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mhc.py` |
 | `01-components/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py` |
+| `01-components/vllm/model_executor/layers/mla.py.patch` | `01-components` | Split the replicated Q/KV A projection by token for eligible ShardQ prefills |
 | `01-components/vllm/model_executor/layers/quantization/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/__init__.py` |
 | `01-components/vllm/model_executor/layers/quantization/auto_awq.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/auto_awq.py` |
 | `01-components/vllm/model_executor/layers/quantization/auto_gptq.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/auto_gptq.py` |

@@ -247,3 +247,10 @@ jobs:
         run: |
           python tools/run_applied_tests.py -q -rs \
             tests/test_qwen2_rope_kv_presplit.py tests/test_qwen3_qk_rope_kv_presplit.py
+      - name: Test ShardQ output layout with the Triton CPU interpreter
+        env:
+          PYTHONPATH: third_party/vllm
+          TRITON_INTERPRET: '1'
+        run: |
+          python -m pip install -c third_party/vllm/requirements/test/cpu.txt triton
+          python -m pytest -q tests/test_shardq_layout.py

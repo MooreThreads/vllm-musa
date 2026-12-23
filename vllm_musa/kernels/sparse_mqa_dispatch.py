@@ -8,6 +8,14 @@ if TYPE_CHECKING:
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
 
+def contiguous_tile_rows(rows: int, keys: int, budget: int, adaptive: bool) -> int:
+    """Bound BF16 scores including MATE's Q alignment and K padding."""
+    if budget <= 0 or rows < (128 if adaptive and keys >= 32768 else 512):
+        return 0
+    row_bytes = ((keys + 63) // 64 * 64 + 128) * 2
+    return min(rows, 2048 if adaptive else 512, budget // row_bytes // 4 * 4)
+
+
 def use_deep_select(topk_backend: str, width: int, int32_indices: bool) -> bool:
     """Whether ``topk_backend`` selects a ``width``-logit row with DeepSelect.
 

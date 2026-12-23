@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/mla.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/mla.py.patch
+---
+ vllm/model_executor/layers/mla.py | 43 +++++++++++++++++++++++++++++--
+ 1 file changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/model_executor/layers/mla.py b/vllm/model_executor/layers/mla.py
+index c27056097d..1dd5b98cc9 100644
+--- a/vllm/model_executor/layers/mla.py
++++ b/vllm/model_executor/layers/mla.py
+@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING
+ 
+ import torch
+ 
+-from vllm.config import CacheConfig
++from vllm.config import CacheConfig, get_current_vllm_config
++from vllm.distributed import get_tp_group
++from vllm.forward_context import get_forward_context
+ from vllm.model_executor.custom_op import PluggableLayer
+ from vllm.model_executor.layers.attention import MLAAttention
+ from vllm.model_executor.layers.quantization import QuantizationConfig
+@@ -161,6 +163,40 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
+                 self.mla_attn.layer_name if enable_short_prefill_scoring_skip else ""
+             )
+         self.prefix = prefix
++        self.projection_group = None
++        if current_platform.device_type == "musa" and self.mla_attn.use_shardq:
++            from vllm_musa.optimization_contract import (
++                OptimizationFeature,
++                prefers_feature,
++            )
++
++            config = get_current_vllm_config()
++            if (
++                config.attention_config.sparse_mla_qkv_a_row_split
++                and config.lora_config is None
++                and prefers_feature(
++                    config, OptimizationFeature.SPARSE_MLA_QKV_A_ROW_SPLIT
++                )
++            ):
++                self.projection_group = get_tp_group()
++
++    def _project_prefill_rows(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        group = self.projection_group
++        rows = hidden_states.size(0)
++        if not 4096 <= rows <= 16384 or rows % group.world_size:
++            return self.fused_qkv_a_proj(hidden_states)[0]
++
++        metadata = get_forward_context().attn_metadata
++        layer = (
++            metadata.get(self.mla_attn.layer_name)
++            if isinstance(metadata, dict)
++            else None
++        )
++        plan = getattr(layer, "shardq", None)
++        if plan is None or plan.num_decode_tokens or plan.token_ids.numel() != rows:
++            return self.fused_qkv_a_proj(hidden_states)[0]
++        local = hidden_states.chunk(group.world_size, dim=0)[group.rank_in_group]
++        return group.all_gather(self.fused_qkv_a_proj(local)[0], dim=0)
+ 
+     def forward(
+         self,
+@@ -183,7 +219,10 @@ class MultiHeadLatentAttentionWrapper(PluggableLayer):
+                 "q_b_proj is required when q_lora_rank is not None"
+             )
+ 
+-            qkv_lora = self.fused_qkv_a_proj(hidden_states)[0]
++            if self.projection_group is not None:
++                qkv_lora = self._project_prefill_rows(hidden_states)
++            else:
++                qkv_lora = self.fused_qkv_a_proj(hidden_states)[0]
+             q_c, kv_lora = qkv_lora.split(
+                 [self.q_lora_rank, self.kv_lora_rank + self.qk_rope_head_dim],
+                 dim=-1,
