@@ -41,6 +41,26 @@ def test_mega_mhc_requires_supported_v41_mxfp4() -> None:
         assert policy.musa_forward_context(unsupported, 512) == {}
 
 
+def test_mega_mhc_skips_contract_for_other_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_resolve(*args, **kwargs):
+        pytest.fail("non-V4.1 models should not resolve the MegaMHC contract")
+
+    monkeypatch.setattr(policy, "resolve_optimization_contract", unexpected_resolve)
+    config = _v41_mxfp4_config(model_type="deepseek_v4")
+    assert policy.musa_forward_context(config, 512) == {}
+    assert policy.musa_forward_context(config, None) == {}
+
+
+def test_mega_mhc_accepts_nested_v41_text_config() -> None:
+    config = _v41_mxfp4_config(model_type="deepseek_v41_text")
+    model = config.model_config
+    model.hf_config = SimpleNamespace(text_config=model.hf_text_config)
+    model.hf_text_config = None
+    assert policy.musa_forward_context(config, 512) == {mega.MEGA_MHC_CONFIG_KEY: True}
+
+
 def test_mega_mhc_disabled_or_invalid_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     def unexpected_resolve(*args, **kwargs):
         pytest.fail("disabled MegaMHC should not resolve the model contract")

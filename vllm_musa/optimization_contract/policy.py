@@ -16,8 +16,8 @@ from enum import Enum
 from typing import Any
 
 from . import mega
-from .deepseek_v41 import matches_mxfp4_execution
-from .resolver import config_attr, resolve_optimization_contract
+from .deepseek_v41 import _DEEPSEEK_V41_MODEL_TYPES, matches_mxfp4_execution
+from .resolver import _text_config, config_attr, resolve_optimization_contract
 from .types import ModelFamily, MusaOptimizationContract, OptimizationFeature
 
 _DEEPSEEK_V4_SPARSE_PADDED_HEADS = 64
@@ -600,13 +600,18 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
 
 
 def use_mega_mhc(vllm_config: Any, num_tokens: int | None) -> bool:
+    if num_tokens is not None and num_tokens < mega.MEGA_MHC_MIN_TOKENS:
+        return False
     config = getattr(vllm_config, "additional_config", {})
-    return (
-        (num_tokens is None or num_tokens >= mega.MEGA_MHC_MIN_TOKENS)
-        and isinstance(config, Mapping)
-        and config.get(mega.MEGA_MHC_CONFIG_KEY, True) is True
-        and matches_mxfp4_execution(resolve_optimization_contract(vllm_config))
-    )
+    if (
+        not isinstance(config, Mapping)
+        or config.get(mega.MEGA_MHC_CONFIG_KEY, True) is not True
+    ):
+        return False
+    text_config = _text_config(getattr(vllm_config, "model_config", None))
+    if getattr(text_config, "model_type", None) not in _DEEPSEEK_V41_MODEL_TYPES:
+        return False
+    return matches_mxfp4_execution(resolve_optimization_contract(vllm_config))
 
 
 def musa_forward_context(vllm_config: Any, num_tokens: int | None) -> dict[str, bool]:
