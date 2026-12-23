@@ -98,9 +98,11 @@ def test_hardware_private_requirements_are_an_explicit_extra():
     setup = (Path(__file__).parents[1] / "setup.py").read_text()
 
     assert '"common.txt"' in setup
+    assert '"dev": _read_requirements("dev.txt")' in setup
+    assert '"musa": _musa_requirements()' in setup
     assert (
-        'musa = {file = ["requirements/musa_private.txt"]}'
-        in (Path(__file__).parents[1] / "pyproject.toml").read_text()
+        "mate-mubin"
+        not in (Path(__file__).parents[1] / "requirements/musa_private.txt").read_text()
     )
 
 

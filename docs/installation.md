@@ -19,13 +19,10 @@ The install uses two package indexes:
 
 | Index | Provides |
 |---|---|
-| Moore Threads | `torch`, `torch_musa`, MATE and its wrappers, `triton`, and the other MUSA wheels in [requirements/musa_private.txt](../requirements/musa_private.txt) |
+| Moore Threads | `torch`, `torch_musa`, `triton`, and the other MUSA runtime wheels in [requirements/musa_private.txt](../requirements/musa_private.txt) |
 | Public PyPI | `torchada`, ordinary build/runtime dependencies, and vendored vLLM dependencies |
 
-This branch pins `mate` and `mate-mubin` to `0.2.9`. The matching wrappers
-(`flash_attn_3`, `flash_mla`, `deep-gemm`, `flashinfer-python` and `sageattention`)
-use `0.2.9+musa`. The image build reads the expected `tilelang-musa` version
-from MATE's wheel metadata.
+The image build pins one MATE commit, discovers every PEP 517 project in that checkout, builds the core, MUBIN, and all wrappers locally, and reads dependencies from the generated wheel metadata.
 
 Install the MUSA wheels from the Moore Threads index first with `--no-deps`.
 Otherwise an unpinned package such as `torch` can resolve to a public CUDA
@@ -72,9 +69,26 @@ pip install --no-deps --index-url "${MUSA_PIP_INDEX_URL}" \
   -r requirements/musa_private.txt
 pip install --index-url "${PYPI_INDEX_URL}" \
   -r requirements/build.txt -r requirements/common.txt
-pip install --index-url "${MUSA_PIP_INDEX_URL}" \
-  --extra-index-url "${PYPI_INDEX_URL}" \
-  -r requirements/musa_private.txt
+
+# Build MATE core, MUBIN, and every wrapper from the pinned checkout. The
+# command writes dependencies parsed from the final wheel metadata.
+python docker/build_mate_packages.py \
+  --pins third_party/PINS --requirements /tmp/mate-built-requirements.txt \
+  --wheel-requirements /tmp/mate-built-wheel-requirements.txt \
+  --private-requirements requirements/musa_private.txt \
+  --source-dir /tmp/mate-source --wheel-dir /tmp/mate-wheels
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --no-deps --only-binary=:all: -r /tmp/mate-build-private-dependencies.txt
+python -m pip install --index-url "${MUSA_PIP_INDEX_URL}" \
+  --no-deps --only-binary=:all: -r /tmp/mate-build-tilelang-dependencies.txt
+python docker/install_mate_dependencies.py \
+  --distribution tilelang-musa \
+  --private-requirements requirements/musa_private.txt \
+  --output /tmp/mate-tilelang-public-dependencies.txt
+python -m pip install --index-url "${PYPI_INDEX_URL}" \
+  -r /tmp/mate-tilelang-public-dependencies.txt \
+  -r /tmp/mate-build-public-dependencies.txt
+python -m pip install --no-index --force-reinstall --no-deps /tmp/mate-wheels/*.whl
 
 export PIP_INDEX_URL="${PYPI_INDEX_URL}"
 pip install . --no-build-isolation -v

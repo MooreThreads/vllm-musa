@@ -2,6 +2,10 @@
 # do not add validation-only wheel/tar download-and-extract logic here.
 
 ARG BASE_IMAGE=ubuntu:22.04
+# Use HTTP for the bootstrap mirror because the base image may not have
+# ca-certificates before the first apt transaction. Callers with a trusted CA
+# can override this with an HTTPS mirror through --build-arg.
+ARG UBUNTU_APT_MIRROR=http://mirrors.aliyun.com/ubuntu
 ARG PYTHON_VERSION=3.12
 # Ubuntu 22.04 (jammy) does not ship Python 3.12 in its default archive.
 # Leave the PPA configurable for mirrors used by isolated build networks.
@@ -18,6 +22,7 @@ ENTRYPOINT []
 ENV MTHREADS_VISIBLE_DEVICES=void
 
 ARG PYTHON_VERSION
+ARG UBUNTU_APT_MIRROR
 ARG DEADSNAKES_MIRROR_URL
 ARG DEADSNAKES_GPGKEY_URL
 ARG GET_PIP_URL
@@ -26,6 +31,7 @@ ARG PIP_BOOTSTRAP_INDEX_URL
 FROM base AS apt_base
 
 ARG PYTHON_VERSION
+ARG UBUNTU_APT_MIRROR
 ARG DEADSNAKES_MIRROR_URL
 ARG DEADSNAKES_GPGKEY_URL
 ARG GET_PIP_URL
@@ -35,9 +41,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     VLLM_WORKER_MULTIPROC_METHOD=spawn
 
-RUN sed -i 's@http://archive.ubuntu.com/ubuntu/@http://mirrors.aliyun.com/ubuntu/@g' /etc/apt/sources.list
-
-RUN apt-get update && \
+RUN sed -i \
+        -e "s@http://archive.ubuntu.com/ubuntu/@${UBUNTU_APT_MIRROR%/}/@g" \
+        -e "s@http://security.ubuntu.com/ubuntu/@${UBUNTU_APT_MIRROR%/}/@g" \
+        /etc/apt/sources.list && \
+    apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+        -o Acquire::https::Timeout=30 update && \
     apt-get install -y --no-install-recommends \
         bash \
         build-essential \
@@ -108,7 +117,8 @@ RUN if [[ "${PYTHON_VERSION}" != "3.12" ]]; then \
             env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
                 add-apt-repository -y ppa:deadsnakes/ppa; \
         fi && \
-        apt-get update && \
+        apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+            -o Acquire::https::Timeout=30 update && \
         apt-get install -y --no-install-recommends \
             python${PYTHON_VERSION} \
             python${PYTHON_VERSION}-dev && \
@@ -171,7 +181,8 @@ RUN printf 'deb [trusted=true] %s jammy main\n' "${MUSA_APT_SOURCE}" \
         mcc --version || true; \
         exit 0; \
     fi && \
-    apt-get update && \
+    apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+        -o Acquire::https::Timeout=30 update && \
     if [[ "${MUSA_RUNTIME_VERSION}" =~ ^([0-9]+)\.([0-9]+)(\.|$) ]]; then \
         runtime_major="${BASH_REMATCH[1]}"; \
         runtime_minor="${BASH_REMATCH[2]}"; \
@@ -298,8 +309,10 @@ ENV MTGPU_TARGET=mp_31 \
 # Split across two indexes (per the MUSA release_5.2.0 wheel guide):
 #   * PYPI_INDEX_URL (public PyPI): build tools, common.txt runtime deps,
 #     transformers, and the MUSA wheels' ordinary deps.
-#   * MUSA_PIP_INDEX_URL (internal MT index): the MUSA/MT wheels pinned in
-#     requirements/musa_private.txt (torch, torch_musa, MATE, flash_attn_3, ...).
+#   * MUSA_PIP_INDEX_URL (internal MT index): the binary MUSA/MT wheels pinned
+#     in requirements/musa_private.txt (torch, torch_musa, ...).
+#     MATE, MUBIN, and all compatibility wrappers are built from the pinned
+#     source checkout in the next stage.
 # Some MUSA names (torch, mate, apache-tvm-ffi) also exist on public PyPI, so the
 # two indexes must never be merged into one resolve or pip may pick the wrong
 # (CUDA/CPU) wheel. URLs live only in docker/build_image.sh and come in as build
@@ -341,10 +354,60 @@ RUN musa_public_extras="$(grep -vE '^[[:space:]]*(#|-r[[:space:]]|--|$)' require
 
 # 3. Fill in the MUSA wheels' ordinary deps (sympy, networkx, ...) from public
 #    PyPI. Step 1 already pinned every MUSA wheel, so none are re-resolved here.
-RUN python -m pip install \
-        --index-url "${MUSA_PIP_INDEX_URL}" \
-        --extra-index-url "${PYPI_INDEX_URL}" \
+RUN PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
         -r requirements/musa_private.txt
+
+# Build every MATE wheel, including MUBIN, from the exact source commit
+# recorded in third_party/PINS. MATE's own backend downloads and verifies
+# pre-generated MUBIN artifacts, or reads them from MATE_MUBIN_SOURCE_DIR.
+# This stage keeps the source checkout out of the runtime source tree.
+FROM vllm_musa_deps AS mate_packages
+
+ARG MATE_REPOSITORY=https://github.com/MooreThreads/mate.git
+ARG VLLM_MUSA_GIT_PROXY
+ARG PYPI_INDEX_URL
+ARG MUSA_PIP_INDEX_URL
+
+COPY third_party/PINS /tmp/vllm-musa-pins/PINS
+COPY docker/build_mate_packages.py docker/install_mate_dependencies.py \
+     build_utils/git_proxy.py /tmp/vllm-musa-mate-build/
+RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
+    VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
+    python /tmp/vllm-musa-mate-build/build_mate_packages.py \
+        --pins /tmp/vllm-musa-pins/PINS \
+        --requirements /tmp/mate-built-requirements.txt \
+        --wheel-requirements /tmp/mate-built-wheel-requirements.txt \
+        --private-requirements /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
+        --source-dir /tmp/mate-source \
+        --wheel-dir /tmp/mate-wheels && \
+    python -m pip install \
+        --no-deps \
+        --only-binary=:all: \
+        --index-url "${MUSA_PIP_INDEX_URL}" \
+        -c /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
+        -r /tmp/mate-build-private-dependencies.txt && \
+    if [ ! -s /tmp/mate-build-tilelang-dependencies.txt ]; then \
+        echo "MATE metadata has no tilelang-musa dependency"; \
+    else \
+        python -m pip install \
+            --no-deps \
+            --only-binary=:all: \
+            --index-url "${MUSA_PIP_INDEX_URL}" \
+            -r /tmp/mate-build-tilelang-dependencies.txt && \
+        python /tmp/vllm-musa-mate-build/install_mate_dependencies.py \
+            --distribution tilelang-musa \
+            --private-requirements /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
+            --output /tmp/mate-tilelang-public-dependencies.txt && \
+        PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
+            --only-binary=:all: \
+            -r /tmp/mate-tilelang-public-dependencies.txt; \
+    fi && \
+    PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
+        --only-binary=:all: \
+        -r /tmp/mate-build-public-dependencies.txt && \
+    python -m pip install --no-index --force-reinstall --no-deps --no-cache-dir /tmp/mate-wheels/*.whl
+
+ENV MATE_WHEEL_REQUIREMENTS_FILE=/tmp/mate-built-wheel-requirements.txt
 
 # MATE <0.2.6 emits invalid FX code for boolean augmented assignment.
 COPY docker/patches/apply_mate_dynamo_bool_patch.py \
@@ -353,7 +416,17 @@ COPY docker/patches/apply_mate_dynamo_bool_patch.py \
 RUN python /tmp/vllm-musa-mate-patch/apply_mate_dynamo_bool_patch.py && \
     rm -rf /tmp/vllm-musa-mate-patch
 
-FROM vllm_musa_deps AS vllm_musa_installed
+# This is the shared installed-MATE parent for both source and runtime targets.
+# Keep only the generated requirements needed by downstream package installs.
+FROM mate_packages AS mate_installed
+RUN rm -rf /tmp/mate-source /tmp/mate-wheels \
+        /tmp/vllm-musa-mate-build /tmp/vllm-musa-pins \
+        /tmp/mate-build-private-dependencies.txt \
+        /tmp/mate-build-tilelang-dependencies.txt \
+        /tmp/mate-tilelang-public-dependencies.txt \
+        /tmp/mate-build-public-dependencies.txt /tmp/mate-build-dependencies.txt
+
+FROM mate_installed AS vllm_musa_installed
 
 # setup.py installs the vendored vLLM editable with --no-deps. The outer
 # vllm-musa distribution supplies the shared runtime requirements.
@@ -363,6 +436,7 @@ ARG PYPI_INDEX_URL
 ARG VLLM_MUSA_GIT_PROXY
 ENV PIP_INDEX_URL=${PYPI_INDEX_URL}
 ENV VLLM_MUSA_GIT_PROXY=${VLLM_MUSA_GIT_PROXY}
+ENV MATE_WHEEL_REQUIREMENTS_FILE=/tmp/mate-built-wheel-requirements.txt
 
 WORKDIR /vllm-workspace
 COPY . /vllm-workspace
@@ -370,7 +444,9 @@ COPY . /vllm-workspace
 # torchada's table, each spelled for its reader.
 RUN python docker/check_musa_arch_env.py
 RUN python -m pip install \
-        -e . --no-build-isolation -c requirements/musa_private.txt -v
+        -e . --no-build-isolation \
+        -c requirements/musa_private.txt \
+        -c /tmp/mate-built-requirements.txt -v
 
 RUN python docker/verify_installed_dependencies.py && python -m pip check && \
     cd /tmp && \
@@ -434,9 +510,10 @@ RUN mkdir -p /tmp/vllm-wheel && \
 # can import the installed accelerator stack. The wheel provides both the
 # Transfer Engine and the Store bindings, so the stage check imports both.
 # Device visibility remains unset; the final image enables it below.
-FROM vllm_musa_deps AS vllm_runtime
+FROM mate_installed AS vllm_runtime
 
 ARG PYPI_INDEX_URL
+ARG MUSA_PIP_INDEX_URL
 
 WORKDIR /vllm-workspace
 COPY --from=vllm_wheel /tmp/vllm-wheel/ /tmp/vllm-wheel/
@@ -446,6 +523,7 @@ RUN python -m pip install \
         --no-cache-dir \
         --index-url "${PYPI_INDEX_URL}" \
         -c /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
+        -c /tmp/mate-built-requirements.txt \
         /tmp/vllm-wheel/*.whl && \
     VLLM_MUSA_REQUIREMENTS_ROOT=/tmp/vllm-runtime-requirements \
         python /tmp/verify_installed_dependencies.py && \
@@ -511,10 +589,12 @@ RUN rm -rf \
 ARG VLLM_MUSA_COMMIT
 ARG VLLM_MUSA_REF
 ARG VLLM_TAG
+ARG MATE_COMMIT
 
 LABEL org.opencontainers.image.source="https://github.com/MooreThreads/vllm-musa" \
       org.opencontainers.image.revision="${VLLM_MUSA_COMMIT}" \
       org.opencontainers.image.version="${VLLM_MUSA_REF}" \
+      com.mthreads.mate.commit="${MATE_COMMIT}" \
       com.mthreads.vllm.version="${VLLM_TAG}" \
       com.mthreads.vllm-musa.mooncake-version="${MOONCAKE_VERSION}"
 

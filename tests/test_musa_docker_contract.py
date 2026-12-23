@@ -88,7 +88,7 @@ def test_production_image_installs_a_bundled_wheel_before_runtime_split():
 
     assert "FROM vllm_rs_build AS vllm_wheel" in dockerfile
     assert "python -m build --wheel --no-isolation" in dockerfile
-    assert "FROM vllm_musa_deps AS vllm_runtime" in dockerfile
+    assert "FROM mate_installed AS vllm_runtime" in dockerfile
     assert "COPY --from=vllm_wheel /tmp/vllm-wheel/" in dockerfile
     assert "python -m pip install" in dockerfile
     assert "--mount=" not in dockerfile
@@ -130,7 +130,7 @@ def test_runtime_workspace_copies_the_musa_examples_and_benchmarks():
 def test_runtime_image_ships_the_proxy_used_by_both_mooncake_examples():
     root = Path(__file__).parents[1]
     dockerfile = (root / "docker" / "musa.Dockerfile").read_text()
-    runtime = dockerfile.split("FROM vllm_musa_deps AS vllm_runtime", 1)[1]
+    runtime = dockerfile.split("FROM mate_installed AS vllm_runtime", 1)[1]
     runtime = runtime.split("FROM vllm_musa_installed AS test", 1)[0]
     relative_path = (
         "examples/disaggregated/mooncake_connector/mooncake_connector_proxy.py"
@@ -176,7 +176,7 @@ def test_packaging_metadata_keeps_musa_extra_and_lora_resolvers():
     setup = (Path(__file__).parents[1] / "setup.py").read_text()
 
     assert 'dynamic = ["dependencies", "optional-dependencies"]' in pyproject
-    assert 'musa = {file = ["requirements/musa_private.txt"]}' in pyproject
+    assert '"musa": _musa_requirements()' in setup
     assert "lora_filesystem_resolver =" in pyproject
     assert "lora_hf_hub_resolver =" in pyproject
     assert '"vllm_runtime_transitive.txt"' in setup
@@ -205,7 +205,7 @@ def test_vllm_rs_uses_the_pinned_vllm_build_script_path():
 
 def test_runtime_target_does_not_copy_the_editable_source_checkout():
     dockerfile = (Path(__file__).parents[1] / "docker" / "musa.Dockerfile").read_text()
-    runtime = dockerfile.split("FROM vllm_musa_deps AS vllm_runtime", 1)[1]
+    runtime = dockerfile.split("FROM mate_installed AS vllm_runtime", 1)[1]
     runtime = runtime.split("FROM vllm_runtime AS mooncake", 1)[0]
 
     assert "COPY . /vllm-workspace" not in runtime
@@ -238,3 +238,23 @@ def test_numpy_runtime_constraint_allows_the_supported_numpy_1_series():
     assert "numpy<2" in requirements
     assert "numpy==1.26.4" not in requirements
     assert "python -m pip install 'numpy<2'" not in dockerfile
+
+
+def test_runtime_stage_declares_both_package_indexes():
+    dockerfile = (Path(__file__).parents[1] / "docker" / "musa.Dockerfile").read_text()
+    runtime_stage = dockerfile.split("FROM mate_installed AS vllm_runtime", 1)[1]
+    runtime_stage = runtime_stage.split("FROM vllm_musa_installed AS test", 1)[0]
+
+    assert runtime_stage.count("ARG PYPI_INDEX_URL") == 1
+    assert runtime_stage.count("ARG MUSA_PIP_INDEX_URL") == 1
+
+
+def test_apt_mirror_is_configurable_and_covers_security_archive():
+    dockerfile = (Path(__file__).parents[1] / "docker" / "musa.Dockerfile").read_text()
+    build_script = (Path(__file__).parents[1] / "docker" / "build_image.sh").read_text()
+    assert "ARG UBUNTU_APT_MIRROR=http://mirrors.aliyun.com/ubuntu" in dockerfile
+    assert "UBUNTU_APT_MIRROR:-http://mirrors.aliyun.com/ubuntu" in build_script
+    assert dockerfile.count("ARG UBUNTU_APT_MIRROR") >= 3
+    assert "security.ubuntu.com" in dockerfile
+    assert "Acquire::Retries=5" in dockerfile
+    assert "--build-arg UBUNTU_APT_MIRROR" in build_script

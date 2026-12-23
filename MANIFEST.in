@@ -1,4 +1,6 @@
 include third_party/PINS
+include docker/build_mate_packages.py
+include docker/install_mate_dependencies.py
 recursive-include build_utils *.py
 recursive-include csrc *.cpp *.cu *.mu *.h *.cuh *.muh
 recursive-include requirements *.txt
