@@ -1813,12 +1813,12 @@ def _musa_fill_exact_sparse_indexer_indices(
             row_shard.exchange_topk(topk_indices_buffer, topk_tokens)
         elif (
             indices is not None
-            and getattr(metadata, "shardq_split", None) is not None
+            and getattr(metadata.prefill, "shardq_split", None) is not None
             and mode is ExactIndexerMaterializationMode.DEEPSEEK_V4
         ):
             from vllm_musa.v1.attention.ops.shardq import exchange_shardq_topk
 
-            exchange_shardq_topk(metadata, topk_indices_buffer, topk_tokens)
+            exchange_shardq_topk(metadata.prefill, topk_indices_buffer, topk_tokens)
 
     if (
         metadata.num_decodes > 0

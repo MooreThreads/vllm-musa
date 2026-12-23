@@ -1504,12 +1504,12 @@ def test_v4_indexer_restores_topk_in_token_order(compact, monkeypatch):
     rows = torch.tensor([0, 1, 4, 5])
     prefill = SimpleNamespace(
         shardq_gather_indices=rows,
+        shardq_split=split,
+        shardq_rows=None,
         chunks=[SimpleNamespace(token_start=1, token_end=4)],
     )
     meta = SimpleNamespace(
         prefill=prefill,
-        shardq_split=split,
-        shardq_rows=None,
         num_prefills=1,
         num_decode_tokens=1,
         num_decodes=0,

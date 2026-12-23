@@ -7,8 +7,8 @@ Subject: [PATCH] [ROCm][DSv4.1] Score the sparse-indexer prefill on ShardQ
 Backport to v0.32 of https://github.com/vllm-project/vllm/pull/65555.
 Upstream author: AMD-yanfeiwang <yanfei.wang@amd.com>
 
-Carry only the split and row order needed for the top-k exchange.
-Store them on the v0.32 indexer metadata rather than its prefill member.
+Keep the split and cached restore rows on the indexer prefill metadata,
+as in upstream. Use keyword-only fields to preserve the v0.32 constructor.
 Omit the ROCm indexer and DeepSeek-V4.1 model changes. The MUSA backend
 handles the top-k exchange separately.
 The following authorship and sign-offs are from the original commit:
@@ -21,11 +21,11 @@ Co-authored-by: vllm-agent <claw@inferact.ai>
 
 Musa-Series: 99-upstream/shardq-indexer-metadata.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 6 ++++++
- 1 file changed, 6 insertions(+)
+ vllm/v1/attention/backends/mla/indexer.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index c3ef65d172..c2df71c786 100644
+index c3ef65d172..f5cd49953e 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -43,6 +43,7 @@ from vllm.v1.attention.backends.utils import (
@@ -36,17 +36,16 @@ index c3ef65d172..c2df71c786 100644
  from vllm.v1.kv_cache_interface import (
      AttentionSpec,
      KVCacheLayout,
-@@ -785,6 +786,9 @@ class DeepseekV32IndexerMetadata:
-     prefill: DeepseekV32IndexerPrefillMetadata | None = None
-     positions: torch.Tensor | None = None
-     block_table: torch.Tensor | None = None
-+    # Reuse this step's split to restore top-k rows when attention is replicated.
-+    shardq_split: ShardQSplit | None = None
-+    shardq_rows: torch.Tensor | None = None
- 
- 
- @triton.jit(do_not_specialize=["num_reqs", "num_actual_tokens", "num_tokens"])
-@@ -1548,6 +1552,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -742,6 +743,8 @@ class BuildPrefillChunkMetadataKernel(
+ @dataclass
+ class DeepseekV32IndexerPrefillMetadata:
+     chunks: list[DeepseekV32IndexerPrefillChunkMetadata]
++    shardq_split: ShardQSplit | None = field(default=None, kw_only=True)
++    shardq_rows: torch.Tensor | None = field(default=None, kw_only=True)
+     max_prefill_seq_len: int = -1
+     # Per-TP-rank contiguous row counts, or None for the replicated path.
+     row_shard_sizes: list[int] | None = None
+@@ -1548,6 +1551,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  decode=None,
              )
  
@@ -54,11 +53,13 @@ index c3ef65d172..c2df71c786 100644
          num_decodes, num_prefills, num_decode_tokens, num_prefill_tokens = (
              split_decodes_and_prefills(
                  common_attn_metadata,
-@@ -1989,6 +1994,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
-             num_prefill_tokens=num_prefill_tokens,
-             prefill=prefill_metadata,
-             decode=decode_metadata,
-+            shardq_split=split,
-             block_table=common_attn_metadata.block_table_tensor,
-         )
+@@ -1979,6 +1983,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+                 write_max_decode_len=max_decode_len,
+             )
  
++        if prefill_metadata is not None:
++            prefill_metadata.shardq_split = split
++
+         attn_metadata = DeepseekV32IndexerMetadata(
+             seq_lens=common_attn_metadata.seq_lens,
+             max_seq_len=common_attn_metadata.max_seq_len,
