@@ -229,3 +229,17 @@ def test_fp8_fold_hook_appends_a_padded_shared_slot() -> None:
     assert torch.count_nonzero(bound["w2"][-1, :, 80:].float()) == 0
     assert layer._musa_shared_folded is True
     assert layer._musa_shared_expert_id == 4
+
+
+def test_qwen4_moe_fold_bypasses_outside_shared(monkeypatch) -> None:
+    from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
+    import vllm_musa.model_executor.layers.fused_moe.shared_expert_fold as shared_fold
+
+    monkeypatch.setattr(
+        shared_fold, "qwen4_shared_expert_fold_requested", lambda _config: True
+    )
+    block = object.__new__(Qwen4ExpSparseMoeBlock)
+    block.defer_shared_add = True
+
+    assert block._run_shared_expert_outside_moe(SimpleNamespace()) is False
+    assert block.defer_shared_add is False

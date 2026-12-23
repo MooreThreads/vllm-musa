@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: preserve Qwen4 shared-expert fold on v0.36
+
+Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/model.py.patch
+---
+ vllm/models/qwen4_exp/nvidia/model.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/vllm/models/qwen4_exp/nvidia/model.py b/vllm/models/qwen4_exp/nvidia/model.py
+index 73a75f0d68..184a7c9090 100644
+--- a/vllm/models/qwen4_exp/nvidia/model.py
++++ b/vllm/models/qwen4_exp/nvidia/model.py
+@@ -204,6 +204,13 @@ class Qwen4ExpSparseMoeBlock(Qwen3NextSparseMoeBlock):
+         self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
+ 
+     def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
++        from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
++            qwen4_shared_expert_fold_requested,
++        )
++
++        if qwen4_shared_expert_fold_requested(vllm_config):
++            self.defer_shared_add = False
++            return False
+         # TP1 only: at larger TP the MoE runner all-reduces the routed and
+         # shared partial sums together.
+         self.defer_shared_add = (
