@@ -29,10 +29,18 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   On pin bumps, use `musa_sync upgrade-plan` to identify entries to drop
   and local changes to review, including the V4 IndexCache adaptation.
 
-  The three indexer ShardQ patches selectively backport upstream changes
-  to v0.32. MUSA-specific enablement and top-k exchange live outside these
-  patches. Drop each backport once the target pin provides the corresponding
-  functionality, following the per-patch instructions below.
+  The three indexer ShardQ patches backport selected vLLM changes to v0.32.
+  `upgrade-plan` may flag them for `review` because they differ from the
+  upstream commits. A `review` asks whether any local changes must be kept.
+  Here the differences come from selecting only the required changes and
+  adapting them to v0.32 APIs. MUSA-specific enablement and top-k exchange
+  live separately in `vllm_musa/`, so each backport can be dropped once
+  the target pin provides its functionality.
+
+  Drop #66052 and #65555 when upgrading to v0.36: v0.36.0rc1 already stages
+  indices in fresh host memory each step and provides both prefill metadata
+  fields. Once #70007 merges into upstream main, drop its backport at the
+  first pin upgrade that includes the indexer query optimization.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
@@ -239,6 +247,6 @@ commits directly), then verify with
 | `99-upstream/sparse-mla-shardq.patch` | `99-upstream` | Partial v0.32 backport of vLLM #63956: public MLA exchange, positions-aware scorer metadata and FlashMLA row/head handling |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation; DBO/ubatching falls back to the full indexer |
 | `99-upstream/deepseek-moe-sp-layout.patch` | `99-upstream` | Backport of upstream `vllm-project/vllm#50691`: track MoE sequence-parallel layout explicitly for single-token batches, preserving the v0.32 PP indexer buffers |
-| `99-upstream/shardq-indexer-async-upload.patch` | `99-upstream` | vLLM #66052: isolate staging buffers for async ShardQ prefills. Drop on upgrade to v0.36: `upload_shardq_indices()` already uses fresh host memory each step. |
-| `99-upstream/shardq-indexer-metadata.patch` | `99-upstream` | Partial v0.32 backport of vLLM #65555: expose `shardq_split` and `shardq_rows` on the indexer prefill metadata for top-k exchange. Drop on upgrade to v0.36, which provides both fields. |
-| `99-upstream/deepseek-v4-indexer-shardq.patch` | `99-upstream` | vLLM #70007: project only local DeepSeek-V4 indexer queries, keeping the compressor and attention on full inputs. Rebase for v0.36; drop once the target pin includes this indexer path. |
+| `99-upstream/shardq-indexer-async-upload.patch` | `99-upstream` | v0.32 backport of vLLM #66052: only when async scheduling is enabled, allocate fresh `CpuGpuBuffer` instances for indices and query offsets on each compressed ShardQ prefill step to avoid overwriting pending uploads |
+| `99-upstream/shardq-indexer-metadata.patch` | `99-upstream` | Partial v0.32 backport of vLLM #65555: store the split (`shardq_split`) and cached row indices (`shardq_rows`) on the indexer prefill metadata to restore token order after top-k exchange |
+| `99-upstream/deepseek-v4-indexer-shardq.patch` | `99-upstream` | Partial v0.32 backport of vLLM #70007: project and quantize only the DeepSeek-V4 indexer queries assigned to each TP rank, keeping the compressor and main attention on all rows |
