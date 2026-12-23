@@ -252,7 +252,13 @@ jobs:
             tests/test_qwen4_shared_expert_fold.py \
             tests/test_fused_moe_chunking.py \
             tests/test_qwen_optimization_contract.py \
-            tests/test_qwen4_hc_lora_guards.py
+            tests/test_qwen4_hc_lora_guards.py \
+            tests/jit_kernel/test_fa3_metadata.py \
+            tests/test_flash_attn_scheduler_fast_path.py \
+            tests/test_fp8_block_moe_gemv_native.py \
+            tests/test_fp8_group_quant_fast_paths.py \
+            tests/test_moe_fused_shared_topk_router.py \
+            tests/test_musa_rms_norm_gated_sigmoid.py
       - name: Check RoPE cache fusion against the applied FX operator schema
         env:
           PYTHONPATH: third_party/vllm:.
