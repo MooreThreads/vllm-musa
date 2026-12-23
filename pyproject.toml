@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-musa"
-version = "0.1.36rc1"
+version = "0.1.36"
 description = "vLLM platform plugin for Moore Threads (MUSA) GPUs"
 readme = "README.md"
 license = {text = "Apache-2.0"}

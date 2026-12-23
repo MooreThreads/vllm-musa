@@ -22,7 +22,7 @@ __all__ = [
     "register_attn_backends",
     "collect_env",
 ]
-__version__ = "0.1.36rc1"
+__version__ = "0.1.36"
 
 logger = logging.getLogger(__name__)
 

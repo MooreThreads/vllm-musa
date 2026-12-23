@@ -46,7 +46,7 @@ revision.
 vLLM-MUSA is the Moore Threads backend for [vLLM](https://github.com/vllm-project/vllm),
 providing an OpenAI-compatible inference and serving engine for MUSA GPUs.
 
-- v0.36.0rc1 upgrade candidate with the vLLM V1 engine and Model Runner V2.
+- Snapshot of `releases/v0.36.0` with the vLLM V1 engine and Model Runner V2.
 - Uses the pinned MUSA stack: PyTorch/torch_musa 2.13.0.post1 (MUSA 5.2.0),
   MATE 0.2.9 and its `0.2.9+musa` wrappers. See
   [requirements/musa_private.txt](requirements/musa_private.txt) for the MUSA wheels
@@ -107,9 +107,10 @@ page sources live in [`docs/cookbook/`](docs/cookbook/README.md).
 
 | vLLM-MUSA | PyTorch/MUSA | Engine | Status |
 |---|---|---|---|
-| v0.36.0rc1 | 2.13.x | V1 engine; Model Runner V2 | Upgrade candidate |
+| v0.36.0-dev | 2.13.x | V1 engine; Model Runner V2 | Development snapshot |
 
-This branch tracks the upstream v0.36.0rc1 commit in `third_party/PINS` and
+Until the final v0.36.0 tag, `third_party/PINS` pins a specific commit from
+`releases/v0.36.0`, not a moving branch or an RC tag. This branch
 uses the MUSA PyTorch 2.13.x stack on CPython 3.12; promote it to a supported
 release only after build and model-smoke validation.
 

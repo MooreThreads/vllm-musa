@@ -2,9 +2,9 @@
 # Read by BOTH setup.py (regex) and Makefile.sync ($(shell sed)) so a version
 # bump edits ONE place and the generation base can never desync from the build
 # base. KEY=VALUE only, so the build and the Makefile need no parser dependency.
-# Human-readable release label plus the immutable source commit used by builds.
-VLLM_TAG=v0.36.0rc1
-VLLM_COMMIT=89a179d9749db0b58f34f7e2fc4e230d5a7051de
+# VLLM_TAG labels the build; VLLM_COMMIT pins the releases/v0.36.0 snapshot.
+VLLM_TAG=v0.36.0
+VLLM_COMMIT=452a79aa358b36db10e29bd7b6698d81c4bba8c6
 # FlashInfer is intentionally DECOUPLED from upstream vLLM's choice. This is the
 # validated sampling/norm source revision; bump it consciously, not in lockstep
 # with VLLM_TAG/VLLM_COMMIT.
