@@ -6,14 +6,30 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py.patch
 ---
- .../gpu/spec_decode/dflash/speculator.py      | 19 +++++++++++--------
- 1 file changed, 11 insertions(+), 8 deletions(-)
+ .../gpu/spec_decode/dflash/speculator.py      | 28 +++++++++++--------
+ 1 file changed, 17 insertions(+), 11 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py b/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
-index 5a13441ee8..490b13e141 100644
+index 5a13441ee8..ad74a2912a 100644
 --- a/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
 +++ b/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
-@@ -573,6 +573,7 @@ def _prepare_dflash_inputs_kernel(
+@@ -207,9 +207,12 @@ class DFlashSpeculator(DraftModelSpeculator):
+         for groups in self.attn_groups:
+             for group in groups:
+                 builder = group.get_metadata_builder()
+-                if getattr(
+-                    builder, "aot_schedule", False
+-                ) and get_kv_cache_spec_sliding_window(builder.kv_cache_spec):
++                # MLA + SWA can use FullAttentionSpec for allocation while
++                # retaining the drafter's sliding window for computation.
++                if getattr(builder, "aot_schedule", False) and (
++                    get_kv_cache_spec_sliding_window(builder.kv_cache_spec)
++                    or getattr(builder.kv_cache_spec, "sliding_window", None)
++                ):
+                     # `aot_schedule` belongs to FlashAttention's builder, not
+                     # to the base class this loop is typed against.
+                     builder.aot_schedule = False  # type: ignore[attr-defined]
+@@ -573,6 +576,7 @@ def _prepare_dflash_inputs_kernel(
      CP_SIZE: tl.constexpr,
      CP_INTERLEAVE: tl.constexpr,
      BLOCK_SIZE: tl.constexpr,
@@ -21,7 +37,7 @@ index 5a13441ee8..490b13e141 100644
  ):
      req_idx = tl.program_id(0)
      block_idx = tl.program_id(1)
-@@ -699,13 +700,14 @@ def _prepare_dflash_inputs_kernel(
+@@ -699,13 +703,14 @@ def _prepare_dflash_inputs_kernel(
          tl.store(out_seeds_ptr + req_state_idx, tl.load(seeds_ptr + req_state_idx))
          if req_idx == num_reqs - 1:
              # Pad per-request buffers to max_num_reqs for CUDA graph safety.
@@ -40,7 +56,7 @@ index 5a13441ee8..490b13e141 100644
                  mask = block < max_num_reqs
                  tl.store(out_seq_lens_ptr + block, 0, mask=mask)
              # Padded sample slots point at query index 0 (a valid row in
-@@ -714,8 +716,8 @@ def _prepare_dflash_inputs_kernel(
+@@ -714,8 +719,8 @@ def _prepare_dflash_inputs_kernel(
              # sampling to prevent writing stale values to draft logits.
              pad_start = num_reqs * num_speculative_steps
              pad_end = max_num_reqs * num_speculative_steps
@@ -51,7 +67,7 @@ index 5a13441ee8..490b13e141 100644
                  mask = block < pad_end
                  tl.store(out_sample_indices_ptr + block, 0, mask=mask)
                  tl.store(out_sample_pos_ptr + block, 0, mask=mask)
-@@ -724,8 +726,8 @@ def _prepare_dflash_inputs_kernel(
+@@ -724,8 +729,8 @@ def _prepare_dflash_inputs_kernel(
              # captured CG sees PAD slots (no K/V write) for replay sizes
              # larger than the current request count.
              q_pad_start = num_reqs * num_query_per_req
@@ -62,7 +78,7 @@ index 5a13441ee8..490b13e141 100644
                  mask = block < max_num_tokens
                  tl.store(out_query_slot_mapping_ptr + block, PAD_SLOT_ID, mask=mask)
  
-@@ -812,4 +814,5 @@ def prepare_dflash_inputs(
+@@ -812,4 +817,5 @@ def prepare_dflash_inputs(
          CP_SIZE=cp_size,
          CP_INTERLEAVE=cp_interleave,
          BLOCK_SIZE=BLOCK_SIZE,

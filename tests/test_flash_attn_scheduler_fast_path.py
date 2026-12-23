@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exact gates for the MUSA Qwen direct FA3 decode schedule."""
+"""MUSA FA3 scheduler metadata and Qwen direct decode gates."""
 
 import inspect
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
+from vllm.v1.kv_cache_interface import (
+    FullAttentionSpec,
+    SlidingWindowSpec,
+    get_kv_quant_mode,
+)
 
 import vllm_musa.v1.attention.backends.flash_attn as flash_attn
 from tests.qwen_contract_test_utils import qwen_sampler
@@ -93,6 +99,35 @@ def test_musa_fa3_scheduler_metadata_size_matches_mate_029(
     assert _get_musa_fa3_scheduler_metadata_size(max_batch_size) == expected
 
 
+def test_dflash_disables_aot_only_for_windowed_draft_groups(monkeypatch):
+    from vllm.v1.worker.gpu.spec_decode.dflash.speculator import (
+        DFlashSpeculator,
+        DraftModelSpeculator,
+    )
+
+    # MLA can force full cache allocation even for a windowed draft layer.
+    kv = dict(block_size=64, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+    specs = [
+        FullAttentionSpec(**kv),
+        FullAttentionSpec(**kv, sliding_window=2048),
+        SlidingWindowSpec(**kv, sliding_window=2048),
+    ]
+    builders = [SimpleNamespace(kv_cache_spec=s, aot_schedule=True) for s in specs]
+    monkeypatch.setattr(DraftModelSpeculator, "set_attn", lambda *args: None)
+    draft = object.__new__(DFlashSpeculator)
+    draft.max_num_tokens = 8
+    draft.device = torch.device("cpu")
+    draft.requires_non_causal = True
+    draft.model = SimpleNamespace()
+    draft.attn_groups = [
+        [SimpleNamespace(get_metadata_builder=Mock(return_value=b))] for b in builders
+    ]
+
+    draft.set_attn(None, None, None, None, [])
+
+    assert [b.aot_schedule for b in builders] == [True, False, False]
+
+
 def test_mtp_decode_threshold_includes_speculative_tokens() -> None:
     source = " ".join(
         inspect.getsource(flash_attn.FlashAttentionMetadataBuilder.__init__).split()
@@ -132,6 +167,7 @@ def _make_graph_size_64_builder(*, is_qwen_family: bool):
     builder.num_speculative_tokens = 0
     builder.decode_threshold = 1
     builder.kv_cache_dtype = torch.bfloat16
+    builder.kv_cache_dtype_str = "auto"
     builder.model_config = SimpleNamespace(dtype=torch.bfloat16)
     builder.cache_config = SimpleNamespace(cache_dtype="auto")
     builder._musa_optimization_contract = qwen_sampler(
@@ -209,3 +245,69 @@ def test_builder_keeps_aot_metadata_outside_qwen_allowlist(monkeypatch) -> None:
 
     assert calls == 1
     assert metadata.scheduler_metadata is not None
+
+
+@pytest.mark.parametrize(
+    ("target_dtype", "layer_dtype", "storage", "expected"),
+    [
+        ("auto", "auto", torch.bfloat16, torch.bfloat16),
+        ("float16", "float16", torch.float16, torch.float16),
+        ("fp8", "fp8", torch.uint8, torch.float8_e4m3fn),
+        ("auto", "fp8_e4m3", torch.uint8, torch.float8_e4m3fn),
+        ("fp8_ds_mla", "auto", torch.bfloat16, torch.bfloat16),
+        ("fp8_ds_mla", "fp8", torch.uint8, torch.float8_e4m3fn),
+        ("fp8", "auto", torch.float16, torch.float16),
+        ("fp8", "fp8_e5m2", torch.uint8, None),
+        ("fp8_ds_mla", "fp8_ds_mla", torch.uint8, None),
+    ],
+)
+def test_aot_scheduler_qkv_dtype(
+    monkeypatch, target_dtype, layer_dtype, storage, expected
+):
+    config = Mock(speculative_config=None, scheduler_config=None)
+    config.cache_config.cache_dtype = target_dtype
+    config.compilation_config.cudagraph_mode.has_full_cudagraphs.return_value = False
+    config.compilation_config.static_forward_context = {
+        "target": Mock(spec=flash_attn.Attention, kv_cache_dtype=target_dtype),
+        "draft": Mock(
+            spec=flash_attn.Attention,
+            kv_cache_dtype=layer_dtype,
+            impl=SimpleNamespace(num_heads=8),
+        ),
+    }
+    spec = FullAttentionSpec(
+        block_size=64,
+        num_kv_heads=1,
+        head_size=128,
+        dtype=storage,
+        kv_quant_mode=get_kv_quant_mode(layer_dtype),
+    )
+    monkeypatch.setattr(flash_attn, "get_flash_attn_version", lambda: 3)
+    monkeypatch.setattr(flash_attn, "get_dcp_world_size_and_rank", lambda _: (1, 0))
+    monkeypatch.setattr(flash_attn, "resolve_optimization_contract", Mock())
+    builder = FlashAttentionMetadataBuilder(
+        spec, ["draft"], config, torch.device("cpu")
+    )
+    builder.scheduler_metadata = torch.zeros(1, dtype=torch.int32)
+    builder.aot_sliding_window = (2047, 0)
+    schedule = Mock(return_value=torch.zeros(1, dtype=torch.int32))
+    monkeypatch.setattr(flash_attn, "get_scheduler_metadata", schedule)
+    monkeypatch.setattr(
+        flash_attn,
+        "split_decodes_and_prefills",
+        lambda *_args, **_kwargs: (64, 0, 64, 0),
+    )
+    metadata = _make_graph_size_64_metadata()
+    if expected is None:
+        with pytest.raises(NotImplementedError, match=layer_dtype):
+            builder.build(0, metadata)
+        schedule.assert_not_called()
+        return
+    draft = builder.build(0, metadata)
+    assert schedule.call_args.kwargs["qkv_dtype"] == expected
+    assert schedule.call_args.kwargs["window_size"] == (2047, 0)
+    schedule.reset_mock()
+    builder.update_draft_decode_metadata(draft)
+    schedule.assert_called_once()
+    assert schedule.call_args.kwargs["qkv_dtype"] == expected
+    assert schedule.call_args.kwargs["window_size"] == (2047, 0)

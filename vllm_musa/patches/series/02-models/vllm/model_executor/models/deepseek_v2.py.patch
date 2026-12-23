@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/models/deepseek_v2.py
 
 Musa-Series: 02-models/vllm/model_executor/models/deepseek_v2.py.patch
 ---
- vllm/model_executor/models/deepseek_v2.py | 112 +++++++++++++++++++---
- 1 file changed, 98 insertions(+), 14 deletions(-)
+ vllm/model_executor/models/deepseek_v2.py | 148 +++++++++++++++++++---
+ 1 file changed, 129 insertions(+), 19 deletions(-)
 
 diff --git a/vllm/model_executor/models/deepseek_v2.py b/vllm/model_executor/models/deepseek_v2.py
-index a1a919fae6..7470319cd8 100644
+index a1a919fae6..4950c11536 100644
 --- a/vllm/model_executor/models/deepseek_v2.py
 +++ b/vllm/model_executor/models/deepseek_v2.py
 @@ -42,9 +42,11 @@ from vllm.distributed import (
@@ -24,7 +24,15 @@ index a1a919fae6..7470319cd8 100644
  from vllm.logger import init_logger
  from vllm.model_executor.layers.activation import SiluAndMul
  from vllm.model_executor.layers.attention import (
-@@ -121,12 +123,15 @@ from .interfaces import (
+@@ -113,6 +115,7 @@ from vllm.v1.attention.backends.mla.indexer import (
+ from vllm.v1.kv_cache_interface import KVCacheSpec, MLAAttentionSpec, SparseCacheRole
+ 
+ from .interfaces import (
++    EagleModelMixin,
+     MixtureOfExperts,
+     SupportsEagle,
+     SupportsEagle3,
+@@ -121,12 +124,16 @@ from .interfaces import (
  )
  from .utils import (
      PPMissingLayer,
@@ -37,10 +45,11 @@ index a1a919fae6..7470319cd8 100644
      make_layers,
      maybe_prefix,
 +    pp_topk_buffers,
++    spec_decode_needs_target_embed,
  )
  
  logger = init_logger(__name__)
-@@ -753,7 +758,7 @@ class Indexer(nn.Module):
+@@ -753,7 +760,7 @@ class Indexer(nn.Module):
          self.is_inplace_rope = is_inplace_rope
          self.n_head_scale = self.n_head**-0.5
          self.use_fused_indexer_q = (
@@ -49,7 +58,7 @@ index a1a919fae6..7470319cd8 100644
              and self.quant_block_size == self.head_dim
              and self.head_dim == 128
              and self.rope_dim == 64
-@@ -1142,18 +1147,8 @@ class DeepseekV2MLAAttention(nn.Module):
+@@ -1142,18 +1149,8 @@ class DeepseekV2MLAAttention(nn.Module):
          _skip_topk = False
          is_mtp_layer = False
          if self.is_v32:
@@ -69,7 +78,7 @@ index a1a919fae6..7470319cd8 100644
  
              # The skip pattern only governs backbone layers. MTP/nextn
              # layers (layer_id >= num_hidden_layers) always build a full
-@@ -1212,6 +1207,17 @@ class DeepseekV2MLAAttention(nn.Module):
+@@ -1212,6 +1209,17 @@ class DeepseekV2MLAAttention(nn.Module):
              index_group_builder=index_group_builder,
          )
  
@@ -87,7 +96,7 @@ index a1a919fae6..7470319cd8 100644
          self.mla_attn = MultiHeadLatentAttentionWrapper(
              self.hidden_size,
              self.num_local_heads,
-@@ -1231,10 +1237,12 @@ class DeepseekV2MLAAttention(nn.Module):
+@@ -1231,10 +1239,12 @@ class DeepseekV2MLAAttention(nn.Module):
              # the V1 proposer. A frozen True would leave the draft reading a
              # never-written topk buffer.
              skip_topk=_skip_topk and not is_mtp_layer,
@@ -100,7 +109,30 @@ index a1a919fae6..7470319cd8 100644
          )
  
      def forward(
-@@ -1447,6 +1455,13 @@ class DeepseekV2Model(nn.Module):
+@@ -1424,8 +1434,21 @@ class DeepseekV2DecoderLayer(nn.Module):
+ 
+ 
+ @support_torch_compile
+-class DeepseekV2Model(nn.Module):
++class DeepseekV2Model(nn.Module, EagleModelMixin):
+     fall_back_to_pt_during_load = False
++    supports_aux_hidden_states_over_pp = True
++    _capture_embedding = False
++
++    def _set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:
++        # Compute PP slots from the full list before selecting local taps.
++        # The preceding stage already sent the tap at self.start_layer.
++        super()._set_aux_hidden_state_layers(layers)
++        self._capture_embedding = self.start_layer == 0 and 0 in layers
++        self.aux_hidden_state_layers = tuple(
++            i
++            for i in self.aux_hidden_state_layers
++            if self.start_layer < i <= self.end_layer
++        )
+ 
+     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
+         super().__init__()
+@@ -1447,6 +1470,13 @@ class DeepseekV2Model(nn.Module):
              )
          else:
              topk_indices_buffer = None
@@ -114,7 +146,16 @@ index a1a919fae6..7470319cd8 100644
          index_group_builder = (
              SparseMLAIndexGroupBuilder(
                  topk_indices_buffer,
-@@ -1487,7 +1502,7 @@ class DeepseekV2Model(nn.Module):
+@@ -1456,7 +1486,7 @@ class DeepseekV2Model(nn.Module):
+             else None
+         )
+ 
+-        if get_pp_group().is_first_rank:
++        if get_pp_group().is_first_rank or spec_decode_needs_target_embed(vllm_config):
+             self.embed_tokens = VocabParallelEmbedding(
+                 config.vocab_size,
+                 self.hidden_size,
+@@ -1487,11 +1517,9 @@ class DeepseekV2Model(nn.Module):
          else:
              self.norm = PPMissingLayer()
          self.make_empty_intermediate_tensors = make_empty_intermediate_tensors_factory(
@@ -122,19 +163,34 @@ index a1a919fae6..7470319cd8 100644
 +            ["hidden_states", "residual"], self.hidden_size, buffers=self._pp_buffers
          )
  
-         self.aux_hidden_state_layers = tuple[int, ...]()
-@@ -1527,6 +1542,7 @@ class DeepseekV2Model(nn.Module):
+-        self.aux_hidden_state_layers = tuple[int, ...]()
+-
+         # Needed by load_weights
+         qk_nope_head_dim = getattr(config, "qk_nope_head_dim", 0)
+         qk_rope_head_dim = getattr(config, "qk_rope_head_dim", 0)
+@@ -1527,6 +1555,12 @@ class DeepseekV2Model(nn.Module):
              assert intermediate_tensors is not None
              hidden_states = intermediate_tensors["hidden_states"]
              residual = intermediate_tensors["residual"]
 +            copy_pp_buffers(intermediate_tensors, self._pp_buffers)
++
++        aux_prefix = self.collect_remote_aux_hidden_states(intermediate_tensors)
++        if self._capture_embedding:
++            # The first decoder layer can update the embedding in place.
++            aux_prefix.append(hidden_states.clone())
  
          # Compute llama 4 scaling once per forward pass if enabled
          llama_4_scaling_config = getattr(self.config, "llama_4_scaling", None)
-@@ -1573,6 +1589,10 @@ class DeepseekV2Model(nn.Module):
+@@ -1571,8 +1605,16 @@ class DeepseekV2Model(nn.Module):
+             )
+ 
          if not get_pp_group().is_last_rank:
++            self._maybe_add_hidden_state(
++                aux_hidden_states, self.end_layer, hidden_states, residual
++            )
              return IntermediateTensors(
                  {"hidden_states": hidden_states, "residual": residual}
++                | self.pack_local_aux_hidden_states(aux_prefix + aux_hidden_states)
 +                | {
 +                    key: buffer[: positions.shape[0]]
 +                    for key, buffer in self._pp_buffers.items()
@@ -142,7 +198,27 @@ index a1a919fae6..7470319cd8 100644
              )
  
          if hidden_states.shape[0] != positions.shape[0]:
-@@ -2007,4 +2027,68 @@ class DeepseekV3ForCausalLM(DeepseekV2ForCausalLM):
+@@ -1587,6 +1629,7 @@ class DeepseekV2Model(nn.Module):
+             aux_hidden_states.append(hidden_states + residual)
+ 
+         hidden_states, _ = self.norm(hidden_states, residual)
++        aux_hidden_states = aux_prefix + aux_hidden_states
+         if len(aux_hidden_states) > 0:
+             return hidden_states, aux_hidden_states
+         return hidden_states
+@@ -1953,7 +1996,10 @@ class DeepseekV2ForCausalLM(
+         self.extract_moe_parameters(example_moe)
+ 
+     def set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:
+-        self.model.aux_hidden_state_layers = layers
++        if isinstance(self.model, EagleModelMixin):
++            self.model._set_aux_hidden_state_layers(layers)
++        else:
++            self.model.aux_hidden_state_layers = layers
+ 
+     def get_eagle3_aux_hidden_state_layers(self) -> tuple[int, ...]:
+         num_layers = len(self.model.layers)
+@@ -2007,4 +2053,68 @@ class DeepseekV3ForCausalLM(DeepseekV2ForCausalLM):
  
  
  class GlmMoeDsaForCausalLM(DeepseekV2ForCausalLM):

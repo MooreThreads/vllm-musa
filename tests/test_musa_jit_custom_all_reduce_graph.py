@@ -226,6 +226,7 @@ def test_register_graph_buffers_populates_persistent_rank_data(monkeypatch):
         custom_ar.torch,
         "musa",
         SimpleNamespace(synchronize=lambda device: None),
+        raising=False,
     )
 
     inputs = list(impl._pending_graph_inputs)
@@ -255,6 +256,22 @@ def test_capture_resets_state_when_registration_fails(monkeypatch):
         assert impl._IS_CAPTURING is True
         impl._pending_graph_inputs.append(torch.empty(1))
     assert impl._IS_CAPTURING is False
+
+
+def test_custom_all_reduce_warmup_returns_initialized_output(monkeypatch):
+    impl = object.__new__(custom_ar._MusaJitCustomAllreduceImpl)
+    impl._IS_CAPTURING = True
+    monkeypatch.setattr(impl, "should_custom_ar", lambda _: True)
+    monkeypatch.setattr(impl, "_is_current_stream_capturing", lambda: False)
+    inp = torch.full((32, 6144), float("nan"), dtype=torch.bfloat16)
+
+    # Make the old uninitialized allocation fail deterministically.
+    monkeypatch.setattr(torch, "empty_like", lambda x: x.clone())
+    out = impl.custom_all_reduce(inp)
+
+    assert out is not None and out.data_ptr() != inp.data_ptr()
+    torch.testing.assert_close(out, torch.zeros_like(inp))
+    assert inp.isnan().all()
 
 
 def test_graph_launch_uses_next_persistent_slot(monkeypatch):

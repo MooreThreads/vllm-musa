@@ -231,3 +231,12 @@ jobs:
         run: |
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt triton
           python -m pytest -q tests/test_shardq_layout.py
+      - name: Check FlashAttention and custom all-reduce on CPU
+        env:
+          PYTHONPATH: .:third_party/vllm
+        run: |
+          python tools/run_applied_tests.py -q -rs -p tests.offline_musa_kernels \
+            tests/jit_kernel/test_fa3_metadata.py \
+            tests/test_flash_attn_dcp.py \
+            tests/test_flash_attn_scheduler_fast_path.py \
+            tests/test_musa_jit_custom_all_reduce_graph.py

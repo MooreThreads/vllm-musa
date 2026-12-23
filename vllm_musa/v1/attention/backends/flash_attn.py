@@ -33,10 +33,12 @@ from vllm.v1.attention.backend import (
     CommonAttentionMetadata,
     MultipleOf,
 )
+from vllm.v1.attention.backends.flash_attn import _maybe_symmetrize_window
 from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
 from vllm.v1.attention.backends.utils import (
     get_dcp_local_seq_lens,
     get_kv_cache_layout,
+    get_num_attention_heads_from_layers,
     split_decodes_and_prefills,
 )
 from vllm.v1.attention.ops.common import cp_lse_ag_out_rs
@@ -523,12 +525,18 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         self.compilation_config = vllm_config.compilation_config
         self.attention_config = vllm_config.attention_config
 
-        self.num_heads_q = self.model_config.get_num_attention_heads(
-            self.parallel_config
-        )
-        self.num_heads_kv = self.model_config.get_num_kv_heads(self.parallel_config)
+        self.num_heads_q = get_num_attention_heads_from_layers(
+            vllm_config, layer_names
+        ) or self.model_config.get_num_attention_heads(self.parallel_config)
+        self.num_heads_kv = kv_cache_spec.num_kv_heads
         self.kv_cache_dtype = kv_cache_spec.dtype
-        self.headdim = self.model_config.get_head_size()
+        # The draft can override the target's KV format. FP8 storage is uint8.
+        layers = get_layers_from_vllm_config(vllm_config, Attention, layer_names)
+        self.kv_cache_dtype_str = next(
+            (layer.kv_cache_dtype for layer in layers.values()),
+            self.cache_config.cache_dtype,
+        )
+        self.headdim = kv_cache_spec.head_size
         self.block_size = kv_cache_spec.block_size
 
         self.max_num_splits = 0  # No upper bound on the number of splits.
@@ -645,7 +653,7 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         Reads only device buffers (seq_lens / cu_seqlens_q), so it is safe to
         record inside a CUDA graph.
         """
-        cache_dtype = self.cache_config.cache_dtype
+        cache_dtype = self.kv_cache_dtype_str
         if cache_dtype.startswith("fp8"):
             qkv_dtype = MUSAFlashAttentionBackend.get_fp8_dtype_for_flashattn(
                 cache_dtype
@@ -1303,10 +1311,11 @@ class FlashAttentionImpl(AttentionImpl):
                 )
                 return output
             else:
-                sliding_window_size = (
-                    list(self.sliding_window)
-                    if self.sliding_window is not None
-                    else None
+                window = _maybe_symmetrize_window(
+                    self.sliding_window, attn_metadata.causal
+                )
+                sliding_window_size: list[int] | None = (
+                    list(window) if window is not None else None
                 )
 
                 # ==================== MUSA ADAPTATION ====================
