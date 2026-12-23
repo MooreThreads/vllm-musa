@@ -27,8 +27,12 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   GLM, multimodal).
 - `99-upstream/` (9 PR entries): multi-file upstream vLLM cherry-picks.
   On pin bumps, use `musa_sync upgrade-plan` to identify entries to drop
-  and local changes to review, including the V4 IndexCache and indexer
-  ShardQ adaptations.
+  and local changes to review, including the V4 IndexCache adaptation.
+
+  The three indexer ShardQ patches selectively backport upstream changes
+  to v0.32. MUSA-specific enablement and top-k exchange live outside these
+  patches. Drop each backport once the target pin provides the corresponding
+  functionality, following the per-patch instructions below.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
 `python3.12 tools/musa_sync.py sync-files` (or `musa_sync regen` when editing
