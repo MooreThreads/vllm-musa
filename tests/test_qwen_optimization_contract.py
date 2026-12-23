@@ -9,6 +9,7 @@ from vllm_musa.optimization_contract import (
     OptimizationFeature,
     fused_moe_optimization_features,
     matches_qwen4_fp8_block_moe_gemv_shape,
+    qwen4_deepgemm_prefill_min_tokens,
     qwen4_fused_moe_gemv_allowed,
     resolve_optimization_contract,
 )
@@ -223,8 +224,10 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
         is expect_tp4_gumbel
     )
     assert contract.prefers(OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV)
+    assert contract.prefers(OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL)
     features = fused_moe_optimization_features(contract)
     assert features & int(FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV)
+    assert features & int(FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL)
     for feature in (
         OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL,
         OptimizationFeature.QWEN35_SHARED_EXPERT_FOLD,
@@ -287,6 +290,28 @@ def test_qwen4_fp8_moe_features_gate_shape_predicates() -> None:
         intermediate_size=128,
         block_shape=[128, 128],
         musa_optimization_features=features,
+    )
+    assert (
+        qwen4_deepgemm_prefill_min_tokens(
+            local_experts=512,
+            w1_output_size=256,
+            hidden_size=2560,
+            top_k=10,
+            block_shape=[128, 128],
+            musa_optimization_features=features,
+        )
+        == 16384
+    )
+    assert (
+        qwen4_deepgemm_prefill_min_tokens(
+            local_experts=512,
+            w1_output_size=256,
+            hidden_size=2560,
+            top_k=10,
+            block_shape=[128, 128],
+            musa_optimization_features=0,
+        )
+        is None
     )
 
 

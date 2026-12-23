@@ -41,6 +41,7 @@ from vllm_musa.optimization_contract import (
     matches_qwen4_fp8_block_moe_gemv_shape,
     matches_qwen35_moe_bf16_decode_gemv_layer,
     matches_qwen35_moe_bf16_prefill_layer,
+    qwen4_deepgemm_prefill_min_tokens,
     qwen4_fused_moe_gemv_allowed,
 )
 
@@ -429,15 +430,26 @@ def _moe_deepgemm_prefill_shape_supported(
     hidden_size: int,
     top_k: int,
     block_shape: list[int] | None,
+    musa_optimization_features: int = 0,
 ) -> bool:
     """Match calibrated shapes and enforce their token bucket."""
 
-    if local_experts not in (256, 257):
+    qwen4_min_tokens = qwen4_deepgemm_prefill_min_tokens(
+        local_experts=local_experts,
+        w1_output_size=w1_output_size,
+        hidden_size=hidden_size,
+        top_k=top_k,
+        block_shape=block_shape,
+        musa_optimization_features=musa_optimization_features,
+    )
+    if local_experts in (256, 257):
+        default_min_tokens = _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
+    elif qwen4_min_tokens is not None:
+        default_min_tokens = qwen4_min_tokens
+    else:
         return False
 
-    min_tokens = _env_int(
-        _DEEPGEMM_PREFILL_MIN_TOKENS_ENV, _DEEPGEMM_PREFILL_DEFAULT_MIN_TOKENS
-    )
+    min_tokens = _env_int(_DEEPGEMM_PREFILL_MIN_TOKENS_ENV, default_min_tokens)
     return hidden_tokens >= min_tokens
 
 
@@ -463,6 +475,7 @@ def _can_use_moe_deepgemm_prefill(
     block_shape: list[int] | None,
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
+    musa_optimization_features: int = 0,
 ) -> bool:
     """Gate the established default-on large-M DeepGEMM prefill path."""
 
@@ -518,6 +531,7 @@ def _can_use_moe_deepgemm_prefill(
             hidden_size=K,
             top_k=topk_ids.size(1),
             block_shape=block_shape,
+            musa_optimization_features=musa_optimization_features,
         )
         and N % 256 == 0
         and K % 128 == 0
@@ -1105,6 +1119,7 @@ def _maybe_moe_deepgemm_prefill(
     w1_bias: torch.Tensor | None,
     w2_bias: torch.Tensor | None,
     swiglu_limit: float | None = None,
+    musa_optimization_features: int = 0,
 ) -> torch.Tensor | None:
     global _DEEPGEMM_PREFILL_WARNED
 
@@ -1129,6 +1144,7 @@ def _maybe_moe_deepgemm_prefill(
         block_shape=block_shape,
         w1_bias=w1_bias,
         w2_bias=w2_bias,
+        musa_optimization_features=musa_optimization_features,
     ):
         return None
 
@@ -2236,6 +2252,7 @@ def fused_experts_impl(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             swiglu_limit=_swiglu_limit,
+            musa_optimization_features=musa_optimization_features,
         )
         if deepgemm_prefill_output is not None:
             return deepgemm_prefill_output
@@ -2907,6 +2924,7 @@ def _musa_fused_experts_impl_dispatch(
             hidden_size=w1.shape[2],
             top_k=topk_ids.size(1),
             block_shape=block_shape,
+            musa_optimization_features=musa_optimization_features,
         )
     )
     if (
@@ -2946,6 +2964,7 @@ def _musa_fused_experts_impl_dispatch(
             w1_bias=w1_bias,
             w2_bias=w2_bias,
             swiglu_limit=gemm1_clamp_limit,
+            musa_optimization_features=musa_optimization_features,
         )
         if deepgemm_prefill_output is not None:
             return deepgemm_prefill_output
