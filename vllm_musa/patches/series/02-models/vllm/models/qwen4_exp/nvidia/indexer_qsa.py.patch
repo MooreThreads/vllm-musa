@@ -5,8 +5,8 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/indexer_qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/indexer_qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 19 +++++++++++++++++--
- 1 file changed, 17 insertions(+), 2 deletions(-)
+ vllm/models/qwen4_exp/nvidia/indexer_qsa.py | 26 ++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/indexer_qsa.py b/vllm/models/qwen4_exp/nvidia/indexer_qsa.py
 index c8ffa0dbfb..4e1ac9cd86 100644
@@ -20,7 +20,7 @@ index c8ffa0dbfb..4e1ac9cd86 100644
  
  from ..common.qsa_cache import (
      QSACompressedKeyCache,
-@@ -21,7 +22,12 @@ from ..common.qsa_cache import (
+@@ -21,7 +22,21 @@ from ..common.qsa_cache import (
      QSAKeyStateCache,
      canonical_qsa_rope_positions,
  )
@@ -29,12 +29,21 @@ index c8ffa0dbfb..4e1ac9cd86 100644
 +    # Same launch contract and math as the in-tree NVIDIA kernel, with the
 +    # raw-state source select expressed as two masked loads for MUSA Triton.
 +    from vllm_musa.kernels.qsa_prepare import qsa_prepare
++
++    try:
++        from flashinfer.norm import gemma_rmsnorm as _unfused_gemma_rmsnorm
++    except ImportError:
++        from vllm_musa.jit_kernel.csrc.norm import (
++            gemma_rmsnorm as _unfused_gemma_rmsnorm,
++        )
 +else:
 +    from .ops.qsa_prepare import qsa_prepare
++
++    _unfused_gemma_rmsnorm = None
  
  if TYPE_CHECKING:
      from .qsa import Qwen4ExpQSAAttention
-@@ -128,6 +134,7 @@ class QSAIndexer(nn.Module):
+@@ -128,6 +143,7 @@ class QSAIndexer(nn.Module):
          # MTP step 0 selects the target-aligned rows; later steps reuse them
          # while continuing to update the QSA side cache.
          self.skip_topk = False
@@ -42,7 +51,7 @@ index c8ffa0dbfb..4e1ac9cd86 100644
  
          self.index_qk_proj = ReplicatedLinear(
              int(config.hidden_size),
-@@ -256,6 +263,7 @@ class QSAIndexer(nn.Module):
+@@ -256,6 +272,7 @@ class QSAIndexer(nn.Module):
          """
          metadata = self._metadata()
          if metadata is None:
@@ -50,21 +59,19 @@ index c8ffa0dbfb..4e1ac9cd86 100644
              # Preserve step-0 indices when later MTP steps reuse the buffer.
              if self.skip_topk and out is not None:
                  return out, None
-@@ -342,7 +350,12 @@ class QSAIndexer(nn.Module):
+@@ -342,7 +359,10 @@ class QSAIndexer(nn.Module):
              )
          else:
              # Unfused reference path
 -            from flashinfer.norm import gemma_rmsnorm
-+            try:
++            if _unfused_gemma_rmsnorm is not None:
++                gemma_rmsnorm = _unfused_gemma_rmsnorm
++            else:
 +                from flashinfer.norm import gemma_rmsnorm
-+            except ImportError:
-+                if not current_platform.is_musa():
-+                    raise
-+                from vllm_musa.jit_kernel.csrc.norm import gemma_rmsnorm
  
              q = projected_q.reshape(-1, self.index_n_heads, self.index_head_dim)
              q = gemma_rmsnorm(
-@@ -409,6 +422,7 @@ class QSAIndexer(nn.Module):
+@@ -409,6 +429,7 @@ class QSAIndexer(nn.Module):
          if self.skip_topk:
              if out is None:
                  raise RuntimeError("QSA top-k reuse requires an output buffer")
@@ -72,7 +79,7 @@ index c8ffa0dbfb..4e1ac9cd86 100644
              return out, main_outputs
  
          if out is None:
-@@ -472,6 +486,7 @@ class QSAIndexer(nn.Module):
+@@ -472,6 +493,7 @@ class QSAIndexer(nn.Module):
              self.token_topk,
              out,
          )
