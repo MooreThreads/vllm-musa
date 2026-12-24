@@ -132,6 +132,22 @@ def exact_indexer_materialization_mode(
     return ExactIndexerMaterializationMode.DISABLED
 
 
+def deepseek_v4_indexer_shardq_enabled(
+    vllm_config: Any, *, contract: MusaOptimizationContract | None = None
+) -> bool:
+    """Allow per-step indexer rows only outside full prefill graph capture."""
+    if contract is None:
+        contract = resolve_optimization_contract(vllm_config)
+    attention = vllm_config.attention_config
+    return (
+        contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
+        and not contract.execution.enable_dbo
+        and attention.sparse_mla_shard_q
+        and attention.hisparse_config is None
+        and contract.execution.cudagraph_mode != "full"
+    )
+
+
 def deepseek_v4_long_prefill_logits_budget_mb() -> int:
     """Return the validated DSV4 long-prefill logits budget in MiB."""
     return _DEEPSEEK_V4_LONG_PREFILL_LOGITS_MB
@@ -188,6 +204,15 @@ def select_masked_fp8_quant(moe_config: Any, default: Callable) -> Callable:
 
         return row_split_masked_silu_mul_quant
     return default
+
+
+def use_packed_routes(moe_config: Any) -> bool:
+    """Compatibility hook for the PR435 fused-MoE config on v0.36.
+
+    v0.36 does not carry the v0.32 GLM packed-route kernel.  Keep this feature
+    disabled so the port preserves v0.36's existing fused-MoE dispatch.
+    """
+    return False
 
 
 def per_expert_fp8_gemm_token_threshold() -> int | None:

@@ -82,6 +82,7 @@
 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch
 01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch
 01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch
+01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch
 01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch
 01-components/vllm/model_executor/layers/fused_moe/routed_experts.py.patch
 01-components/vllm/model_executor/layers/fused_moe/router/gate_linear.py.patch
@@ -153,6 +154,7 @@
 02-models/vllm/models/qwen4_exp/common/ngram_embedding.py.patch
 02-models/vllm/models/qwen4_exp/common/qsa_indexer.py.patch
 02-models/vllm/models/qwen4_exp/nvidia/hyperconnection.py.patch
+02-models/vllm/models/qwen4_exp/nvidia/model.py.patch
 02-models/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py.patch
 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa.py.patch
 02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch
@@ -164,3 +166,4 @@
 # 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/index-cache-dsv4.patch
+99-upstream/deepseek-v4-indexer-shardq.patch

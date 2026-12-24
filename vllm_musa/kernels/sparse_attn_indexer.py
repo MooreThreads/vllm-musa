@@ -776,10 +776,12 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
     tp_group = get_tp_group()
     tp_world_size = int(tp_group.world_size)
     # MUSA: Gloo D2H+CPU gather is an eager fallback past ~64k compressed keys
-    # only when upstream PrefillRowShard has not already narrowed chunk rows.
+    # only when neither PrefillRowShard nor ShardQ has already split the rows.
     attn_metadata = getattr(get_forward_context(), "attn_metadata", None)
     row_sharded = isinstance(attn_metadata, dict) and any(
         getattr(getattr(meta, "prefill", None), "row_shard_sizes", None) is not None
+        or getattr(getattr(meta, "prefill", None), "shardq_gather_indices", None)
+        is not None
         for meta in attn_metadata.values()
     )
     tp_partition_rows = (
@@ -1701,7 +1703,11 @@ def _musa_fill_exact_sparse_indexer_indices(
         row_shard = PrefillRowShard.from_metadata(
             metadata.prefill, metadata.num_decode_tokens
         )
-        if (indices := metadata.prefill.shardq_gather_indices) is not None:
+        indices = metadata.prefill.shardq_gather_indices
+        # Reference: AMD's rocm_aiter_sparse_attn_indexer in
+        # vllm/v1/attention/ops/rocm_aiter_mla_sparse.py (vLLM #70007).
+        # V4 may already project only local rows; GLM still passes full Q.
+        if indices is not None and q_quant.shape[0] != indices.shape[0]:
             q_quant = (
                 q_quant.view(torch.uint8).index_select(0, indices).view(q_quant.dtype)
             )
@@ -1771,6 +1777,14 @@ def _musa_fill_exact_sparse_indexer_indices(
 
         if row_shard is not None:
             row_shard.exchange_topk(topk_indices_buffer, topk_tokens)
+        elif (
+            indices is not None
+            and getattr(metadata.prefill, "shardq_split", None) is not None
+            and mode is ExactIndexerMaterializationMode.DEEPSEEK_V4
+        ):
+            from vllm_musa.v1.attention.ops.shardq import exchange_shardq_topk
+
+            exchange_shardq_topk(metadata.prefill, topk_indices_buffer, topk_tokens)
 
     if (
         metadata.num_decodes > 0

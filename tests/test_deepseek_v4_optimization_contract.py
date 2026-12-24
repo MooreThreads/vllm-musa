@@ -14,6 +14,7 @@ from vllm_musa.optimization_contract import (
 )
 from vllm_musa.optimization_contract.policy import (
     ExactIndexerMaterializationMode,
+    deepseek_v4_indexer_shardq_enabled,
     deepseek_v4_mtp_async_prefill_queue_fence_enabled,
     deepseek_v4_mtp_car_graph_guard_enabled,
     deepseek_v4_mtp_car_graph_staging_plan,
@@ -119,6 +120,28 @@ def test_exact_indexer_materialization_mode_uses_prefill_preference(parallel, ex
             OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER
         )
     assert exact_indexer_materialization_mode(config) is expected
+
+
+@pytest.mark.parametrize(
+    "tp, dcp, pcp, enabled, hisparse, graph, expected",
+    [
+        (8, 1, 1, True, None, "FULL_DECODE_ONLY", True),
+        (1, 1, 1, True, None, "NONE", False),
+        (8, 2, 1, True, None, "NONE", False),
+        (8, 1, 2, True, None, "NONE", False),
+        (8, 1, 1, False, None, "NONE", False),
+        (8, 1, 1, True, object(), "NONE", False),
+        (8, 1, 1, True, None, "FULL", False),
+    ],
+)
+def test_indexer_shardq_admission(tp, dcp, pcp, enabled, hisparse, graph, expected):
+    config = _flash_base_config(tp=tp)
+    config.parallel_config.decode_context_parallel_size = dcp
+    config.parallel_config.prefill_context_parallel_size = pcp
+    config.attention_config.sparse_mla_shard_q = enabled
+    config.attention_config.hisparse_config = hisparse
+    config.compilation_config.cudagraph_mode = graph
+    assert deepseek_v4_indexer_shardq_enabled(config) is expected
 
 
 def test_flash_base_tp8_resolves_validated_profile() -> None:
