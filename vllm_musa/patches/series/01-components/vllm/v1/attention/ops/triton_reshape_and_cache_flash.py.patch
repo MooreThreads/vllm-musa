@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Thu, 24 Dec 2026 02:59:45 +0800
+Subject: [PATCH] MUSA: adapt
+ vllm/v1/attention/ops/triton_reshape_and_cache_flash.py
+
+Musa-Series: 01-components/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py.patch
+---
+ vllm/v1/attention/ops/triton_reshape_and_cache_flash.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py b/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py
+index 5c9979d20d..2b28bf7b6b 100644
+--- a/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py
++++ b/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py
+@@ -451,6 +451,10 @@ def triton_reshape_and_cache_flash(
+     else:  # cuda
+         num_stages = 10
+         num_warps = 16
++        if (getattr(key, "is_musa", False)
++                and torch.musa.get_device_capability(key.device.index) == (2, 2)):
++            # MP22 has 128 threads per warp and a 1024-thread CTA limit.
++            num_warps = 8
+         if torch.cuda.get_device_capability(key.device)[0] < 9:
+             TILE_SIZE = min(512, TILE_SIZE)
+ 

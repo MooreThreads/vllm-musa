@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Wed, 23 Dec 2026 23:58:19 +0800
+Subject: [PATCH] MUSA: adapt csrc/cache_kernels.cu
+
+Musa-Series: 00-foundation/csrc/cache_kernels.cu.patch
+---
+ csrc/cache_kernels.cu | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/csrc/cache_kernels.cu b/csrc/cache_kernels.cu
+index bd4a080c25..65faaf329e 100644
+--- a/csrc/cache_kernels.cu
++++ b/csrc/cache_kernels.cu
+@@ -1582,7 +1582,18 @@ __device__ __forceinline__ void gather_and_upconvert_fp8_token(
+     const int32_t chunk = phase * 32 + lane_id;
+     const uint2 fp8_data = fp8_src[chunk];
+     const float scale = scales[chunk >> 4];
+-#ifdef USE_ROCM
++#if defined(USE_MUSA) && !defined(ENABLE_FP8)
++    // Software E4M3FN conversion for targets without native FP8.
++    bf16_8_t bf16_data;
++    auto* dst = reinterpret_cast<__nv_bfloat16*>(&bf16_data);
++    const auto* src = reinterpret_cast<const uint8_t*>(&fp8_data);
++    #pragma unroll
++    for (int j = 0; j < 8; ++j) {
++      using F8 = c10::Float8_e4m3fn;
++      const float value = static_cast<float>(F8(src[j], F8::from_bits()));
++      dst[j] = static_cast<__nv_bfloat16>(value * scale);
++    }
++#elif defined(USE_ROCM)
+     const bf16_8_t bf16_data =
+         fp8::scaled_vec_conversion<bf16_8_t, uint2>(fp8_data, scale);
+ #else

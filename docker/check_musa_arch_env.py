@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check that the image's MUSA arch variables name one arch from torchada's table.
+"""Check that the image's MUSA arch variables name one supported arch.
 
 Runs in the image build before vllm-musa is built, and on any host as
 ``python docker/check_musa_arch_env.py``. Each variable must be spelled for its
@@ -67,7 +67,10 @@ def check() -> tuple[list[str], tuple]:
         problems.append(
             f"vllm-musa builds one arch per image; MTGPU_TARGET names {_names(target)}"
         )
-    unsupported = [a for a in target if a not in musa_arch.ARCHS]
+    # setup.py also accepts MP22 without a torchada feature row.
+    unsupported = [
+        a for a in target if a.capability != (2, 2) and a not in musa_arch.ARCHS
+    ]
     if unsupported:
         problems.append(
             f"{_names(unsupported)} is not in torchada's arch table "

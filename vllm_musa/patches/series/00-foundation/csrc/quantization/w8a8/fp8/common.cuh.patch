@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Wed, 23 Dec 2026 23:58:19 +0800
+Subject: [PATCH] MUSA: adapt csrc/quantization/w8a8/fp8/common.cuh
+
+Musa-Series: 00-foundation/csrc/quantization/w8a8/fp8/common.cuh.patch
+---
+ csrc/quantization/w8a8/fp8/common.cuh | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/csrc/quantization/w8a8/fp8/common.cuh b/csrc/quantization/w8a8/fp8/common.cuh
+index eff47a3d98..01f2cd4298 100644
+--- a/csrc/quantization/w8a8/fp8/common.cuh
++++ b/csrc/quantization/w8a8/fp8/common.cuh
+@@ -62,7 +62,11 @@ __device__ __forceinline__ fp8_type scaled_fp8_conversion(float const val,
+ #ifndef USE_ROCM
+   // Use hardware cvt instruction for fp8 on nvidia
+   // Currently only support fp8_type = c10::Float8_e4m3fn
++  #if defined(USE_MUSA) && !defined(ENABLE_FP8)
++  return static_cast<fp8_type>(r);
++  #else
+   return fp8::vec_conversion<fp8_type, float>(r);
++  #endif
+ #else
+   // Use hardware cvt instruction for fp8 on rocm
+   return fp8::cvt_c10<fp8_type>(r);

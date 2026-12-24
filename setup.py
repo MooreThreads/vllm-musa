@@ -320,10 +320,11 @@ if len(MUSA_ARCHS) != 1:
     )
     sys.exit(1)
 MUSA_ARCH = MUSA_ARCHS[0]
-if MUSA_ARCH not in musa_arch.ARCHS:
+# torchada 0.1.122 parses MP22 with no FP8/FP4 features but has no table row.
+if MUSA_ARCH.capability != (2, 2) and MUSA_ARCH not in musa_arch.ARCHS:
     print(
         f"Unsupported GPU architecture '{MUSA_ARCH.name}'. "
-        f"Expected one of: {[a.name for a in musa_arch.ARCHS]}"
+        f"Expected mp_22 or one of: {[a.name for a in musa_arch.ARCHS]}"
     )
     sys.exit(1)
 print(f"Building for MUSA arch {MUSA_ARCH.name}")

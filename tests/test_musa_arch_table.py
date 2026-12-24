@@ -8,8 +8,8 @@ from torchada import arch as musa_arch
 ROOT = Path(__file__).resolve().parents[1]
 MP31_ONLY_DEVICE_CODE = (
     "csrc/musa/gemv.mu",
+    "csrc/musa/vec_utils.muh",
     "csrc/musa/common.muh",
-    "csrc/musa/dtype.muh",
     "vllm_musa/jit_kernel/csrc/device_utils.h",
     "vllm_musa/jit_kernel/csrc/norm/common.mu",
     "vllm_musa/jit_kernel/csrc/norm/rmsnorm.mu",

@@ -383,3 +383,38 @@ python -m pip install --index-url "${PYPI_INDEX_URL}" \
 > When installing third-party packages on top of `vllm-openai` or `final`,
 > avoid letting pip pull an upstream CUDA `vllm` wheel from PyPI (use
 > `--no-deps` or pin/filter the `vllm` requirement).
+
+### Building for S4000
+
+The default build targets MP31 (S5000). Use
+`MTGPU_TARGET=mp_22 bash docker/build_image.sh` to build for MP22 (S4000).
+The script sets the compiler, torch_musa and MATE selectors together and
+appends `_mp22` to the default image flavor. Choose a distinct tag when
+overriding `IMAGE_TAG` or `IMAGE_FLAVOR`. Build one image per architecture.
+Native FP8 GEMV is unavailable on MP22.
+
+### S4000 BF16 smoke test (MP22 only)
+
+The build switch targets the project's native code. It cannot retarget a
+precompiled dependency. Use Python 3.12 and Torch 2.13.0.post1+musa5.2.0
+with an ABI-compatible torch_musa built for 22 with MCCL enabled. The
+S4000 MCCL 2.4.0 distribution supplies libmccl.so.2.11.4. Ensure this
+runtime resolves before the S5000 library. The pinned stock wheel tested
+on S4000 reported only 31. The experimental source build used torch_musa
+e0cc0eebcad3ac5449315c2c6115ee9220c0f3b9 with the matching PyTorch v2.13.0
+sources and GCC 11. Supply these dependencies separately in a derived
+environment. Check the active libraries before starting the service.
+
+```bash
+python -c 'import torch, torch_musa; assert torch.musa.device_count() == 1 and torch.musa.get_device_capability() == (2, 2) and "22" in torch.musa.get_arch_list() and torch.distributed.is_backend_available("mccl")'
+python -m pytest -q -c /dev/null --noconftest tests/test_mp22_triton_kv.py
+VLLM_MUSA_ROPE_STORE_HINT=default vllm serve "$MODEL_DIR" --host localhost --dtype bfloat16 --max-model-len 4096 --max-num-seqs 4 --block-size 32 --gpu-memory-utilization 0.75 --enforce-eager --no-enable-prefix-caching --generation-config vllm --attention-backend TRITON_ATTN
+```
+
+Mount Qwen3-8B read-only and set `MODEL_DIR` to its mount point. Use a single isolated S4000 and
+container loopback. The default RoPE store policy can select an unsupported
+MP31 instruction. This recipe selects ordinary stores and Triton explicitly.
+The standard cache writer uses eight 128-thread warps on MP22, within the
+1024-thread block limit. Other devices retain their original launch policy.
+The smoke test covers BF16 with ordinary paged KV. It makes no claim about
+MATE, FP8, multi-device execution or relative performance.

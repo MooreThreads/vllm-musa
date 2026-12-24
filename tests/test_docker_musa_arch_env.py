@@ -51,6 +51,14 @@ def test_image_env_passes(run):
     assert "agree on [mp_31]" in out
 
 
+def test_mp22_image_env_passes(run):
+    rc, out = run(
+        MTGPU_TARGET="mp_22", TORCH_MUSA_ARCH_LIST="22", MATE_MUSA_ARCH_LIST="2.2"
+    )
+    assert rc == 0
+    assert "agree on [mp_22]" in out
+
+
 def test_vllm_musa_arch_list_may_agree(run):
     rc, _ = run(VLLM_MUSA_ARCH_LIST="mp_31")
     assert rc == 0

@@ -15,6 +15,8 @@
 00-foundation/csrc/quantization/activation_kernels.cu.patch
 00-foundation/csrc/quantization/fused_kernels/quant_conversions.cuh.patch
 00-foundation/csrc/quantization/w8a8/int8/scaled_quant.cu.patch
+00-foundation/csrc/cache_kernels.cu.patch
+00-foundation/csrc/quantization/w8a8/fp8/common.cuh.patch
 00-foundation/csrc/torch_bindings.cpp.patch
 00-foundation/csrc/type_convert.cuh.patch
 00-foundation/tests/conftest.py.patch
@@ -116,6 +118,7 @@
 01-components/vllm/v1/attention/ops/dcp_alltoall.py.patch
 01-components/vllm/v1/attention/ops/flashmla.py.patch
 01-components/vllm/v1/attention/ops/triton_attention_helpers.py.patch
+01-components/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py.patch
 01-components/vllm/v1/attention/ops/triton_turboquant_decode.py.patch
 01-components/vllm/v1/attention/ops/triton_unified_attention.py.patch
 01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch

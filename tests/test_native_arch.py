@@ -100,8 +100,7 @@ def test_check_device_arch_refuses_another_arch(monkeypatch):
     message = str(excinfo.value)
     assert "built for [mp_31]" in message
     assert "musa:1 is mp_22" in message
-    assert "builds only for [mp_31]" in message
-    assert "MTGPU_TARGET" not in message
+    assert "Rebuild vllm-musa with MTGPU_TARGET=mp_22" in message
 
 
 def test_check_device_arch_suggests_a_rebuild_for_a_table_arch(monkeypatch):
