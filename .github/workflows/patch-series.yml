@@ -250,6 +250,8 @@ jobs:
           python tools/run_applied_tests.py -q -rs \
             tests/test_qsa_musa_mqa_dispatch.py \
             tests/test_qsa_mate_availability.py \
+            tests/test_qsa_indexer_block_return.py \
+            tests/test_qsa_mate_structured_blocks.py \
             tests/test_qwen4_shared_expert_fold.py \
             tests/test_fused_moe_chunking.py \
             tests/test_qwen_optimization_contract.py \

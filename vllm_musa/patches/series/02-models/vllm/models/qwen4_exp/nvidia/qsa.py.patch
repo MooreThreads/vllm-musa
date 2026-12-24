@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 223 +++++++++++++++++++++++++++-
- 1 file changed, 220 insertions(+), 3 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 224 +++++++++++++++++++++++++++-
+ 1 file changed, 221 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index b5e484ca83..79bdee2228 100644
+index b5e484ca83..4999a77845 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -19,6 +19,7 @@ from vllm.config import VllmConfig, get_current_vllm_config_or_none
@@ -137,7 +137,7 @@ index b5e484ca83..79bdee2228 100644
      def do_kv_cache_update(
          self,
          layer: torch.nn.Module,
-@@ -518,6 +595,113 @@ class Qwen4ExpQSAImpl(
+@@ -518,6 +595,114 @@ class Qwen4ExpQSAImpl(
          token_to_req = token_to_req[:num_tokens]
          out = output[:num_tokens]
          output_gate = output_gate[:num_tokens]
@@ -190,6 +190,7 @@ index b5e484ca83..79bdee2228 100644
 +                            positions,
 +                            int(nvidia_metadata.seq_lens.numel()),
 +                            out,
++                            block_indices=block_indices if compress_ratio == 4 else None,
 +                        )
 +                        _apply_qsa_output_gate(out, output_gate)
 +                        return output
@@ -251,7 +252,7 @@ index b5e484ca83..79bdee2228 100644
          if self.is_nvfp4:
              nvidia_metadata = cast(Qwen4ExpQSANvidiaMetadata, attn_metadata)
              key_cache, value_cache = kv_cache.transpose(1, 2).split(
-@@ -843,14 +1027,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -843,14 +1028,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              torch.float16,
              torch.bfloat16,
          )
@@ -277,7 +278,7 @@ index b5e484ca83..79bdee2228 100644
          self.layer_name = f"{prefix}.attn"
          self.attn_type = AttentionType.DECODER
          self.kv_cache_dtype = qsa_kv_cache_dtype(cache_config, prefix)
-@@ -923,6 +1117,7 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -923,6 +1118,7 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
          self.use_fused_qsa_prepare = (
              self.use_fused_qk_norm_rope_gate
              and self.indexer.use_fused_pre_indexer
@@ -285,7 +286,7 @@ index b5e484ca83..79bdee2228 100644
              and (
                  self.kv_cache_dtype not in ("fp8", "fp8_e4m3")
                  or current_platform.supports_fp8()
-@@ -958,6 +1153,26 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -958,6 +1154,26 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
          if self.layer_name in static_context:
              raise ValueError(f"Duplicate layer name: {self.layer_name}")
          static_context[self.layer_name] = self
@@ -312,7 +313,7 @@ index b5e484ca83..79bdee2228 100644
  
      def process_weights_after_loading(self) -> None:
          self._k_scale_float = self._k_scale.item()
-@@ -1133,7 +1348,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -1133,7 +1349,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              projected_qk, _ = self.indexer.index_qk_proj(hidden_states)
          num_tokens = hidden_states.shape[0]
          if not self.use_fused_qsa_prepare:

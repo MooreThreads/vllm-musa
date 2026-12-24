@@ -52,6 +52,7 @@ def mate_qsa_attention_with_positions(
     query_positions: torch.Tensor,
     num_requests: int,
     out: torch.Tensor,
+    block_indices: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Run MATE with already-computed query positions.
 
@@ -71,6 +72,7 @@ def mate_qsa_attention_with_positions(
         key_cache,
         value_cache,
         token_indices,
+        block_indices=block_indices,
         token_to_req=token_to_req,
         num_requests=num_requests,
         seq_lens_k=seq_lens_k.to(torch.int32),
@@ -94,6 +96,7 @@ def mate_qsa_attention(
     query_positions: torch.Tensor,
     num_requests: int,
     out: torch.Tensor,
+    block_indices: torch.Tensor | None = None,
 ) -> torch.Tensor:
     return mate_qsa_attention_with_positions(
         query,
@@ -106,6 +109,7 @@ def mate_qsa_attention(
         query_positions,
         num_requests,
         out,
+        block_indices=block_indices,
     )
 
 
