@@ -1,6 +1,7 @@
-"""Tripwire on the torchada MUSA arch table that vllm-musa builds and gates against."""
+"""Guard native build targets and their torchada features."""
 
 import re
+import runpy
 from pathlib import Path
 
 from torchada import arch as musa_arch
@@ -20,15 +21,12 @@ MP31_BRANCH = re.compile(r"(__MUSA_ARCH__|VLLM_MUSA_ARCH)\s*==\s*310")
 DEVICE_SOURCE_SUFFIXES = {".mu", ".muh", ".cu", ".cuh", ".h", ".hpp", ".cc", ".cpp"}
 
 
-def test_musa_arch_table_is_mp31_only():
-    """A new torchada row makes setup.py build it and supports_fp8() follow it."""
-    assert {a.capability for a in musa_arch.ARCHS} == {(3, 1)}, (
-        f"torchada.arch.ARCHS lists {[a.name for a in musa_arch.ARCHS]}, not only "
-        "mp_31. setup.py accepts every listed arch and supports_fp8() follows the "
-        "table's fp8 column, so before accepting a new row review the device code "
-        "that branches on __MUSA_ARCH__ == 310 for that arch: "
-        + ", ".join(MP31_ONLY_DEVICE_CODE)
-    )
+def test_native_build_targets():
+    targets = runpy.run_path(str(ROOT / "vllm_musa/_build_targets.py"))["BUILD_TARGETS"]
+    assert targets == (musa_arch.MusaArch(3, 1), musa_arch.MusaArch(2, 2))
+    assert [(a.fp8, a.fp4) for a in targets] == [(True, False), (False, False)]
+    # Review new feature rows before relying on them in platform.supports_fp8().
+    assert set(musa_arch.ARCHS) <= set(targets)
 
 
 def test_mp31_only_device_code_list_is_current():

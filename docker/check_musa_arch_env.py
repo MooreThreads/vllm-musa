@@ -16,10 +16,16 @@ must be unset or name the same arch.
 from __future__ import annotations
 
 import os
+import runpy
 import sys
+from pathlib import Path
 
 from torchada import arch as musa_arch
 
+# The plugin is not installed yet.
+BUILD_TARGETS = runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "vllm_musa/_build_targets.py")
+)["BUILD_TARGETS"]
 REQUIRED = ("MTGPU_TARGET", "TORCH_MUSA_ARCH_LIST", "MATE_MUSA_ARCH_LIST")
 
 
@@ -67,14 +73,11 @@ def check() -> tuple[list[str], tuple]:
         problems.append(
             f"vllm-musa builds one arch per image; MTGPU_TARGET names {_names(target)}"
         )
-    # setup.py also accepts MP22 without a torchada feature row.
-    unsupported = [
-        a for a in target if a.capability != (2, 2) and a not in musa_arch.ARCHS
-    ]
+    unsupported = [a for a in target if a not in BUILD_TARGETS]
     if unsupported:
         problems.append(
-            f"{_names(unsupported)} is not in torchada's arch table "
-            f"{_names(musa_arch.ARCHS)}"
+            f"{_names(unsupported)} is not supported by vllm-musa "
+            f"{_names(BUILD_TARGETS)}"
         )
     return problems, target
 

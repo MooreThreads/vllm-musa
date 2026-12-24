@@ -386,24 +386,45 @@ python -m pip install --index-url "${PYPI_INDEX_URL}" \
 
 ### Building for S4000
 
-The default build targets MP31 (S5000). Use
-`MTGPU_TARGET=mp_22 bash docker/build_image.sh` to build for MP22 (S4000).
-The script sets the compiler, torch_musa and MATE selectors together and
-appends `_mp22` to the default image flavor. Choose a distinct tag when
-overriding `IMAGE_TAG` or `IMAGE_FLAVOR`. Build one image per architecture.
-Native FP8 GEMV is unavailable on MP22.
+MP31 (S5000) remains the default. For S4000 use
+`MTGPU_TARGET=mp_22 bash docker/build_image.sh`. The script accepts
+`mp_22`, `mp22`, `22` or `2.2` and the corresponding MP31 spellings.
+It sets build flags for native extensions, including those compiled with
+torch_musa, and selects the MATE JIT target. MATE packages use the
+`MATE_COMMIT` in `third_party/PINS`. Selecting `2.2` does not establish
+MATE kernel support. Native FP8 GEMV is unavailable on MP22.
+
+The default image flavor gains an `_mp22` suffix. Use distinct tags for
+custom flavors. **The image still installs a precompiled torch_musa wheel
+and S5000 MCCL.** The wheel tested reported only MP31. Build flags cannot
+retarget those binaries. Prepare a derived environment before serving.
 
 ### S4000 BF16 smoke test (MP22 only)
 
-The build switch targets the project's native code. It cannot retarget a
-precompiled dependency. Use Python 3.12 and Torch 2.13.0.post1+musa5.2.0
-with an ABI-compatible torch_musa built for 22 with MCCL enabled. The
-S4000 MCCL 2.4.0 distribution supplies libmccl.so.2.11.4. Ensure this
-runtime resolves before the S5000 library. The pinned stock wheel tested
-on S4000 reported only 31. The experimental source build used torch_musa
-e0cc0eebcad3ac5449315c2c6115ee9220c0f3b9 with the matching PyTorch v2.13.0
-sources and GCC 11. Supply these dependencies separately in a derived
-environment. Check the active libraries before starting the service.
+Use Python 3.12, MUSA SDK 5.2.0 and Torch 2.13.0.post1+musa5.2.0.
+To reproduce the separate torch_musa build, check out torch_musa
+`e0cc0eebcad3ac5449315c2c6115ee9220c0f3b9` with its pinned submodules
+and PyTorch v2.13.0. Apply the torch_musa patches to the PyTorch source
+tree. Use GCC 11 for both the host compiler and the MCC toolchain.
+Provide the S4000 runtime and development packages (`mccl-s4000` and
+`mccl-s4000-dev`, both 2.4.0). Set `MCCL_ROOT` to their SDK prefix
+and `PYTORCH_REPO_PATH` to the patched source. In the torch_musa checkout
+use these settings for the wheel build.
+
+```bash
+export TORCH_MUSA_ARCH_LIST=22 GLIBCXX_USE_CXX11_ABI=1 USE_MCCL=1
+export USE_KINETO=0 BUILD_TEST=0 TORCH_DEVICE_BACKEND_AUTOLOAD=0
+export MCCL_INCLUDE_DIR="$MCCL_ROOT/include" MCCL_LIB_DIR="$MCCL_ROOT/lib"
+export LD_LIBRARY_PATH="$MCCL_LIB_DIR:${LD_LIBRARY_PATH:-}"
+python setup.py bdist_wheel
+```
+
+Install the resulting wheel separately with `pip install --no-deps
+--target "$MP22_SITE" "$MP22_WHEEL"`. In the derived image put that
+directory first on `PYTHONPATH` and the S4000 library directory first on
+`LD_LIBRARY_PATH`. Verify that `libmusa_python.so` resolves `libmccl.so.2`
+to the S4000 runtime (`libmccl.so.2.11.4`). Neither binary is supplied
+here. Run the tests from the matching source checkout.
 
 ```bash
 python -c 'import torch, torch_musa; assert torch.musa.device_count() == 1 and torch.musa.get_device_capability() == (2, 2) and "22" in torch.musa.get_arch_list() and torch.distributed.is_backend_available("mccl")'

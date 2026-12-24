@@ -142,3 +142,10 @@ def test_worker_checks_its_device_after_init_device(monkeypatch):
     worker = object.__new__(musa_worker.MTGPUWorker)
     worker.init_device()
     assert calls == ["init_device", ("check", torch.device("musa:0"))]
+
+
+def test_check_device_arch_rejects_unknown_target(monkeypatch):
+    monkeypatch.setattr(native_arch, "built_archs", lambda: (MP31,))
+    monkeypatch.setattr(torch.musa, "get_device_capability", _device_capability((3, 2)))
+    with pytest.raises(RuntimeError, match=r"builds for \[mp_31, mp_22\]"):
+        native_arch.check_device_arch(torch.device("musa:0"))

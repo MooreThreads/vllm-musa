@@ -57,9 +57,10 @@ MOONCAKE_VERSION="${MOONCAKE_VERSION:-0.3.14}"
 BUILD_VLLM_RS="${BUILD_VLLM_RS:-1}"
 
 # Use one selector for the compiler, torch_musa and MATE.
-case "${MTGPU_TARGET:-mp_31}" in
-    mp_31) target=mp_31; torch_arch=31; mate_arch=3.1; suffix="" ;;
-    mp_22) target=mp_22; torch_arch=22; mate_arch=2.2; suffix="_mp22" ;;
+selector="${MTGPU_TARGET:-mp_31}"
+case "${selector,,}" in
+    mp_31|mp31|3.1|31) target=mp_31; torch_arch=31; mate_arch=3.1; suffix="" ;;
+    mp_22|mp22|2.2|22) target=mp_22; torch_arch=22; mate_arch=2.2; suffix="_mp22" ;;
     *) echo "MTGPU_TARGET must be mp_31 or mp_22" >&2; exit 2 ;;
 esac
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-vllm-musa}"

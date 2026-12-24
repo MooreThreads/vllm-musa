@@ -444,7 +444,7 @@ ENV MATE_WHEEL_REQUIREMENTS_FILE=/tmp/mate-built-wheel-requirements.txt
 WORKDIR /vllm-workspace
 COPY . /vllm-workspace
 # Before the native build: the arch variables above must name one arch from
-# torchada's table, each spelled for its reader.
+# the vllm-musa build targets, each spelled for its reader.
 RUN python docker/check_musa_arch_env.py
 RUN python -m pip install \
         -e . --no-build-isolation \
