@@ -66,7 +66,7 @@
  import vllm.envs as envs
  from vllm.config import (
      VllmConfig,
-@@ -64,495 +17,261 @@
+@@ -64,495 +17,271 @@
      get_layers_from_vllm_config,
  )
  from vllm.config.cache import CacheDType
@@ -112,8 +112,11 @@
 +from vllm.v1.kv_cache_layout import KVCacheLayout
 +
 +from vllm_musa.jit_kernel.fa3_metadata import (
-+    SUPPORTED_S5000_SM_COUNTS as _SUPPORTED_S5000_FA3_SM_COUNTS,
++    QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE,
  )
++from vllm_musa.jit_kernel.fa3_metadata import (
++    SUPPORTED_S5000_SM_COUNTS as _SUPPORTED_S5000_FA3_SM_COUNTS,
++)
 +from vllm_musa.optimization_contract import (
 +    OptimizationFeature,
 +    resolve_optimization_contract,
@@ -168,6 +171,13 @@
 -        seqlen_k_capacity: int
 -        # "causal", or "noncausal" or "dynamic" for document-range segments.
 -        mask: str = "causal"
++
++def _get_musa_fa3_scheduler_metadata_size(max_batch_size: int) -> int:
++    """Return the MATE 0.2.9 FA3 scheduler metadata buffer size."""
++    # MATE stores four per-batch scheduler arrays plus a padded
++    # valid_m_blocks_prefix array with a final total entry.
++    return 1 + round_up(max_batch_size, 4) * 5
++
 +
 +def reject_per_sequence_causal(attn_metadata: Any) -> None:
 +    """Refuse the per-request causal mask MATE's FA3 wrapper cannot express.
@@ -788,7 +798,7 @@
          return True
 
      @classmethod
-@@ -567,8 +286,9 @@
+@@ -567,8 +296,9 @@
 
      @classmethod
      def supports_per_head_quant_scales(cls) -> bool:
@@ -800,7 +810,7 @@
 
      @staticmethod
      def get_impl_cls() -> type["FlashAttentionImpl"]:
-@@ -579,31 +299,30 @@
+@@ -579,31 +309,30 @@
          return FlashAttentionMetadataBuilder
 
      @classmethod
@@ -850,7 +860,7 @@
 
      @classmethod
      def supports_sink(cls) -> bool:
-@@ -613,7 +332,7 @@
+@@ -613,7 +342,7 @@
 
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -859,7 +869,7 @@
 
      @classmethod
      def supports_combination(
-@@ -628,53 +347,11 @@
+@@ -628,53 +357,11 @@
          use_mm_prefix: bool,
          device_capability: DeviceCapability,
      ) -> str | None:
@@ -916,7 +926,7 @@
          return None
 
 
-@@ -696,73 +373,66 @@
+@@ -696,73 +383,66 @@
      block_table: torch.Tensor
      slot_mapping: torch.Tensor
 
@@ -1030,7 +1040,7 @@
      # Supports full cudagraphs for all cases.
      #
      # FA2:
-@@ -782,23 +452,146 @@
+@@ -782,23 +462,146 @@
      #  https://github.com/vllm-project/vllm/issues/22945
      _cudagraph_support = (
          AttentionCGSupport.ALWAYS
@@ -1103,17 +1113,17 @@
 +        # ========================== END ==========================
 +
 +        if self.use_full_cuda_graph and self.aot_schedule:
-+            # FA3 scheduler_metadata size: 1 + round_up(batch_size, 4) * 4
-+            # The +1 is for the tile_count_semaphore (synchronization).
-+            # The 4 slots per batch element (num_prepare_batch_vectors) are:
-+            #   prepare_varlen + dynamic_split + sort_batches + head_swizzle
-+            # See: https://github.com/vllm-project/flash-attention/blob/5824e6e/hopper/flash_api.cpp#L664-L671  # noqa: E501
++            # MATE scheduler_metadata size:
++            #   1 + round_up(batch_size, 4) * 5
++            # Four slots per rounded batch element hold the scheduler arrays.
++            # The additional rounded batch plus one entries hold
++            # valid_m_blocks_prefix for compacting multi-CTA work tiles.
 +            max_batch_size = max(
 +                vllm_config.scheduler_config.max_num_seqs,
 +                self.max_cudagraph_size or 0,
 +            )
 +            self.scheduler_metadata = torch.zeros(
-+                1 + round_up(max_batch_size, 4) * 4,
++                _get_musa_fa3_scheduler_metadata_size(max_batch_size),
 +                dtype=torch.int32,
 +                device=self.device,
 +            )
@@ -1181,7 +1191,7 @@
          batch_size: int,
          cu_query_lens: torch.Tensor,
          max_query_len: int,
-@@ -807,12 +600,16 @@
+@@ -807,12 +610,16 @@
          causal: bool | torch.Tensor,
          max_num_splits: int,
      ) -> torch.Tensor | None:
@@ -1203,7 +1213,7 @@
          else:
              qkv_dtype = self.kv_cache_dtype
          return get_scheduler_metadata(
-@@ -827,169 +624,9 @@
+@@ -827,169 +634,9 @@
              cu_seqlens_q=cu_query_lens,
              page_size=self.block_size,
              causal=causal,
@@ -1374,7 +1384,7 @@
 
      def build(
          self,
-@@ -997,30 +634,51 @@
+@@ -997,30 +644,51 @@
          common_attn_metadata: CommonAttentionMetadata,
          fast_build: bool = False,
      ) -> FlashAttentionMetadata:
@@ -1438,7 +1448,7 @@
 
          if self.aot_sliding_window is None:
              self.aot_sliding_window = (-1, -1)
-@@ -1048,100 +706,251 @@
+@@ -1048,100 +716,253 @@
              # usage, because the intermediate buffers of size [num_splits,
              # num_heads, num_tokens, head_size] are allocated. Therefore,
              # we only set num_splits when using cuda graphs.
@@ -1699,7 +1709,9 @@
 +                )
 +                if direct_metadata_built:
 +                    cu_seqlens_k = buf[:2]
-+                    scheduler_metadata = self.scheduler_metadata[:16]
++                    scheduler_metadata = self.scheduler_metadata[
++                        :QWEN_SINGLE_REQUEST_SCHEDULER_METADATA_SIZE
++                    ]
 +            if scheduler_metadata is None:
 +                scheduler_metadata = schedule(
                      batch_size=num_reqs,
@@ -1764,7 +1776,7 @@
 
          attn_metadata = FlashAttentionMetadata(
              num_actual_tokens=num_actual_tokens,
-@@ -1149,63 +958,87 @@
+@@ -1149,63 +970,87 @@
              query_start_loc=query_start_loc,
              max_seq_len=max_seq_len,
              seq_lens=seq_lens,
@@ -1900,7 +1912,7 @@
 
      def update_block_table(
          self,
-@@ -1215,34 +1048,20 @@
+@@ -1215,34 +1060,20 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1942,7 +1954,7 @@
 
      def __init__(
          self,
-@@ -1281,33 +1100,21 @@
+@@ -1281,33 +1112,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -1979,7 +1991,7 @@
              )
 
          self.sinks = sinks
-@@ -1320,60 +1127,30 @@
+@@ -1320,60 +1139,30 @@
                  "heads in the layer"
              )
 
@@ -2059,7 +2071,7 @@
 
      def forward(
          self,
-@@ -1383,33 +1160,27 @@
+@@ -1383,33 +1172,27 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -2098,7 +2110,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1449,175 +1220,696 @@
+@@ -1449,175 +1232,696 @@
                  layer,
              )
 
@@ -2957,7 +2969,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1632,9 +1924,7 @@
+@@ -1632,9 +1936,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2968,7 +2980,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1655,186 +1945,6 @@
+@@ -1655,186 +1957,6 @@
              layer._v_scale,
          )
 
@@ -3155,7 +3167,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1853,14 +1963,13 @@
+@@ -1853,14 +1975,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -3171,7 +3183,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1871,202 +1980,198 @@
+@@ -1871,202 +1992,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 

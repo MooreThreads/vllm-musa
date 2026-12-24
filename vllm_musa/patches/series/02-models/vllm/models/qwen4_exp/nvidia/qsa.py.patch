@@ -5,22 +5,253 @@ Subject: [PATCH] MUSA: adapt vllm/models/qwen4_exp/nvidia/qsa.py
 
 Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
 ---
- vllm/models/qwen4_exp/nvidia/qsa.py | 18 +++++++++++++++---
- 1 file changed, 15 insertions(+), 3 deletions(-)
+ vllm/models/qwen4_exp/nvidia/qsa.py | 223 +++++++++++++++++++++++++++-
+ 1 file changed, 220 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index b5e484ca83..d812aab22f 100644
+index b5e484ca83..79bdee2228 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
-@@ -92,7 +92,6 @@ from .qsa_hisparse import (
+@@ -19,6 +19,7 @@ from vllm.config import VllmConfig, get_current_vllm_config_or_none
+ from vllm.config.cache import CacheDType
+ from vllm.distributed import get_tensor_model_parallel_world_size
+ from vllm.forward_context import get_forward_context
++from vllm.logger import init_logger
+ from vllm.model_executor.layers.attention.attention import (
+     set_default_quant_scales,
+ )
+@@ -74,7 +75,10 @@ from .ops.qsa_flashinfer import (
+     is_flashinfer_qsa_supported,
+     qsa_sparse_paged_prefill,
+ )
+-from .ops.qsa_indexer import _TOPK_WORKSPACE_BYTES
++from .ops.qsa_indexer import (
++    _TOPK_WORKSPACE_BYTES,
++    qsa_selection_width,
++)
+ from .ops.qsa_nvfp4 import (
+     QSAPrimTSMetadata,
+     build_qsa_nvfp4_primts_metadata,
+@@ -88,10 +92,53 @@ from .qsa_hisparse import (
+     Qwen4ExpQSAHiSparseMetadata,
+     Qwen4ExpQSAHiSparseMetadataBuilder,
+     build_qsa_hisparse_index_group,
++    expand_qsa_block_indices,
+     run_hisparse_qsa_attention,
  )
  from .qsa_indexer import QSAIndexer
  
--
++logger = init_logger(__name__)
++
++
++def _apply_qsa_output_gate(output: torch.Tensor, gate: torch.Tensor) -> None:
++    """Apply the per-dimension output gate after the sparse attention core."""
++    output.mul_(torch.sigmoid(gate.view_as(output).float()))
++
++
++def _is_dense_page_cache(cache: torch.Tensor) -> bool:
++    """Whether a paged cache has a dense innermost head dimension."""
++    paged = cache.squeeze(2)
++    return paged.ndim == 3 and paged.stride(2) == 1
++
++
++def _expand_musa_qsa_indices(
++    block_indices: torch.Tensor,
++    positions: torch.Tensor,
++    compress_ratio: int,
++    device: torch.device,
++) -> torch.Tensor:
++    """Expand v0.36 compressed block IDs to the packed token-index contract.
++
++    The trailing column is the valid-token count expected by the MUSA sparse
++    attention kernels.  v0.36 carries compressed block IDs in the shared model
++    buffer; only a step that actually takes a MUSA fast path pays for this
++    expanded, per-layer tensor.
++    """
++    output_width = qsa_selection_width(block_indices.shape[1], compress_ratio)
++    packed = torch.empty(
++        (block_indices.shape[0], output_width + 1),
++        dtype=torch.int32,
++        device=device,
++    )
++    expand_qsa_block_indices(
++        block_indices,
++        positions.to(torch.int64),
++        compress_ratio,
++        packed[:, :-1],
++        valid_counts_out=packed[:, -1],
++    )
++    return packed
++
+ 
  class Qwen4ExpQSAQKVIndexerLinear(MergedColumnParallelLinear):
      """Pack sharded Q/gate, K, V and replicated indexer Q/K in one GEMM."""
+@@ -185,6 +232,8 @@ class Qwen4ExpQSANvidiaMetadata(AttentionMetadata):
+     flashinfer_prefill: Qwen4ExpQSAFlashInferPrefillMetadata | None
+     nvfp4_primts: QSAPrimTSMetadata | None = None
+     seq_lens: torch.Tensor | None = None
++    query_start_loc: torch.Tensor | None = None
++    max_seq_len: int = 0
  
-@@ -843,14 +842,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+ 
+ class Qwen4ExpQSANvidiaMetadataBuilder(
+@@ -295,6 +344,8 @@ class Qwen4ExpQSANvidiaMetadataBuilder(
+             num_decode_tokens=num_decode_tokens,
+             flashinfer_prefill=None,
+             seq_lens=cm.seq_lens[: cm.num_reqs],
++            query_start_loc=cm.query_start_loc,
++            max_seq_len=cm.max_seq_len,
+         )
+         if self.is_nvfp4 and cm.num_actual_tokens:
+             spec = cast(AttentionSpec, self.kv_cache_spec)
+@@ -464,6 +515,32 @@ class Qwen4ExpQSAImpl(
+             1, 2
+         )
+ 
++    def _musa_tilelang_ok(
++        self,
++        query: torch.Tensor,
++        key_cache: torch.Tensor,
++        value_cache: torch.Tensor,
++    ) -> bool:
++        """Whether the MUSA TileLang prefill kernel can take this step."""
++        if not current_platform.is_musa():
++            return False
++        if query.dtype is not torch.bfloat16:
++            return False
++        if key_cache.dtype is not torch.bfloat16:
++            return False
++        if value_cache.dtype is not torch.bfloat16:
++            return False
++        if key_cache.ndim != 4 or value_cache.shape != key_cache.shape:
++            return False
++        if key_cache.shape[2] != 1:
++            return False
++        group_size = query.shape[1] // key_cache.shape[2]
++        if group_size > 16:
++            return False
++        if self.head_size % 8:
++            return False
++        return _is_dense_page_cache(key_cache) and _is_dense_page_cache(value_cache)
++
+     def do_kv_cache_update(
+         self,
+         layer: torch.nn.Module,
+@@ -518,6 +595,113 @@ class Qwen4ExpQSAImpl(
+         token_to_req = token_to_req[:num_tokens]
+         out = output[:num_tokens]
+         output_gate = output_gate[:num_tokens]
++
++        if (
++            not self.is_nvfp4
++            and self.index_group is None
++            and current_platform.is_musa()
++            and query.dtype is torch.bfloat16
++        ):
++            nvidia_metadata = cast(Qwen4ExpQSANvidiaMetadata, attn_metadata)
++            key_cache, value_cache = kv_cache.transpose(1, 2).split(
++                self.head_size, dim=-1
++            )
++            if (
++                key_cache.dtype is torch.bfloat16
++                and value_cache.dtype is torch.bfloat16
++            ):
++                compress_ratio = layer.indexer.compress_ratio
++                # MATE owns long mixed prefill/decode steps.  Its 0.2.9 TileLang
++                # core is validated for the Qwen4 256-wide main head, so unsupported
++                # geometries keep v0.36's in-tree Triton fallback.
++                if (
++                    num_tokens >= 8
++                    and nvidia_metadata.max_seq_len >= 512
++                    and self.head_size == 256
++                    and nvidia_metadata.seq_lens is not None
++                ):
++                    from vllm_musa.v1.attention.ops.qsa_mate import (
++                        mate_qsa_attention_with_positions,
++                        mate_qsa_available,
++                    )
++
++                    if mate_qsa_available():
++                        packed_indices = _expand_musa_qsa_indices(
++                            block_indices,
++                            positions,
++                            compress_ratio,
++                            query.device,
++                        )
++                        logger.info_once("QSA routed to the MATE backend")
++                        mate_qsa_attention_with_positions(
++                            query,
++                            key_cache,
++                            value_cache,
++                            packed_indices,
++                            nvidia_metadata.block_table,
++                            token_to_req,
++                            nvidia_metadata.seq_lens,
++                            positions,
++                            int(nvidia_metadata.seq_lens.numel()),
++                            out,
++                        )
++                        _apply_qsa_output_gate(out, output_gate)
++                        return output
++
++                # The v0.32 MUSA TileLang prefill path used expanded indices.
++                # Expand only for the exact all-dense prefill window it supports.
++                if (
++                    use_prefill_config
++                    and nvidia_metadata.query_start_loc is not None
++                    and self._musa_tilelang_ok(query, key_cache, value_cache)
++                ):
++                    width = qsa_selection_width(
++                        block_indices.shape[1], compress_ratio
++                    )
++                    if 0 < nvidia_metadata.max_seq_len <= width:
++                        from vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2 import (
++                            qsa_dense_layout,
++                            qsa_prefill_attention_v2,
++                        )
++
++                        packed_indices = _expand_musa_qsa_indices(
++                            block_indices,
++                            positions,
++                            compress_ratio,
++                            query.device,
++                        )
++                        cached = getattr(
++                            nvidia_metadata, "qsa_dense_layout", None
++                        )
++                        if cached is None or cached[:2] != (width, num_tokens):
++                            cached = (
++                                width,
++                                num_tokens,
++                                qsa_dense_layout(
++                                    nvidia_metadata.query_start_loc,
++                                    nvidia_metadata.seq_lens,
++                                    token_to_req,
++                                    num_tokens,
++                                    width,
++                                ),
++                            )
++                            nvidia_metadata.qsa_dense_layout = cached
++                        qsa_prefill_attention_v2(
++                            query,
++                            key_cache,
++                            value_cache,
++                            packed_indices,
++                            nvidia_metadata.block_table,
++                            token_to_req,
++                            out,
++                            query_start_loc=nvidia_metadata.query_start_loc,
++                            dense_layout=cached[2],
++                            max_query_len=nvidia_metadata.max_query_len,
++                            max_seq_len=nvidia_metadata.max_seq_len,
++                        )
++                        _apply_qsa_output_gate(out, output_gate)
++                        return output
++
+         if self.is_nvfp4:
+             nvidia_metadata = cast(Qwen4ExpQSANvidiaMetadata, attn_metadata)
+             key_cache, value_cache = kv_cache.transpose(1, 2).split(
+@@ -843,14 +1027,24 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              torch.float16,
              torch.bfloat16,
          )
@@ -46,7 +277,7 @@ index b5e484ca83..d812aab22f 100644
          self.layer_name = f"{prefix}.attn"
          self.attn_type = AttentionType.DECODER
          self.kv_cache_dtype = qsa_kv_cache_dtype(cache_config, prefix)
-@@ -923,6 +932,7 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -923,6 +1117,7 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
          self.use_fused_qsa_prepare = (
              self.use_fused_qk_norm_rope_gate
              and self.indexer.use_fused_pre_indexer
@@ -54,7 +285,34 @@ index b5e484ca83..d812aab22f 100644
              and (
                  self.kv_cache_dtype not in ("fp8", "fp8_e4m3")
                  or current_platform.supports_fp8()
-@@ -1133,7 +1143,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+@@ -958,6 +1153,26 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
+         if self.layer_name in static_context:
+             raise ValueError(f"Duplicate layer name: {self.layer_name}")
+         static_context[self.layer_name] = self
++        self._musa_prewarm_qsa_tilelang(vllm_config)
++
++    def _musa_prewarm_qsa_tilelang(self, vllm_config: VllmConfig) -> None:
++        """Compile the sparse prefill kernel before graph capture."""
++        if not current_platform.is_musa():
++            return
++        try:
++            from vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2 import (
++                prewarm_qsa_kernels,
++            )
++
++            prewarm_qsa_kernels(
++                self.num_heads // self.num_kv_heads,
++                self.head_dim,
++                self.indexer.output_width,
++                vllm_config.cache_config.block_size,
++                self.kv_cache_torch_dtype,
++            )
++        except Exception as error:  # prewarm must not prevent serving
++            logger.warning_once("QSA TileLang prewarm skipped: %s", error)
+ 
+     def process_weights_after_loading(self) -> None:
+         self._k_scale_float = self._k_scale.item()
+@@ -1133,7 +1348,9 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
              projected_qk, _ = self.indexer.index_qk_proj(hidden_states)
          num_tokens = hidden_states.shape[0]
          if not self.use_fused_qsa_prepare:

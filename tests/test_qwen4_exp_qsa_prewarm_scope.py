@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Check the QSA fused prepare contract at graph warmup and model forward."""
+"""Check the QSA fused prepare contract and MUSA TileLang prewarm scope."""
 
 from __future__ import annotations
 
 import ast
 import inspect
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,3 +87,40 @@ def test_warmup_and_forward_bind_to_musa_prepare(path):
     arguments.arguments["main_nvfp4"] = True
     with pytest.raises(NotImplementedError, match="NVFP4"):
         prepare(*arguments.args, **arguments.kwargs)
+
+
+def test_prewarm_compiles_prefill_only(monkeypatch):
+    torch = pytest.importorskip("torch")
+    calls = []
+
+    def prewarm(*args, **kwargs) -> None:
+        calls.append((args, kwargs))
+
+    module = types.ModuleType("vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2")
+    module.prewarm_qsa_kernels = prewarm
+    monkeypatch.setitem(
+        sys.modules, "vllm_musa.jit_kernel.tilelang.qsa_sparse_attn_v2", module
+    )
+
+    # qsa imports the layer module back, so load the model module first.
+    pytest.importorskip("vllm.models.qwen4_exp.nvidia.model")
+    from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
+    from vllm.platforms import current_platform
+
+    monkeypatch.setattr(current_platform, "is_musa", lambda: True)
+    layer = SimpleNamespace(
+        num_heads=32,
+        num_kv_heads=2,
+        head_dim=128,
+        indexer=SimpleNamespace(output_width=512),
+        kv_cache_torch_dtype=torch.bfloat16,
+    )
+    vllm_config = SimpleNamespace(
+        compilation_config=SimpleNamespace(cudagraph_capture_sizes=[1, 2, 4, 8]),
+        cache_config=SimpleNamespace(block_size=16),
+        scheduler_config=SimpleNamespace(max_num_seqs=256),
+    )
+
+    Qwen4ExpQSAAttention._musa_prewarm_qsa_tilelang(layer, vllm_config)
+
+    assert calls == [((16, 128, 512, 16, torch.bfloat16), {})]

@@ -5,28 +5,45 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/config.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/config.py.patch
 ---
- vllm/model_executor/layers/fused_moe/config.py | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ .../model_executor/layers/fused_moe/config.py | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
 
 diff --git a/vllm/model_executor/layers/fused_moe/config.py b/vllm/model_executor/layers/fused_moe/config.py
-index 9d951ddfaf..4543bba877 100644
+index 9d951ddfaf..e7fe4217b8 100644
 --- a/vllm/model_executor/layers/fused_moe/config.py
 +++ b/vllm/model_executor/layers/fused_moe/config.py
-@@ -1432,10 +1432,18 @@ class FusedMoEConfig:
+@@ -1432,10 +1432,35 @@ class FusedMoEConfig:
      # for any other model type. Resolved here, not in the forward path,
      # because get_current_vllm_config() isn't set there.
      use_mxfp4_w4a4_dsv4: bool = False
 +    per_expert_gemm_token_threshold: int | None = field(default=None, init=False)
++    pack_routes: bool = field(default=False, init=False)
++    musa_optimization_features: int = field(default=0, init=False)
  
      def __post_init__(self):
          from vllm._aiter_ops import rocm_aiter_ops
  
 +        if current_platform.device_type == "musa":
++            from vllm.config import get_current_vllm_config_or_none
++
++            from vllm_musa.optimization_contract import (
++                resolve_optimization_contract,
++            )
 +            from vllm_musa.optimization_contract.policy import (
 +                per_expert_fp8_gemm_token_threshold,
++                use_packed_routes,
++            )
++            from vllm_musa.optimization_contract.qwen import (
++                fused_moe_optimization_features,
 +            )
 +
 +            self.per_expert_gemm_token_threshold = per_expert_fp8_gemm_token_threshold()
++            self.pack_routes = use_packed_routes(self)
++            vllm_config = get_current_vllm_config_or_none()
++            if vllm_config is not None:
++                self.musa_optimization_features = fused_moe_optimization_features(
++                    resolve_optimization_contract(vllm_config)
++                )
 +
          tp_size = self.moe_parallel_config.tp_size
          assert self.intermediate_size % tp_size == 0

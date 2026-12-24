@@ -241,6 +241,25 @@ jobs:
             tests/test_musa_logits_ipc_gather.py \
             tests/test_musa_jit_custom_all_gather.py \
             tests/test_musa_jit_custom_all_reduce_graph.py
+      - name: Check Qwen4 MoE, QSA, and optimization contracts on CPU
+        env:
+          PYTHONPATH: third_party/vllm:.
+        run: |
+          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu torchvision
+          python -m pip install compressed-tensors==0.20.1
+          python tools/run_applied_tests.py -q -rs \
+            tests/test_qsa_musa_mqa_dispatch.py \
+            tests/test_qsa_mate_availability.py \
+            tests/test_qwen4_shared_expert_fold.py \
+            tests/test_fused_moe_chunking.py \
+            tests/test_qwen_optimization_contract.py \
+            tests/test_qwen4_hc_lora_guards.py \
+            tests/jit_kernel/test_fa3_metadata.py \
+            tests/test_flash_attn_scheduler_fast_path.py \
+            tests/test_fp8_block_moe_gemv_native.py \
+            tests/test_fp8_group_quant_fast_paths.py \
+            tests/test_moe_fused_shared_topk_router.py \
+            tests/test_musa_rms_norm_gated_sigmoid.py
       - name: Check RoPE cache fusion against the applied FX operator schema
         env:
           PYTHONPATH: third_party/vllm:.

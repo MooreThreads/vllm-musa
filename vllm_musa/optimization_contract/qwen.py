@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from .types import (
     ExecutionSignature,
+    FusedMoEOptimizationFeature,
     ModelFamily,
     ModelRole,
     ModelSignature,
@@ -11,6 +12,31 @@ from .types import (
     OptimizationFeature,
 )
 
+_QWEN4_EXP_ARCHITECTURES = frozenset(
+    {
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4ExpForCausalLM",
+        "Qwen4MoeForConditionalGeneration",
+    }
+)
+_QWEN4_EXP_MODEL_TYPES = frozenset(
+    {
+        "qwen4_exp",
+        "qwen4_exp_text",
+        "qwen4_moe",
+        "qwen4_moe_text",
+    }
+)
+_QWEN_FA3_SAMPLING_ARCHITECTURES = frozenset(
+    {
+        "Qwen2ForCausalLM",
+        "Qwen2MoeForCausalLM",
+        "Qwen3ForCausalLM",
+        "Qwen3MoeForCausalLM",
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+    }
+)
 QWEN_V2_SAMPLING_ARCHITECTURES = frozenset(
     {
         "Qwen2ForCausalLM",
@@ -21,20 +47,20 @@ QWEN_V2_SAMPLING_ARCHITECTURES = frozenset(
         "Qwen3_5MoeForConditionalGeneration",
         "Qwen3_5ForCausalLM",
         "Qwen3_5MoeForCausalLM",
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4ExpForCausalLM",
+        "Qwen4MoeForConditionalGeneration",
     }
 )
 QWEN_LEGACY_SAMPLING_ARCHITECTURES = frozenset(
     {
-        "Qwen2ForCausalLM",
-        "Qwen2MoeForCausalLM",
-        "Qwen3ForCausalLM",
-        "Qwen3MoeForCausalLM",
-        "Qwen3_5ForConditionalGeneration",
-        "Qwen3_5MoeForConditionalGeneration",
+        *_QWEN_FA3_SAMPLING_ARCHITECTURES,
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4MoeForConditionalGeneration",
     }
 )
 QWEN_FA3_ARCHITECTURES = frozenset(
-    {*QWEN_LEGACY_SAMPLING_ARCHITECTURES, "CosyVoice3Model"}
+    {*_QWEN_FA3_SAMPLING_ARCHITECTURES, "CosyVoice3Model"}
 )
 _QWEN35_36_ARCHITECTURES = frozenset(
     {
@@ -52,6 +78,98 @@ _QWEN35_36_MODEL_TYPES = frozenset(
         "qwen3_5_moe_text",
     }
 )
+
+# These bits are passed as one scalar through the fused-MoE custom op.  The
+# symbolic model decision remains in OptimizationFeature; this mask only lets a
+# graph-static call carry the already-resolved contract into the MUSA dispatcher.
+
+# Local routed-expert shapes eligible for Qwen4 MoE GEMV. Qwen4-35B-A3B TP1
+# (2048, 512, 128) is paused: dynamic decode batches can stall in both the
+# native block-scaled path and calibrated dispatch-policy GEMV on MP64.
+_QWEN4_PAUSED_FUSED_MOE_GEMV_SHAPES = frozenset({(2048, 512, 128)})
+_QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES = frozenset(
+    {
+        (2560, 128, 128),
+        (2560, 160, 32),
+        (2560, 320, 64),
+    }
+)
+_QWEN4_DEEPGEMM_PREFILL_MIN_TOKENS = 16384
+
+
+def fused_moe_optimization_features(
+    contract: MusaOptimizationContract | None,
+) -> int:
+    """Return the graph-static feature mask selected by a resolved contract."""
+
+    if contract is None:
+        return 0
+    features = FusedMoEOptimizationFeature(0)
+    if contract.prefers(OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV):
+        features |= FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
+    if contract.prefers(OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL):
+        features |= FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
+    return int(features)
+
+
+def matches_qwen4_fp8_block_moe_gemv_shape(
+    *,
+    hidden_size: int,
+    intermediate_size: int,
+    block_size: int,
+    musa_optimization_features: int,
+) -> bool:
+    """Gate supported local expert shapes on the resolved Qwen4 FP8 feature."""
+
+    return bool(
+        musa_optimization_features
+        & FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
+        and (hidden_size, intermediate_size, block_size)
+        in _QWEN4_FP8_BLOCK_MOE_GEMV_SHAPES
+    )
+
+
+def qwen4_fused_moe_gemv_allowed(
+    *,
+    hidden_size: int,
+    intermediate_size: int,
+    block_shape: list[int] | None,
+    musa_optimization_features: int,
+) -> bool:
+    """Gate all Qwen4 calibrated GEMV dispatches on the resolved contract."""
+
+    if not (
+        musa_optimization_features
+        & FusedMoEOptimizationFeature.QWEN4_FP8_BLOCK_MOE_GEMV
+    ):
+        return True
+    if block_shape is None or len(block_shape) != 2 or block_shape[0] != block_shape[1]:
+        return True
+    return (hidden_size, intermediate_size, block_shape[0]) not in (
+        _QWEN4_PAUSED_FUSED_MOE_GEMV_SHAPES
+    )
+
+
+def qwen4_deepgemm_prefill_min_tokens(
+    *,
+    local_experts: int,
+    w1_output_size: int,
+    hidden_size: int,
+    top_k: int,
+    block_shape: list[int] | None,
+    musa_optimization_features: int,
+) -> int | None:
+    """Return the Qwen3.8 token floor, or ``None`` when ineligible."""
+
+    if not (
+        musa_optimization_features & FusedMoEOptimizationFeature.QWEN4_DEEPGEMM_PREFILL
+        and block_shape == [128, 128]
+        and w1_output_size == 256
+        and hidden_size == 2560
+        and (local_experts, top_k) in ((512, 10), (513, 11))
+    ):
+        return None
+    return _QWEN4_DEEPGEMM_PREFILL_MIN_TOKENS
 
 
 def matches_qwen35_moe_bf16_prefill_layer(
@@ -277,6 +395,13 @@ def resolve_qwen_contract(
     if "CosyVoice3Model" in architectures or model.model_type == "cosyvoice3":
         family = ModelFamily.QWEN2
         role = ModelRole.COSYVOICE_TALKER
+    elif (
+        architectures & _QWEN4_EXP_ARCHITECTURES
+        or model.model_type in _QWEN4_EXP_MODEL_TYPES
+        or model.outer_model_type in _QWEN4_EXP_MODEL_TYPES
+    ):
+        family = ModelFamily.QWEN4_EXP
+        role = ModelRole.TEXT
     # Current Qwen3.6 checkpoints deliberately reuse the Qwen3.5 HF schema:
     # Qwen3_5[Moe]ForConditionalGeneration with qwen3_5[_moe][_text].
     # A future Qwen3.6 schema change fails closed until explicitly added.
@@ -336,6 +461,17 @@ def resolve_qwen_contract(
         preferred.add(OptimizationFeature.QWEN3_DENSE_FP8_POST_GRAD_FUSIONS)
     if _qwen35_gdn_prefill_preferred(model, execution):
         preferred.add(OptimizationFeature.QWEN35_GDN_WIDTH4_PREFILL)
+    if (
+        model.family is ModelFamily.QWEN4_EXP
+        and model.dtype == "bfloat16"
+        and model.quantization == "fp8"
+    ):
+        preferred.update(
+            {
+                OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV,
+                OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL,
+            }
+        )
     if model.family is ModelFamily.QWEN35_36:
         # The FP8 fold is safe once the quant method observes a route that has
         # already been extended by the fused routed+shared gate. The quant

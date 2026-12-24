@@ -108,34 +108,75 @@ def _fold_shared_expert_weights(self, layer: RoutedExperts) -> None:
         return
 
     scale_name = self.weight_scale_name
-    parts = (
-        ("w13_weight", f"w13_{scale_name}", mlp.gate_up_proj),
-        ("w2_weight", f"w2_{scale_name}", mlp.down_proj),
+    block_shape = getattr(self, "moe_block_shape", None) or getattr(
+        self, "weight_block_size", None
     )
-    folded: dict[str, torch.Tensor] = {}
-    for weight_attr, scale_attr, proj in parts:
-        routed_w = getattr(layer, weight_attr).data
-        routed_s = getattr(layer, scale_attr).data
-        shared_w = proj.weight.data
-        shared_s = getattr(proj, scale_name).data
-        if shared_w.shape != routed_w.shape[1:] or shared_w.dtype != routed_w.dtype:
-            raise RuntimeError(
-                f"MUSA shared-expert fold: {weight_attr} expects "
-                f"{tuple(routed_w.shape[1:])}/{routed_w.dtype}, shared expert has "
-                f"{tuple(shared_w.shape)}/{shared_w.dtype}"
+
+    routed_w13 = layer.w13_weight.data
+    routed_w2 = layer.w2_weight.data
+    routed_s13 = getattr(layer, f"w13_{scale_name}").data
+    routed_s2 = getattr(layer, f"w2_{scale_name}").data
+    if block_shape is None:
+        # Preserve direct compatibility with already-quantized shared MLPs
+        # when a custom method does not expose a block shape.
+        shared_w13 = mlp.gate_up_proj.weight.data
+        shared_s13 = getattr(mlp.gate_up_proj, scale_name).data
+        shared_w2 = mlp.down_proj.weight.data
+        shared_s2 = getattr(mlp.down_proj, scale_name).data
+    else:
+        from vllm_musa.model_executor.layers.fused_moe.shared_expert_fold import (
+            prepare_shared_expert_weights_for_fp8_fold,
+        )
+
+        shared_w13, shared_s13, shared_w2, shared_s2 = (
+            prepare_shared_expert_weights_for_fp8_fold(
+                mlp,
+                target_w13_shape=tuple(routed_w13.shape[1:]),
+                target_w2_shape=tuple(routed_w2.shape[1:]),
+                block_shape=list(block_shape),
+                fp8_dtype=routed_w13.dtype,
             )
-        if shared_s.shape != routed_s.shape[1:] or shared_s.dtype != routed_s.dtype:
-            raise RuntimeError(
-                f"MUSA shared-expert fold: {scale_attr} expects "
-                f"{tuple(routed_s.shape[1:])}/{routed_s.dtype}, shared expert has "
-                f"{tuple(shared_s.shape)}/{shared_s.dtype}"
-            )
-        folded[weight_attr] = torch.cat(
-            [routed_w, shared_w.unsqueeze(0)], dim=0
-        ).contiguous()
-        folded[scale_attr] = torch.cat(
-            [routed_s, shared_s.unsqueeze(0)], dim=0
-        ).contiguous()
+        )
+    if (
+        shared_w13.shape != routed_w13.shape[1:]
+        or shared_w2.shape != routed_w2.shape[1:]
+    ):
+        raise RuntimeError(
+            "MUSA shared-expert fold: shared weight shape does not match "
+            f"routed experts: shared={tuple(shared_w13.shape)}/"
+            f"{tuple(shared_w2.shape)} routed={tuple(routed_w13.shape[1:])}/"
+            f"{tuple(routed_w2.shape[1:])}."
+        )
+    if shared_w13.dtype != routed_w13.dtype or shared_w2.dtype != routed_w2.dtype:
+        raise RuntimeError(
+            "MUSA shared-expert fold: prepared FP8 dtype does not match "
+            "the routed expert stack."
+        )
+    if (
+        shared_s13.shape != routed_s13.shape[1:]
+        or shared_s2.shape != routed_s2.shape[1:]
+        or shared_s13.dtype != routed_s13.dtype
+        or shared_s2.dtype != routed_s2.dtype
+    ):
+        raise RuntimeError(
+            "MUSA shared-expert fold: prepared scale layout does not match "
+            f"routed scales: shared={tuple(shared_s13.shape)}/"
+            f"{tuple(shared_s2.shape)} routed={tuple(routed_s13.shape[1:])}/"
+            f"{tuple(routed_s2.shape[1:])}."
+        )
+
+    folded = {
+        "w13_weight": torch.cat(
+            [routed_w13, shared_w13.unsqueeze(0)], dim=0
+        ).contiguous(),
+        "w2_weight": torch.cat([routed_w2, shared_w2.unsqueeze(0)], dim=0).contiguous(),
+        f"w13_{scale_name}": torch.cat(
+            [routed_s13, shared_s13.unsqueeze(0)], dim=0
+        ).contiguous(),
+        f"w2_{scale_name}": torch.cat(
+            [routed_s2, shared_s2.unsqueeze(0)], dim=0
+        ).contiguous(),
+    }
 
     num_routed = int(layer.w13_weight.shape[0])
     # Rebuild the quant config / kernel so they bind the folded tensors.
@@ -246,6 +287,9 @@ def apply(
             apply_router_weight_on_input=layer.apply_router_weight_on_input,
             expert_map=layer.expert_map,
             quant_config=self.moe_quant_config,
+            musa_optimization_features=getattr(
+                layer.moe_config, "musa_optimization_features", 0
+            ),
         )
         if not run_shared_in_quant_method:
             return routed

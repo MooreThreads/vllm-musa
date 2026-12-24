@@ -1,6 +1,6 @@
 # vLLM `releases/v0.36.0` build-time patch series
 
-Currently **155 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **157 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`452a79aa358b36db10e29bd7b6698d81c4bba8c6`,
 snapshot of `releases/v0.36.0`). Build-time source patches are separate from the runtime
@@ -19,10 +19,10 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (56 single-file patches): shared operator and subsystem
+- `01-components/` (57 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
-- `02-models/` (40 single-file patches): model-family adaptations mirroring
+- `02-models/` (41 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
 - `99-upstream/` (2 entries): `no-repeat-ngram-logits-processor.patch` and
@@ -118,6 +118,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch` | `01-components` | Bind the masked activation quantizer when constructing DeepEP LL experts. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | Dispatch eligible large-M gate/up and down projections using aligned per-expert row counts. |
+| `01-components/vllm/model_executor/layers/fused_moe/experts/triton_moe.py.patch` | `01-components` | MUSA prefill-scale fused SiLU+FP8 group-quant dispatch for refined TP block shapes |
 | `01-components/vllm/model_executor/layers/fused_moe/fused_moe.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/fused_moe.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/routed_experts.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/routed_experts.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/router/gate_linear.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/router/gate_linear.py` |
@@ -187,6 +188,7 @@ commits directly), then verify with
 | `02-models/vllm/models/qwen4_exp/common/ngram_embedding.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/common/ngram_embedding.py` |
 | `02-models/vllm/models/qwen4_exp/common/qsa_indexer.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/common/qsa_indexer.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/hyperconnection.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/hyperconnection.py` |
+| `02-models/vllm/models/qwen4_exp/nvidia/model.py.patch` | `02-models` | Preserve Qwen4 shared-expert fold routing on v0.36. |
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/qsa.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/qsa.py` |
 | `02-models/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py.patch` | `02-models` | MUSA source adaptation for `vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py` |

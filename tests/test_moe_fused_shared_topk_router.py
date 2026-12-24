@@ -10,8 +10,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def _run_contract_checks() -> None:
     import importlib.util
-    from types import SimpleNamespace
+    from types import ModuleType, SimpleNamespace
     from unittest import mock
+
+    import torch
+    import vllm.platforms as platforms
+
+    if not hasattr(torch, "musa") or not torch.musa.is_available():
+        platforms.Platform.is_musa = lambda self=None: False
+        mate_stub = ModuleType("mate")
+        mate_stub.moe_fused_gate = lambda *args, **kwargs: None
+        sys.modules["mate"] = mate_stub
 
     package_root = REPO_ROOT / "vllm_musa"
     spec = importlib.util.spec_from_file_location(
@@ -23,8 +32,6 @@ def _run_contract_checks() -> None:
     candidate = importlib.util.module_from_spec(spec)
     sys.modules["vllm_musa"] = candidate
     spec.loader.exec_module(candidate)
-
-    import torch
 
     from vllm_musa.model_executor.layers.fused_moe.router import (
         fused_topk_router as plain_router,
@@ -92,6 +99,34 @@ def _run_contract_checks() -> None:
             "num_shared": 1,
         }
     ]
+
+    qwen4_logits = torch.empty(2, 513)
+    with (
+        mock.patch.object(grouped_router, "_can_use_musa_jit_topk", return_value=True),
+        mock.patch.object(
+            grouped_router, "_maybe_import_musa_jit_topk", return_value=fake_topk
+        ),
+    ):
+        result = grouped_router._musa_jit_fused_topk(
+            hidden_states=hidden_states,
+            gating_output=qwen4_logits,
+            topk=10,
+            renormalize=True,
+            indices_type=None,
+            scoring_func="softmax",
+            num_fused_shared_experts=1,
+        )
+
+    assert result is not None
+    assert result[0].shape == (2, 11)
+    assert result[1].shape == (2, 11)
+    assert fake_topk.calls[-1] == {
+        "shape": (2, 11),
+        "renormalize": True,
+        "correction_bias": None,
+        "shared": None,
+        "num_shared": 1,
+    }
 
     def unexpected_import() -> None:
         raise AssertionError("unsupported shared shape must fall back")

@@ -6,14 +6,14 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch
 ---
- .../layers/quantization/utils/fp8_utils.py    | 31 ++++++++++++++++++-
- 1 file changed, 30 insertions(+), 1 deletion(-)
+ .../layers/quantization/utils/fp8_utils.py    | 69 ++++++++++++++++++-
+ 1 file changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/quantization/utils/fp8_utils.py b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
-index d13bf63cbd..d44604c0d3 100644
+index d13bf63cbd..1b77b5958f 100644
 --- a/vllm/model_executor/layers/quantization/utils/fp8_utils.py
 +++ b/vllm/model_executor/layers/quantization/utils/fp8_utils.py
-@@ -669,6 +669,19 @@ def _per_token_group_quant_fp8_colmajor(
+@@ -669,6 +669,32 @@ def _per_token_group_quant_fp8_colmajor(
      tl.store(y_s_ptr, y_s)
  
  
@@ -30,10 +30,23 @@ index d13bf63cbd..d44604c0d3 100644
 +    return _MUSA_VEC_QUANT
 +
 +
++_MUSA_JIT_QUANT = None
++
++
++def _musa_jit_quant():
++    """Cached handle to the MUSA JIT group-quant kernel."""
++    global _MUSA_JIT_QUANT
++    if _MUSA_JIT_QUANT is None:
++        from vllm_musa.jit_kernel.csrc.quant import per_token_group_quant_8bit
++
++        _MUSA_JIT_QUANT = per_token_group_quant_8bit
++    return _MUSA_JIT_QUANT
++
++
  def per_token_group_quant_fp8(
      x: torch.Tensor,
      group_size: int,
-@@ -742,8 +755,24 @@ def per_token_group_quant_fp8(
+@@ -742,8 +768,49 @@ def per_token_group_quant_fp8(
  
      # prefer CUDA/XPU kernel if available
      # TODO(bnell): this causes some fp8 moe test to fail.
@@ -49,6 +62,31 @@ index d13bf63cbd..d44604c0d3 100644
 +        and x.data_ptr() % 16 == 0
 +    ):
 +        _musa_vec_quant()(x, x_q, x_s, group_size, eps, fp8_min, fp8_max)
++        return x_q, x_s
++
++    # MUSA: TP-sharded FP8 MoE blocks can refine [128, 128] to [64, 64] or
++    # [32, 32]. The vec kernel above only serves group 128, so prefill-scale
++    # group-32/64 tensors take the JIT row/row-tiled fast path instead of the
++    # shared-memory stable kernel.
++    if (
++        current_platform.is_musa()
++        and x.dim() == 2
++        and x.is_contiguous()
++        and x_q.is_contiguous()
++        and x_s.is_contiguous()
++        and group_size in (32, 64)
++        and not use_ue8m0
++        and not column_major_scales
++        and not tma_aligned_scales
++        and x.dtype in (torch.bfloat16, torch.float16)
++        and x_q.dtype == torch.float8_e4m3fn
++        and x.data_ptr() % 16 == 0
++        and x_q.data_ptr() % 8 == 0
++        and x.numel() >= (1 << 20)
++    ):
++        _musa_jit_quant()(
++            x, x_q, x_s, group_size, eps, fp8_min, fp8_max, False, False
++        )
 +        return x_q, x_s
 +
      if (
