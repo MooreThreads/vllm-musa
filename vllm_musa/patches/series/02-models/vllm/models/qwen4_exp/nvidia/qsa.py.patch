@@ -9,7 +9,7 @@ Musa-Series: 02-models/vllm/models/qwen4_exp/nvidia/qsa.py.patch
  1 file changed, 221 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/models/qwen4_exp/nvidia/qsa.py b/vllm/models/qwen4_exp/nvidia/qsa.py
-index b5e484ca83..d3e89f0bab 100644
+index b5e484ca83..4999a77845 100644
 --- a/vllm/models/qwen4_exp/nvidia/qsa.py
 +++ b/vllm/models/qwen4_exp/nvidia/qsa.py
 @@ -19,6 +19,7 @@ from vllm.config import VllmConfig, get_current_vllm_config_or_none
@@ -190,7 +190,7 @@ index b5e484ca83..d3e89f0bab 100644
 +                            positions,
 +                            int(nvidia_metadata.seq_lens.numel()),
 +                            out,
-+                            block_indices=block_indices,
++                            block_indices=block_indices if compress_ratio == 4 else None,
 +                        )
 +                        _apply_qsa_output_gate(out, output_gate)
 +                        return output

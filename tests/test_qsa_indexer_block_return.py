@@ -147,9 +147,7 @@ def test_forward_reuses_mtp_block_indices(monkeypatch, offline_vllm_imports):
     assert torch.all(selected == 7)
 
 
-def test_run_qsa_forwards_structured_block_indices(
-    monkeypatch, offline_vllm_imports
-):
+def test_run_qsa_forwards_structured_block_indices(monkeypatch, offline_vllm_imports):
     offline_vllm_imports()
     _stub_flashinfer(monkeypatch)
     mods = _load_modules()
@@ -218,3 +216,87 @@ def test_run_qsa_forwards_structured_block_indices(
 
     assert captured["block_indices"] is selected
     assert torch.equal(captured["positions"], selected_positions)
+
+
+def _run_impl_forward(monkeypatch, offline_vllm_imports, *, compress_ratio):
+    offline_vllm_imports()
+    _stub_flashinfer(monkeypatch)
+    mods = _load_modules()
+    mate_mod = import_module("vllm_musa.v1.attention.ops.qsa_mate")
+    block_indices = torch.arange(16, dtype=torch.int32).reshape(8, 2)
+    packed_indices = torch.full((8, 11), -1, dtype=torch.int32)
+    captured = {}
+
+    monkeypatch.setattr(
+        mods.qsa_mod,
+        "current_platform",
+        SimpleNamespace(is_musa=lambda: True),
+    )
+    monkeypatch.setattr(
+        mods.qsa_mod,
+        "_expand_musa_qsa_indices",
+        lambda *_args, **_kwargs: packed_indices,
+    )
+    monkeypatch.setattr(mods.qsa_mod, "_apply_qsa_output_gate", lambda *_args: None)
+    monkeypatch.setattr(mate_mod, "mate_qsa_available", lambda: True)
+
+    def fake_mate(*args, **kwargs):
+        captured["packed_indices"] = args[3]
+        captured["block_indices"] = kwargs.get("block_indices")
+        return args[9]
+
+    monkeypatch.setattr(mate_mod, "mate_qsa_attention_with_positions", fake_mate)
+    impl = SimpleNamespace(is_nvfp4=False, index_group=None, head_size=256)
+    layer = SimpleNamespace(indexer=SimpleNamespace(compress_ratio=compress_ratio))
+    query = torch.empty((8, 3, 256), dtype=torch.bfloat16)
+    kv_cache = torch.empty((1, 4, 1, 512), dtype=torch.bfloat16)
+    metadata = SimpleNamespace(
+        num_actual_tokens=8,
+        max_seq_len=512,
+        seq_lens=torch.tensor([512], dtype=torch.int32),
+        block_table=torch.zeros((1, 1), dtype=torch.int32),
+    )
+    output = torch.empty_like(query)
+    result = mods.qsa_mod.Qwen4ExpQSAImpl.forward(
+        impl,
+        layer,
+        query,
+        kv_cache,
+        metadata,
+        output,
+        token_to_req=torch.zeros(8, dtype=torch.int32),
+        use_prefill_config=False,
+        output_gate=torch.empty((8, 3), dtype=torch.bfloat16),
+        block_indices=block_indices,
+        positions=torch.arange(8, dtype=torch.int32),
+    )
+
+    assert result is output
+    assert captured["packed_indices"] is packed_indices
+    return captured["block_indices"], block_indices
+
+
+def test_impl_forward_forwards_block_indices_for_four_token_blocks(
+    monkeypatch, offline_vllm_imports
+):
+    forwarded, expected = _run_impl_forward(
+        monkeypatch,
+        offline_vllm_imports,
+        compress_ratio=4,
+    )
+
+    assert forwarded is not None
+    assert forwarded.data_ptr() == expected.data_ptr()
+    assert torch.equal(forwarded, expected)
+
+
+def test_impl_forward_omits_block_indices_for_other_compress_ratios(
+    monkeypatch, offline_vllm_imports
+):
+    forwarded, _ = _run_impl_forward(
+        monkeypatch,
+        offline_vllm_imports,
+        compress_ratio=2,
+    )
+
+    assert forwarded is None
