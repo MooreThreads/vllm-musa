@@ -247,7 +247,6 @@ RUN printf 'deb [trusted=true] %s jammy main\n' "${MUSA_APT_SOURCE}" \
         "libmusparse||libmusparse-${runtime_suffix}" \
         "libmusolver||libmusolver-${runtime_suffix}" \
         "libmublaslt||libmublaslt-${runtime_suffix}" \
-        "libmthreads-compute|${MUSA_RUNTIME_VERSION}|libmthreads-compute" \
         "libmudnn3||libmudnn3-musa-${runtime_suffix},libmudnn3-musa-${runtime_major}" \
         "libmudnn3-dev||libmudnn3-dev-musa-${runtime_suffix},libmudnn3-musa-${runtime_major}-dev" \
         "libmthreads-mtml|${MUSA_MTML_VERSION}|libmthreads-mtml" \
