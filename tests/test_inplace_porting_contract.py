@@ -427,10 +427,10 @@ def test_setup_activates_torchada_without_installing_dependencies():
     cpu_gate = setup.index('os.environ["TORCHADA_PLATFORM"] = "cpu"')
     musa_gate = setup.index('os.environ["TORCHADA_PLATFORM"] = "musa"')
     cache_clear = setup.index("torchada.detect_platform.cache_clear()")
-    assert cpu_gate < torchada_import < musa_gate < cache_clear
+    shim_install = setup.index('sys.modules["torch_musa"] = shim')
+    assert cpu_gate < torchada_import < musa_gate < shim_install < cache_clear
     assert 'os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"' in setup
     assert 'find_spec("torch_musa")' in setup
-    assert 'sys.modules["torch_musa"] = shim' in setup
     assert "_apply_musa_patches()" in setup
     assert "CUDAExtension = _create_musa_extension" in setup
     assert "BuildExtension = _get_build_extension_class()" in setup
