@@ -25,7 +25,7 @@ Musa-Series: 99-upstream/shardq-indexer-metadata.patch
  1 file changed, 7 insertions(+)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index c3ef65d172..f5cd49953e 100644
+index c79902d307..b4a5e7633d 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -43,6 +43,7 @@ from vllm.v1.attention.backends.utils import (
