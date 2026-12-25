@@ -53,7 +53,7 @@ index c79902d307..b4a5e7633d 100644
          num_decodes, num_prefills, num_decode_tokens, num_prefill_tokens = (
              split_decodes_and_prefills(
                  common_attn_metadata,
-@@ -1979,6 +1983,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1964,6 +1968,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                  write_max_decode_len=max_decode_len,
              )
  
