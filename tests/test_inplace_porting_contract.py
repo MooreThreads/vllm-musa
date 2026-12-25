@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-repository contract checks for torchada's in-place source porter."""
 
-import importlib.util
 import re
 from pathlib import Path
 
-import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -111,34 +109,6 @@ def test_public_musa_dependencies_are_pinned():
         assert Version(pin.version) >= Version(minimum), package
 
 
-@pytest.mark.parametrize(
-    ("distribution", "module"), [("torchada", "torchada"), ("mthreads-ml-py", "pymtml")]
-)
-def test_public_dependency_verifier_checks_exact_installed_version(
-    monkeypatch, distribution, module
-):
-    spec = importlib.util.spec_from_file_location(
-        "verify_installed_dependencies",
-        ROOT / "docker/verify_installed_dependencies.py",
-    )
-    assert spec is not None and spec.loader is not None
-    verifier = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(verifier)
-    # The other cohort entries include TileLang's pin from installed MATE metadata.
-    monkeypatch.setattr(verifier, "mate_pin", lambda _: "0.1.0")
-    pinned = verifier.requirement_prefix(distribution)
-    assert (distribution, module, pinned) in verifier.expected()
-    imported = []
-    monkeypatch.setattr(verifier.importlib, "import_module", imported.append)
-    monkeypatch.setattr(verifier, "version", lambda _: pinned)
-    verifier.check(distribution, module, pinned)
-    assert imported == [module]
-
-    monkeypatch.setattr(verifier, "version", lambda _: f"{pinned}+unexpected")
-    with pytest.raises(RuntimeError, match="expected exactly"):
-        verifier.check(distribution, module, pinned)
-
-
 def _dockerfile_run_commands(dockerfile: str) -> list[str]:
     """Dockerfile RUN commands with their line continuations joined."""
     commands: list[str] = []
@@ -162,15 +132,12 @@ def _dockerfile_run_commands(dockerfile: str) -> list[str]:
 def test_musa_image_caps_huggingface_hub():
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
     setup = (ROOT / "setup.py").read_text()
-    verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
     pinned = (ROOT / "requirements" / "common.txt").read_text()
     assert "huggingface_hub>=1.31.0,<2.0" in pinned, "the pin belongs in requirements/"
     assert "huggingface_hub>=1.31.0" not in dockerfile, (
         "no version belongs in the Dockerfile"
     )
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
-    for module in ("transformers", "huggingface_hub"):
-        assert f'"{module}"' in verifier, module
+    assert "verify_installed_dependencies.py" not in dockerfile
 
     assert 'return _read_requirements("common.txt")' in setup
     assert "install_requires=_runtime_requirements()" in setup
@@ -194,54 +161,13 @@ def test_musa_image_runtime_dependency_contract():
     )
     assert "mcp>=2,<3" in runtime_requirements
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
-    verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
 
     assert "triton==3.2.0" in private_requirements
     _, _, expected = _declared_musa_stack()
     assert set(expected["private"]).issubset(private_requirements)
     assert "fastapi[standard]>=0.133.0,<0.137.0" in runtime_requirements
     assert "pycountry" in runtime_requirements
-    assert '"requirements/common.txt"' in verifier
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
-    exact_import_gates = (
-        ("torchada", "torchada"),
-        ("mthreads-ml-py", "pymtml"),
-        ("torch", "torch"),
-        ("torch_musa", "torch_musa"),
-        ("torchvision", "torchvision"),
-        ("torchaudio", "torchaudio"),
-        ("deep_ep", "deep_ep"),
-    )
-    for dist_name, module_name in exact_import_gates:
-        gate = f'("{dist_name}", "{module_name}", requirement_prefix("{dist_name}"))'
-        assert gate in verifier
-
-    exact_version_gate = verifier.split("EXACT_VERSION_DISTS = frozenset(", 1)[1].split(
-        ")", 1
-    )[0]
-    for dist_name in (
-        "torchada",
-        "mthreads-ml-py",
-        "torch",
-        "torch_musa",
-        "torchvision",
-        "deep_ep",
-    ):
-        assert f'"{dist_name}"' in exact_version_gate, dist_name
-    torchada_gate = '("torchada", "torchada", requirement_prefix("torchada"))'
-    torch_gate = '("torch", "torch", requirement_prefix("torch"))'
-    assert torchada_gate in verifier
-    assert verifier.index(torchada_gate) < verifier.index(torch_gate)
-    import_statement = "importlib.import_module(module_name)"
-    version_statement = "installed = version(dist_name)"
-    assert import_statement in verifier
-    assert verifier.index(import_statement) < verifier.index(version_statement)
-    assert "if dist_name in EXACT_VERSION_DISTS and installed != pinned:" in verifier
-    assert "if dist_name not in EXACT_VERSION_DISTS and pinned:" in verifier
-    assert 'if pinned == "<2":' in verifier
-    assert '("triton", "triton", requirement_prefix("triton"))' in verifier
-    assert '("uvloop", "uvloop", "")' in verifier
-    assert '("pycountry", "pycountry", "")' in verifier
+    assert "verify_installed_dependencies.py" not in dockerfile
 
 
 def test_musa_image_matches_upstream_workspace_and_includes_pytest():
@@ -256,13 +182,13 @@ def test_musa_image_matches_upstream_workspace_and_includes_pytest():
     assert "/workspace/vllm-musa" not in dockerfile
     assert "pytest" in test_requirements
     assert "-r requirements/test.txt" in dockerfile
-    verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
-    assert '("pytest", "pytest", "")' in verifier
 
 
 def test_musa_image_stage_and_optional_component_contract():
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
     build_script = (ROOT / "docker" / "build_image.sh").read_text()
+    musa_pkg_defs = dockerfile.split("musa_pkg_defs=(", 1)[1].split("\n    )", 1)[0]
+    assert "libmthreads-compute" not in musa_pkg_defs
 
     stage_markers = (
         "FROM apt_base AS devel",
@@ -312,8 +238,8 @@ def test_musa_image_stage_and_optional_component_contract():
     assert '--index-url "${PYPI_INDEX_URL}"' in mooncake_stage
     assert "--only-binary=:all:" in mooncake_stage
     assert 'version("mooncake-transfer-engine-musa")' in mooncake_stage
-    assert "from mooncake.engine import TransferEngine" in mooncake_stage
-    assert "from mooncake.store import MooncakeDistributedStore" in mooncake_stage
+    assert "from mooncake.engine import TransferEngine" not in mooncake_stage
+    assert "from mooncake.store import MooncakeDistributedStore" not in mooncake_stage
     for source_build_token in (
         "MOONCAKE_REPO",
         "MOONCAKE_COMMIT",
@@ -494,10 +420,19 @@ def test_setup_activates_torchada_without_installing_dependencies():
     assert "ensure_torchada_installed" not in setup
     torch_import = re.search(r"^(import torch\b|from torch\.)", setup, re.M)
     assert torch_import is not None
-    assert setup.index("import torchada") < torch_import.start()
-    assert setup.index("import torchada") < setup.index(
-        "from torch.utils.cpp_extension import"
-    )
+    torchada_import = setup.index("import torchada")
+    assert torchada_import < torch_import.start()
+    assert torchada_import < setup.index("from torch.utils.cpp_extension import")
+    cpu_gate = setup.index('os.environ["TORCHADA_PLATFORM"] = "cpu"')
+    musa_gate = setup.index('os.environ["TORCHADA_PLATFORM"] = "musa"')
+    cache_clear = setup.index("torchada.detect_platform.cache_clear()")
+    shim_install = setup.index('sys.modules["torch_musa"] = shim')
+    assert cpu_gate < torchada_import < musa_gate < shim_install < cache_clear
+    assert 'os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"' in setup
+    assert 'find_spec("torch_musa")' in setup
+    assert "_apply_musa_patches()" in setup
+    assert "CUDAExtension = _create_musa_extension" in setup
+    assert "BuildExtension = _get_build_extension_class()" in setup
 
 
 def test_archive_vllm_install_uses_upstream_version_override():

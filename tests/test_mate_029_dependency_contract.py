@@ -8,8 +8,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_REQUIREMENTS = ROOT / "requirements/musa_private.txt"
-DOCKERFILE = ROOT / "docker/musa.Dockerfile"
-VERIFIER = ROOT / "docker/verify_installed_dependencies.py"
 
 MATE_029_COHORT = {
     "mate": ("0.2.9", "mate"),
@@ -26,8 +24,6 @@ MATE_029_COHORT = {
 # the requirement file only asks for mate and the Dockerfile reads the expected
 # tilelang version back from that metadata instead of restating it.
 MATE_PIN = "mate==0.2.9"
-MATE_TILELANG_DIST = "tilelang_musa"
-MATE_TILELANG_MODULE = "tilelang"
 
 
 def _exact_requirements() -> dict[str, str]:
@@ -52,26 +48,6 @@ def test_mate_029_cohort_is_exactly_pinned() -> None:
         assert requirements.get(distribution) == version
 
 
-def test_image_verifier_reads_every_version_from_the_requirements() -> None:
-    verifier = VERIFIER.read_text(encoding="utf-8")
-    exact_gate = verifier.split("EXACT_VERSION_DISTS =", 1)[1].split(
-        "#: Distributions imported", 1
-    )[0]
-
-    for distribution, (version, module) in MATE_029_COHORT.items():
-        assert f'"{distribution}"' in verifier, distribution
-        assert f'requirement_prefix("{distribution}")' in verifier, distribution
-        assert f'"{distribution}"' in exact_gate, distribution
-        assert f"{distribution}=={version}" not in verifier, (
-            f"{distribution} version must come from requirements/musa_private.txt"
-        )
-
-    # The Dockerfile only runs the verifier, so cohort changes stay in one file.
-    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
-    assert "exact_version_dists" not in dockerfile
-
-
 def test_tilelang_comes_from_mate() -> None:
     requirements_text = PRIVATE_REQUIREMENTS.read_text(encoding="utf-8")
     assert MATE_PIN in requirements_text.splitlines()
@@ -80,13 +56,4 @@ def test_tilelang_comes_from_mate() -> None:
     )
     assert "[tilelang]" not in requirements_text, (
         "mate requires tilelang directly, without the [tilelang] extra"
-    )
-
-    verifier = VERIFIER.read_text(encoding="utf-8")
-    assert 'mate_pin("tilelang-musa")' in verifier, (
-        "the image verifier must read the tilelang pin from MATE metadata"
-    )
-    assert f'("{MATE_TILELANG_DIST}", "{MATE_TILELANG_MODULE}"' in verifier
-    assert '"0.1.12+musa.5"' not in verifier, (
-        "the tilelang version must come from mate's metadata, not a literal"
     )

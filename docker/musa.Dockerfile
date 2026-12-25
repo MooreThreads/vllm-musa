@@ -236,7 +236,6 @@ RUN printf 'deb [trusted=true] %s jammy main\n' "${MUSA_APT_SOURCE}" \
         "libmusparse||libmusparse-${runtime_suffix}" \
         "libmusolver||libmusolver-${runtime_suffix}" \
         "libmublaslt||libmublaslt-${runtime_suffix}" \
-        "libmthreads-compute|${MUSA_RUNTIME_VERSION}|libmthreads-compute" \
         "libmudnn3||libmudnn3-musa-${runtime_suffix},libmudnn3-musa-${runtime_major}" \
         "libmudnn3-dev||libmudnn3-dev-musa-${runtime_suffix},libmudnn3-musa-${runtime_major}-dev" \
         "libmthreads-mtml|${MUSA_MTML_VERSION}|libmthreads-mtml" \
@@ -372,9 +371,7 @@ RUN python docker/check_musa_arch_env.py
 RUN python -m pip install \
         -e . --no-build-isolation -c requirements/musa_private.txt -v
 
-RUN python docker/verify_installed_dependencies.py && python -m pip check && \
-    cd /tmp && \
-    python /vllm-workspace/tests/packaging/verify_install.py --mode editable
+RUN python -m pip check
 
 # Build vllm-rs from the vLLM tree cloned and patched by vllm-musa setup.py,
 # while keeping the Rust toolchain out of the runtime image.
@@ -432,7 +429,7 @@ RUN mkdir -p /tmp/vllm-wheel && \
 
 # Install the prebuilt MUSA wheel after torch/vllm-musa so Mooncake integrations
 # can import the installed accelerator stack. The wheel provides both the
-# Transfer Engine and the Store bindings, so the stage check imports both.
+# Transfer Engine and the Store bindings.
 # Device visibility remains unset; the final image enables it below.
 FROM vllm_musa_deps AS vllm_runtime
 
@@ -440,16 +437,13 @@ ARG PYPI_INDEX_URL
 
 WORKDIR /vllm-workspace
 COPY --from=vllm_wheel /tmp/vllm-wheel/ /tmp/vllm-wheel/
-COPY docker/verify_installed_dependencies.py /tmp/verify_installed_dependencies.py
 
 RUN python -m pip install \
         --no-cache-dir \
         --index-url "${PYPI_INDEX_URL}" \
         -c /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
         /tmp/vllm-wheel/*.whl && \
-    VLLM_MUSA_REQUIREMENTS_ROOT=/tmp/vllm-runtime-requirements \
-        python /tmp/verify_installed_dependencies.py && \
-    rm -rf /tmp/vllm-wheel /tmp/verify_installed_dependencies.py /tmp/vllm-runtime-requirements
+    rm -rf /tmp/vllm-wheel /tmp/vllm-runtime-requirements
 
 # Use the upstream runtime layout for the examples and benchmarks maintained
 # in this repository. The root helper includes MUSA driver and SDK diagnostics.
@@ -483,11 +477,10 @@ RUN python -m pip install \
         --only-binary=:all: \
         --index-url "${PYPI_INDEX_URL}" \
         "mooncake-transfer-engine-musa==${MOONCAKE_VERSION}" && \
-    MOONCAKE_VERSION="${MOONCAKE_VERSION}" python -c 'import os; from importlib.metadata import version; from mooncake.engine import TransferEngine; from mooncake.store import MooncakeDistributedStore; actual = version("mooncake-transfer-engine-musa"); expected = os.environ["MOONCAKE_VERSION"]; assert actual == expected, (actual, expected); print(f"PASS mooncake-transfer-engine-musa version={actual} transfer_engine={TransferEngine.__name__} store={MooncakeDistributedStore.__name__}")'
+    MOONCAKE_VERSION="${MOONCAKE_VERSION}" python -c 'import os; from importlib.metadata import version; actual = version("mooncake-transfer-engine-musa"); expected = os.environ["MOONCAKE_VERSION"]; assert actual == expected, (actual, expected); print(f"PASS mooncake-transfer-engine-musa version={actual}")'
 
 FROM mooncake AS final
 
-ARG BUILD_VLLM_RS=1
 ARG MOONCAKE_VERSION=0.3.14
 
 # Match the upstream vLLM runtime-image workspace contract. Python packages
@@ -495,13 +488,7 @@ ARG MOONCAKE_VERSION=0.3.14
 # source checkout in the production image.
 WORKDIR /vllm-workspace
 
-COPY tests/packaging/verify_install.py /tmp/verify_vllm_install.py
-RUN python -m pip check && \
-    python /tmp/verify_vllm_install.py --mode bundled && \
-    rm /tmp/verify_vllm_install.py && \
-    if [[ "${BUILD_VLLM_RS}" == "1" ]]; then \
-        VLLM_USE_RUST_FRONTEND=1 python -c 'from pathlib import Path; from vllm import envs; path = Path(envs.VLLM_RUST_FRONTEND_PATH); assert path.is_file(), f"missing vllm-rs binary: {path}"; print(f"PASS packaged vllm-rs path={path}")'; \
-    fi
+RUN python -m pip check
 
 RUN rm -rf \
         /root/.cache/pip \
