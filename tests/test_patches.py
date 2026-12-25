@@ -174,8 +174,8 @@ class TestCompilationBackendPatch:
             "vllm::attention",
             "vllm::fused_rope_and_unified_kv_cache_update",
         ]
-        assert str(Path(presplit.__file__).resolve()) in compilation_config.traced_files
-        assert str(Path(patch_module.__file__).resolve()) in (
+        assert Path(presplit.__file__).resolve() in compilation_config.traced_files
+        assert Path(patch_module.__file__).resolve() in (
             compilation_config.traced_files
         )
 
@@ -288,8 +288,8 @@ class TestCompilationBackendPatch:
             "vllm::attention",
             "vllm::musa_qwen3_qk_rope_and_unified_kv_cache_update",
         ]
-        assert str(Path(presplit.__file__).resolve()) in compilation_config.traced_files
-        assert str(Path(patch_module.__file__).resolve()) in (
+        assert Path(presplit.__file__).resolve() in compilation_config.traced_files
+        assert Path(patch_module.__file__).resolve() in (
             compilation_config.traced_files
         )
 
