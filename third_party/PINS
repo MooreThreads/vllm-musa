@@ -4,7 +4,7 @@
 # base. KEY=VALUE only, so the build and the Makefile need no parser dependency.
 # VLLM_TAG labels the build; VLLM_COMMIT pins the releases/v0.36.0 snapshot.
 VLLM_TAG=v0.36.0
-VLLM_COMMIT=452a79aa358b36db10e29bd7b6698d81c4bba8c6
+VLLM_COMMIT=770a0d5eab903ce8c34f7fd24334cb190dabae94
 # FlashInfer is intentionally DECOUPLED from upstream vLLM's choice. This is the
 # validated sampling/norm source revision; bump it consciously, not in lockstep
 # with VLLM_TAG/VLLM_COMMIT.

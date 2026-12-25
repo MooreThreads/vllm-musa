@@ -2,7 +2,7 @@
 
 Currently **157 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
-`VLLM_COMMIT` in `third_party/PINS` (`452a79aa358b36db10e29bd7b6698d81c4bba8c6`,
+`VLLM_COMMIT` in `third_party/PINS` (`770a0d5eab903ce8c34f7fd24334cb190dabae94`,
 snapshot of `releases/v0.36.0`). Build-time source patches are separate from the runtime
 registrations in `vllm_musa/patches/`.
 
