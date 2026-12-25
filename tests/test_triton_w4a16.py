@@ -10,6 +10,28 @@ def _pack_nibbles(values: torch.Tensor) -> torch.Tensor:
     return (values.unflatten(-1, (-1, 8)) << shifts).sum(-1, dtype=torch.int32)
 
 
+@pytest.mark.parametrize("rows,k", [(1, 24), (33, 48)])
+def test_w4a16_decode_channelwise_tail(rows: int, k: int) -> None:
+    """A single scale group can cover a non-power-of-two input width."""
+    if not getattr(torch.version, "musa", None) or not torch.musa.is_available():
+        pytest.skip("requires a MUSA device")
+
+    from vllm.model_executor.kernels.linear.mixed_precision.triton_w4a16 import (
+        triton_w4a16_gemm,
+    )
+
+    n = 40
+    inputs = torch.ones((rows, k), dtype=torch.float16)
+    codes = torch.full((k, n), 9, dtype=torch.int32)
+    codes[-1] = 11
+    scales = torch.full((1, n), 0.5, dtype=inputs.dtype)
+    output = triton_w4a16_gemm(
+        inputs.to("musa"), _pack_nibbles(codes).to("musa"), scales.to("musa"), None, k
+    )
+    expected = torch.full((rows, n), (k + 2) * 0.5, dtype=inputs.dtype)
+    torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize(
     "rows,group_size,explicit_zeros",
