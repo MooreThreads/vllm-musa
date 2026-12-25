@@ -247,9 +247,8 @@ does not clone or compile Mooncake source.
 BUILD_VLLM_RS=0 bash docker/build_image.sh
 ```
 
-**Build only up to the dependency layer** (installs the wheels, skips the vLLM
-compile and native import verification — handy for verifying the pip install
-offline on a GPU):
+**Build only up to the dependency layer** (installs the wheels and skips the vLLM
+compile; handy for verifying the pip install offline on a GPU):
 
 ```bash
 bash docker/build_image.sh --target vllm_musa_deps

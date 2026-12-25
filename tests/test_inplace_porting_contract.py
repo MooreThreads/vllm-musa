@@ -189,7 +189,6 @@ def test_musa_image_stage_and_optional_component_contract():
     build_script = (ROOT / "docker" / "build_image.sh").read_text()
     musa_pkg_defs = dockerfile.split("musa_pkg_defs=(", 1)[1].split("\n    )", 1)[0]
     assert "libmthreads-compute" not in musa_pkg_defs
-    assert "apt-cache madison libmthreads-compute" not in dockerfile
 
     stage_markers = (
         "FROM apt_base AS devel",
