@@ -196,7 +196,7 @@
 02-models/vllm/tokenizers/registry.py.patch
 02-models/vllm/tool_parsers/qwen4_engine_tool_parser.py.patch
 
-# 99-upstream: verbatim upstream cherry-picks (dropped on pin bump)
+# 99-upstream: upstream backports (review MUSA adaptations on pin bumps)
 99-upstream/pp-shared-indexer-topk.patch
 99-upstream/no-repeat-ngram-logits-processor.patch
 99-upstream/deepencoder-log2e-constexpr.patch
