@@ -236,9 +236,10 @@ MUSA_RUNTIME_VERSION=5.2 MUSA_APT_SOURCE=<5.2-apt-repo> bash docker/build_image.
 
 The prebuilt MUSA Mooncake wheel is installed after the torch and vLLM stacks.
 It provides both the Transfer Engine (`mooncake.engine`) and the Store bindings
-(`mooncake.store`); the image stage checks both imports. Pin a different
-published build with `MOONCAKE_VERSION`; the image does not clone or compile
-Mooncake source.
+(`mooncake.store`); the driverless build checks the installed distribution
+metadata only, and runtime smoke validates the native imports after host driver
+injection. Pin a different published build with `MOONCAKE_VERSION`; the image
+does not clone or compile Mooncake source.
 
 **Skip the Rust frontend:**
 
@@ -247,8 +248,8 @@ BUILD_VLLM_RS=0 bash docker/build_image.sh
 ```
 
 **Build only up to the dependency layer** (installs the wheels, skips the vLLM
-compile and the import verify — handy for verifying the pip install offline of a
-GPU):
+compile and native import verification — handy for verifying the pip install
+offline on a GPU):
 
 ```bash
 bash docker/build_image.sh --target vllm_musa_deps

@@ -99,6 +99,7 @@ if sys.argv[1:2] in (["egg_info"], ["sdist"]) and not {
 _musa_spec = importlib.util.find_spec("torch_musa")
 if _musa_spec and _musa_spec.origin:
     os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
+    os.environ["TORCHADA_PLATFORM"] = "cpu"
 
 import torchada  # noqa: E402
 import torch  # noqa: E402
@@ -106,6 +107,7 @@ import torch  # noqa: E402
 if _musa_spec and _musa_spec.origin:
     torch.version.musa = torch.__version__.partition("+musa")[2] or "unknown"
     torch.musa = types.SimpleNamespace(is_available=lambda: False)
+    os.environ["TORCHADA_PLATFORM"] = "musa"
     shim = types.ModuleType("torch_musa")
     shim.__file__ = _musa_spec.origin
     shim.__path__ = _musa_spec.submodule_search_locations
