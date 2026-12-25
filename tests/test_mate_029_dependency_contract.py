@@ -66,9 +66,9 @@ def test_image_verifier_reads_every_version_from_the_requirements() -> None:
             f"{distribution} version must come from requirements/musa_private.txt"
         )
 
-    # The Dockerfile only runs the verifier, so cohort changes stay in one file.
+    # The Dockerfile does not run the import-based verifier during the build.
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
     assert "exact_version_dists" not in dockerfile
 
 

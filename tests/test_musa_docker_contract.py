@@ -211,14 +211,14 @@ def test_runtime_target_does_not_copy_the_editable_source_checkout():
     assert "COPY . /vllm-workspace" not in runtime
 
 
-def test_runtime_dependency_verifier_receives_requirement_files_without_source():
+def test_runtime_stage_uses_copied_requirements_without_source():
     dockerfile = (Path(__file__).parents[1] / "docker" / "musa.Dockerfile").read_text()
 
     assert (
         "COPY requirements/ /tmp/vllm-runtime-requirements/requirements/" in dockerfile
     )
     assert "/tmp/vllm-runtime-requirements/requirements/musa_private.txt" in dockerfile
-    assert "VLLM_MUSA_REQUIREMENTS_ROOT=/tmp/vllm-runtime-requirements" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
 
 
 def test_wheel_stage_collects_native_extensions_from_installed_packages():

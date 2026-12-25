@@ -256,9 +256,9 @@ bash docker/build_image.sh --target vllm_musa_deps
 
 ## GPU access during the build
 
-The build uses the MUSA SDK and disables device injection. Build-time checks
-verify versions for packages that initialize a MUSA device at import time.
-The final image enables device visibility after these checks.
+The build uses the MUSA SDK and disables device injection. It does not install
+`libmthreads-compute` or load `libmusa.so`; `setup.py` uses a build-only
+`torch_musa` shim. The final image relies on the host runtime for `libmusa.so`.
 
 ## Verify the built image
 
@@ -292,8 +292,8 @@ for the documented container shape and host-runtime prerequisite.
 
    The split keeps names like `torch`/`mate`/`apache-tvm-ffi` resolving from the
    internal index only, so pip never pulls the unrelated public (CUDA) builds.
-5. **vllm_musa_installed** — copies the source, builds `vllm-musa` + vendored
-   vLLM in editable mode, and verifies the installed dependencies.
+5. **vllm_musa_installed** — copies the source and builds `vllm-musa` + vendored
+   vLLM in editable mode without loading the MUSA driver.
 6. **vllm_rs_build** — optionally builds the `vllm-rs` executable
    (`BUILD_VLLM_RS`) without carrying the Rust toolchain into the final image.
 7. **vllm_wheel** — packages the patched vLLM source and prepared native
@@ -303,7 +303,7 @@ for the documented container shape and host-runtime prerequisite.
 9. **test** — exposes the source-bearing editable installation.
 10. **mooncake** — installs the pinned `mooncake-transfer-engine-musa` wheel on
    top of the torch/vLLM stack.
-11. **final** — verifies wheel ownership and dependencies, enables MUSA device
+11. **final** — checks Python dependency consistency, enables MUSA device
     visibility, and opens a shell by default.
 12. **vllm-openai** — the default serving target, with `vllm serve` as its
    entrypoint.

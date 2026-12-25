@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import importlib.util
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 root = Path(__file__).parent.resolve()
@@ -94,9 +96,32 @@ if sys.argv[1:2] in (["egg_info"], ["sdist"]) and not {
     sys.exit(0)
 
 # isort: off
-# Activate MUSA patches before importing Torch's extension machinery.
-import torchada  # noqa: E402, F401
-from torch.utils.cpp_extension import BuildExtension, CUDAExtension  # noqa: E402
+_musa_spec = importlib.util.find_spec("torch_musa")
+if _musa_spec and _musa_spec.origin:
+    os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
+
+import torchada  # noqa: E402
+import torch  # noqa: E402
+
+if _musa_spec and _musa_spec.origin:
+    torch.version.musa = torch.__version__.partition("+musa")[2] or "unknown"
+    torch.musa = types.SimpleNamespace(is_available=lambda: False)
+    shim = types.ModuleType("torch_musa")
+    shim.__file__ = _musa_spec.origin
+    shim.__path__ = _musa_spec.submodule_search_locations
+    sys.modules["torch_musa"] = shim
+    torchada.detect_platform.cache_clear()
+    from torchada.utils.cpp_extension import (  # noqa: E402
+        _apply_musa_patches,
+        _create_musa_extension,
+        _get_build_extension_class,
+    )
+
+    _apply_musa_patches()
+    CUDAExtension = _create_musa_extension
+    BuildExtension = _get_build_extension_class()
+else:
+    from torch.utils.cpp_extension import BuildExtension, CUDAExtension  # noqa: E402
 
 # isort: on
 configure_compiler_cache(root)

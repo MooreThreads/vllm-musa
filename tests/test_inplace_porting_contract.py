@@ -168,7 +168,7 @@ def test_musa_image_caps_huggingface_hub():
     assert "huggingface_hub>=1.31.0" not in dockerfile, (
         "no version belongs in the Dockerfile"
     )
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
     for module in ("transformers", "huggingface_hub"):
         assert f'"{module}"' in verifier, module
 
@@ -202,7 +202,7 @@ def test_musa_image_runtime_dependency_contract():
     assert "fastapi[standard]>=0.133.0,<0.137.0" in runtime_requirements
     assert "pycountry" in runtime_requirements
     assert '"requirements/common.txt"' in verifier
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
     exact_import_gates = (
         ("torchada", "torchada"),
         ("mthreads-ml-py", "pymtml"),
@@ -312,8 +312,8 @@ def test_musa_image_stage_and_optional_component_contract():
     assert '--index-url "${PYPI_INDEX_URL}"' in mooncake_stage
     assert "--only-binary=:all:" in mooncake_stage
     assert 'version("mooncake-transfer-engine-musa")' in mooncake_stage
-    assert "from mooncake.engine import TransferEngine" in mooncake_stage
-    assert "from mooncake.store import MooncakeDistributedStore" in mooncake_stage
+    assert "from mooncake.engine import TransferEngine" not in mooncake_stage
+    assert "from mooncake.store import MooncakeDistributedStore" not in mooncake_stage
     for source_build_token in (
         "MOONCAKE_REPO",
         "MOONCAKE_COMMIT",
