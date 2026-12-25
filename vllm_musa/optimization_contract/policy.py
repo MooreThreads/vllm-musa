@@ -135,6 +135,22 @@ def exact_indexer_materialization_mode(
     return ExactIndexerMaterializationMode.DISABLED
 
 
+def deepseek_v4_indexer_shardq_enabled(
+    vllm_config: Any, *, contract: MusaOptimizationContract | None = None
+) -> bool:
+    """Allow per-step indexer rows only outside full prefill graph capture."""
+    if contract is None:
+        contract = resolve_optimization_contract(vllm_config)
+    attention = vllm_config.attention_config
+    return (
+        contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
+        and not contract.execution.enable_dbo
+        and attention.sparse_mla_shard_q
+        and attention.hisparse_config is None
+        and contract.execution.cudagraph_mode != "full"
+    )
+
+
 def deepseek_v4_long_prefill_logits_budget_mb() -> int:
     """Return the validated DSV4 long-prefill logits budget in MiB."""
     return _DEEPSEEK_V4_LONG_PREFILL_LOGITS_MB

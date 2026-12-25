@@ -176,6 +176,7 @@ def resolve_deepseek_v4_contract(
         supported.update(
             {
                 OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER,
+                OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q,
                 OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER,
                 OptimizationFeature.DEEPSEEK_V4_TP8_FLASHMLA_SPARSE_PAGE256,
                 OptimizationFeature.DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256,
@@ -195,6 +196,13 @@ def resolve_deepseek_v4_contract(
                     OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER,
                 }
             )
+
+            if (
+                execution.tensor_parallel_size > 1
+                and execution.decode_context_parallel_size == 1
+                and execution.prefill_context_parallel_size == 1
+            ):
+                preferred.add(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
 
         if _matches_tp8_mtp(execution):
             preferred.add(
