@@ -229,6 +229,7 @@ jobs:
             tests/test_musa.py::TestMUSAPlatformBase::test_fp8_ir_priority_before_graph_defaults \
             tests/test_musa_gdn_metadata_builder.py \
             tests/test_quantized_piecewise_native_scope.py \
+            tests/test_awq_direct.py \
             tests/test_deepseek_v4_index_cache_selection.py \
             tests/test_dsv41_adaptive_verification.py \
             tests/test_qsa_musa_topk.py

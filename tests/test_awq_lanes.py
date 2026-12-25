@@ -3,7 +3,7 @@
 
 import torch
 
-from vllm_musa.kernels.triton_w4a16 import _awq_to_sequential, try_load_awq
+from vllm_musa.kernels.triton_w4a16 import _awq_to_sequential
 
 
 def test_awq_integer_lanes():
@@ -26,7 +26,3 @@ def test_awq_integer_lanes():
     assert actual.dtype == torch.int32
     assert torch.equal(actual, pack(codes))
     assert torch.equal(awq, original)
-
-
-def test_other_awq_pack_order_falls_back():
-    assert not try_load_awq(torch.nn.Module(), object(), list(range(8)))

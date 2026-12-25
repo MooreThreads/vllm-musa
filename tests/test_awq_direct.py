@@ -3,7 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("torchada")
+# isort: off
+import vllm_musa  # noqa: F401  # Initialize torchada before torch if available.
+# isort: on
 
 import torch
 from vllm.model_executor import parameter
@@ -14,6 +16,7 @@ from vllm.model_executor.kernels.linear.mixed_precision.triton_w4a16 import (
     TritonW4A16LinearKernel,
 )
 from vllm.model_executor.layers.quantization import auto_awq
+from vllm.platforms import current_platform
 from vllm.scalar_type import scalar_types
 
 from vllm_musa.kernels.triton_w4a16 import try_load_awq
@@ -33,8 +36,13 @@ def _layer(qweight, qzeros, scales):
 
 @pytest.mark.parametrize("n,group", [(32, 64), (96, 128), (8, 64), (96, 256)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_awq_triton_load(monkeypatch, n, group, dtype):
-    if not getattr(torch.version, "musa", None) or not torch.musa.is_available():
+@pytest.mark.parametrize("device", ["cpu", "musa"])
+def test_awq_triton_load(monkeypatch, n, group, dtype, device):
+    if device == "cpu":
+        # Use the applied vLLM classes, only simulate platform selection.
+        monkeypatch.setattr(current_platform, "is_musa", lambda: True)
+        monkeypatch.setattr(current_platform, "is_cuda_alike", lambda: True)
+    elif not getattr(torch.version, "musa", None) or not torch.musa.is_available():
         pytest.skip("requires a MUSA device")
 
     monkeypatch.setattr(parameter, "get_tensor_model_parallel_rank", lambda: 0)
@@ -51,14 +59,19 @@ def test_awq_triton_load(monkeypatch, n, group, dtype):
     def words(rows):
         return torch.randint(
             -(2**31), 2**31, (rows, n // 8), generator=gen, dtype=torch.int32
-        ).to("musa")
+        ).to(device)
 
-    weights = (words(k), words(k // group), torch.ones(k // group, n).to("musa", dtype))
+    weights = (words(k), words(k // group), torch.ones(k // group, n).to(device, dtype))
     ref = _layer(*weights)
     auto_awq._convert_awq_to_standard_format(ref, "qweight", "qzeros", 4)
     kernel.process_weights_after_loading(ref)
     test = _layer(*weights)
     if n == 96 and group == 128:
+        # This exact layer and kernel must then take the shortcut below.
+        # A wrong order alone must reject it before either tensor is modified.
+        assert not try_load_awq(test, kernel, list(range(8)))
+        assert torch.equal(test.qweight, weights[0])
+        assert torch.equal(test.qzeros, weights[1])
         del test.qzeros.weight_loader
     addresses = [p.data_ptr() for p in test.parameters()]
     calls = []
@@ -81,6 +94,8 @@ def test_awq_triton_load(monkeypatch, n, group, dtype):
         else:
             assert p.weight_loader is not None
         if name != "scales":
+            assert p.input_dim == other.input_dim
+            assert p.packed_factor == other.packed_factor
             assert p.packed_dim == other.packed_dim
             assert p.output_dim == other.output_dim
     assert not try_load_awq(test, object(), auto_awq._REVERSE_AWQ_PACK_ORDER)
