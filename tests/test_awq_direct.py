@@ -16,7 +16,7 @@ from vllm.model_executor.kernels.linear.mixed_precision.triton_w4a16 import (
 from vllm.model_executor.layers.quantization import auto_awq
 from vllm.scalar_type import scalar_types
 
-from vllm_musa.model_executor.layers.quantization.awq import try_load_awq
+from vllm_musa.kernels.triton_w4a16 import try_load_awq
 
 
 def _layer(qweight, qzeros, scales):
@@ -83,4 +83,4 @@ def test_awq_triton_load(monkeypatch, n, group, dtype):
         if name != "scales":
             assert p.packed_dim == other.packed_dim
             assert p.output_dim == other.output_dim
-    assert not try_load_awq(test, object())
+    assert not try_load_awq(test, object(), auto_awq._REVERSE_AWQ_PACK_ORDER)

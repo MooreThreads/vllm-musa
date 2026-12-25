@@ -2,11 +2,6 @@
 """Load standard AWQ GEMM checkpoints directly into the MUSA Triton W4A16 layout."""
 
 import torch
-from vllm.model_executor.kernels.linear.mixed_precision.triton_w4a16 import (
-    TritonW4A16LinearKernel,
-)
-from vllm.model_executor.parameter import PackedvLLMParameter
-from vllm.model_executor.utils import replace_parameter
 
 
 def _awq_to_sequential(x: torch.Tensor) -> torch.Tensor:
@@ -25,7 +20,18 @@ def _awq_to_sequential(x: torch.Tensor) -> torch.Tensor:
     return out
 
 
-def try_load_awq(layer: torch.nn.Module, kernel: object) -> bool:
+def try_load_awq(layer: torch.nn.Module, kernel: object, pack_order: list[int]) -> bool:
+    # These two swaps implement exactly the permutation owned by auto_awq.
+    # If the checkpoint convention changes, let the upstream loader handle it.
+    if tuple(pack_order) != (0, 4, 1, 5, 2, 6, 3, 7):
+        return False
+
+    from vllm.model_executor.kernels.linear.mixed_precision.triton_w4a16 import (
+        TritonW4A16LinearKernel,
+    )
+    from vllm.model_executor.parameter import PackedvLLMParameter
+    from vllm.model_executor.utils import replace_parameter
+
     if type(kernel) is not TritonW4A16LinearKernel:
         return False
     if kernel.config.weight_type.size_bits != 4 or not kernel.config.zero_points:

@@ -203,6 +203,7 @@ jobs:
             tests/test_musa_mem_utils_accounting.py \
             tests/test_gated_qkv_ir_op.py \
             tests/test_deepseek_ocr_tokenizer_registry.py \
+            tests/test_awq_lanes.py \
             tests/test_w4afp8_quantization.py \
             tests/test_qwen4_exp_qsa_warmup_gate.py
       - name: Test ShardQ mixed batches and Gloo exchange on CPU
