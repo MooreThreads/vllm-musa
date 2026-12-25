@@ -1,6 +1,6 @@
 # vLLM `releases/v0.36.0` build-time patch series
 
-Currently **157 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **160 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`770a0d5eab903ce8c34f7fd24334cb190dabae94`,
 snapshot of `releases/v0.36.0`). Build-time source patches are separate from the runtime
@@ -13,13 +13,13 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (59 single-file patches): `csrc/` LibTorch Stable ABI and
+- `00-foundation/` (61 single-file patches): `csrc/` LibTorch Stable ABI and
   `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral GPU worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (57 single-file patches): shared operator and subsystem
+- `01-components/` (58 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (41 single-file patches): model-family adaptations mirroring
@@ -53,6 +53,8 @@ commits directly), then verify with
 | `00-foundation/csrc/quantization/activation_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/activation_kernels.cu` |
 | `00-foundation/csrc/quantization/fused_kernels/quant_conversions.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/fused_kernels/quant_conversions.cuh` |
 | `00-foundation/csrc/quantization/w8a8/int8/scaled_quant.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/w8a8/int8/scaled_quant.cu` |
+| `00-foundation/csrc/cache_kernels.cu.patch` | `00-foundation` | MUSA source adaptation for `csrc/cache_kernels.cu` |
+| `00-foundation/csrc/quantization/w8a8/fp8/common.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/quantization/w8a8/fp8/common.cuh` |
 | `00-foundation/csrc/torch_bindings.cpp.patch` | `00-foundation` | MUSA source adaptation for `csrc/torch_bindings.cpp` |
 | `00-foundation/csrc/type_convert.cuh.patch` | `00-foundation` | MUSA source adaptation for `csrc/type_convert.cuh` |
 | `00-foundation/tests/conftest.py.patch` | `00-foundation` | MUSA source adaptation for `tests/conftest.py` |
@@ -152,6 +154,7 @@ commits directly), then verify with
 | `01-components/vllm/v1/attention/ops/dcp_alltoall.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/dcp_alltoall.py` |
 | `01-components/vllm/v1/attention/ops/flashmla.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/flashmla.py` |
 | `01-components/vllm/v1/attention/ops/triton_attention_helpers.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/triton_attention_helpers.py` |
+| `01-components/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/triton_reshape_and_cache_flash.py` |
 | `01-components/vllm/v1/attention/ops/triton_turboquant_decode.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/triton_turboquant_decode.py` |
 | `01-components/vllm/v1/attention/ops/triton_unified_attention.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/attention/ops/triton_unified_attention.py` |
 | `01-components/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py` |

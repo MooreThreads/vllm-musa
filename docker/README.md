@@ -383,3 +383,59 @@ python -m pip install --index-url "${PYPI_INDEX_URL}" \
 > When installing third-party packages on top of `vllm-openai` or `final`,
 > avoid letting pip pull an upstream CUDA `vllm` wheel from PyPI (use
 > `--no-deps` or pin/filter the `vllm` requirement).
+
+### Building for S4000
+
+MP31 (S5000) remains the default. For S4000 use
+`MTGPU_TARGET=mp_22 bash docker/build_image.sh`. The script accepts
+`mp_22`, `mp22`, `22` or `2.2` and the corresponding MP31 spellings.
+It sets build flags for native extensions, including those compiled with
+torch_musa, and selects the MATE JIT target. MATE packages use the
+`MATE_COMMIT` in `third_party/PINS`. Selecting `2.2` does not establish
+MATE kernel support. Native FP8 GEMV is unavailable on MP22.
+
+The default image flavor gains an `_mp22` suffix. Use distinct tags for
+custom flavors. **The image still installs a precompiled torch_musa wheel
+and S5000 MCCL.** The wheel tested reported only MP31. Build flags cannot
+retarget those binaries. Prepare a derived environment before serving.
+
+### S4000 BF16 smoke test (MP22 only)
+
+Use Python 3.12, MUSA SDK 5.2.0 and Torch 2.13.0.post1+musa5.2.0.
+To reproduce the separate torch_musa build, check out torch_musa
+`e0cc0eebcad3ac5449315c2c6115ee9220c0f3b9` with its pinned submodules
+and PyTorch v2.13.0. Apply the torch_musa patches to the PyTorch source
+tree. Use GCC 11 for both the host compiler and the MCC toolchain.
+Provide the S4000 runtime and development packages (`mccl-s4000` and
+`mccl-s4000-dev`, both 2.4.0). Set `MCCL_ROOT` to their SDK prefix
+and `PYTORCH_REPO_PATH` to the patched source. In the torch_musa checkout
+use these settings for the wheel build.
+
+```bash
+export TORCH_MUSA_ARCH_LIST=22 GLIBCXX_USE_CXX11_ABI=1 USE_MCCL=1
+export USE_KINETO=0 BUILD_TEST=0 TORCH_DEVICE_BACKEND_AUTOLOAD=0
+export MCCL_INCLUDE_DIR="$MCCL_ROOT/include" MCCL_LIB_DIR="$MCCL_ROOT/lib"
+export LD_LIBRARY_PATH="$MCCL_LIB_DIR:${LD_LIBRARY_PATH:-}"
+python setup.py bdist_wheel
+```
+
+Install the resulting wheel separately with `pip install --no-deps
+--target "$MP22_SITE" "$MP22_WHEEL"`. In the derived image put that
+directory first on `PYTHONPATH` and the S4000 library directory first on
+`LD_LIBRARY_PATH`. Verify that `libmusa_python.so` resolves `libmccl.so.2`
+to the S4000 runtime (`libmccl.so.2.11.4`). Neither binary is supplied
+here. Run the tests from the matching source checkout.
+
+```bash
+python -c 'import torch, torch_musa; assert torch.musa.device_count() == 1 and torch.musa.get_device_capability() == (2, 2) and "22" in torch.musa.get_arch_list() and torch.distributed.is_backend_available("mccl")'
+python -m pytest -q -c /dev/null --noconftest tests/test_mp22_triton_kv.py
+VLLM_MUSA_ROPE_STORE_HINT=default vllm serve "$MODEL_DIR" --host localhost --dtype bfloat16 --max-model-len 4096 --max-num-seqs 4 --block-size 32 --gpu-memory-utilization 0.75 --enforce-eager --no-enable-prefix-caching --generation-config vllm --attention-backend TRITON_ATTN
+```
+
+Mount Qwen3-8B read-only and set `MODEL_DIR` to its mount point. Use a single isolated S4000 and
+container loopback. The default RoPE store policy can select an unsupported
+MP31 instruction. This recipe selects ordinary stores and Triton explicitly.
+The standard cache writer uses eight 128-thread warps on MP22, within the
+1024-thread block limit. Other devices retain their original launch policy.
+The smoke test covers BF16 with ordinary paged KV. It makes no claim about
+MATE, FP8, multi-device execution or relative performance.

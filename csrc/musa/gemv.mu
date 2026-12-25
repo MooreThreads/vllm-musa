@@ -151,6 +151,12 @@ using namespace musa::dnn;
         RUN_SCALE_ROUTE(_ADTYPE, _BDTYPE, _TOPK_WEIGHT_DTYPE, float16_t, _CAL_FUNC) \
     }
 
+// Do not instantiate MP31 FP8 intrinsics for the MP22 build.
+#ifndef ENABLE_FP8
+#undef RUN_SCALE_ROUTE_FP8
+#define RUN_SCALE_ROUTE_FP8(...) TORCH_CHECK(false, "FP8 GEMV unavailable on this target");
+#endif
+
 #define GEN_LAUNCH_KERN_GEMV(_BLK_N, _BLK_K) \
     { \
         launch_kernel = [&]() { \

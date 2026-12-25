@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -49,6 +51,14 @@ def test_image_env_passes(run):
     rc, out = run()
     assert rc == 0
     assert "agree on [mp_31]" in out
+
+
+def test_mp22_image_env_passes(run):
+    rc, out = run(
+        MTGPU_TARGET="mp_22", TORCH_MUSA_ARCH_LIST="22", MATE_MUSA_ARCH_LIST="2.2"
+    )
+    assert rc == 0
+    assert "agree on [mp_22]" in out
 
 
 def test_vllm_musa_arch_list_may_agree(run):
@@ -99,9 +109,51 @@ def test_several_archs_fail(run):
     assert "one arch per image" in out
 
 
-def test_arch_outside_the_table_fails(run):
+def test_unsupported_target_fails(run):
     rc, out = run(
         MTGPU_TARGET="mp_32", TORCH_MUSA_ARCH_LIST="32", MATE_MUSA_ARCH_LIST="3.2"
     )
     assert rc == 1
-    assert "[mp_32] is not in torchada's arch table" in out
+    assert "[mp_32] is not supported by vllm-musa" in out
+
+
+@pytest.mark.parametrize(
+    "selector, expected",
+    [
+        ("", "31"),
+        ("3.1", "31"),
+        ("mp_31", "31"),
+        ("MP31", "31"),
+        ("31", "31"),
+        ("2.2", "22"),
+        ("mp_22", "22"),
+        ("MP22", "22"),
+        ("22", "22"),
+        ("mp_32", None),
+    ],
+)
+def test_build_image_targets(tmp_path, selector, expected, run):
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    docker.chmod(0o755)
+    env = dict(
+        os.environ,
+        PYTHON_VERSION="3.12",
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        MTGPU_TARGET=selector,
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "docker/build_image.sh")],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    if expected is None:
+        assert result.returncode == 2 and not result.stdout
+        return
+    assert result.returncode == 0, result.stderr
+    args = dict(
+        line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
+    )
+    assert args["MTGPU_TARGET"] == f"mp_{expected}"
+    assert run(**{k: args[k] for k in IMAGE_ENV})[0] == 0

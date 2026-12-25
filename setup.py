@@ -3,6 +3,7 @@
 
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -320,10 +321,14 @@ if len(MUSA_ARCHS) != 1:
     )
     sys.exit(1)
 MUSA_ARCH = MUSA_ARCHS[0]
-if MUSA_ARCH not in musa_arch.ARCHS:
+# Load the policy without importing the plugin before it is built.
+BUILD_TARGETS = runpy.run_path(str(root / "vllm_musa/_build_targets.py"))[
+    "BUILD_TARGETS"
+]
+if MUSA_ARCH not in BUILD_TARGETS:
     print(
         f"Unsupported GPU architecture '{MUSA_ARCH.name}'. "
-        f"Expected one of: {[a.name for a in musa_arch.ARCHS]}"
+        f"Expected one of: {[a.name for a in BUILD_TARGETS]}"
     )
     sys.exit(1)
 print(f"Building for MUSA arch {MUSA_ARCH.name}")

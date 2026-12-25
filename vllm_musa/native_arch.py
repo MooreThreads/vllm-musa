@@ -8,6 +8,8 @@ import torch
 from torchada import arch as musa_arch
 from vllm.logger import init_logger
 
+from vllm_musa._build_targets import BUILD_TARGETS
+
 logger = init_logger(__name__)
 
 
@@ -37,10 +39,10 @@ def check_device_arch(device: torch.device) -> None:
         return
     device_arch = musa_arch.MusaArch(*torch.musa.get_device_capability(device))
     if device_arch not in archs:
-        if device_arch in musa_arch.ARCHS:
+        if device_arch in BUILD_TARGETS:
             remedy = f"Rebuild vllm-musa with MTGPU_TARGET={device_arch.name}."
         else:
-            remedy = f"vllm-musa builds only for {_names(musa_arch.ARCHS)}."
+            remedy = f"vllm-musa builds for {_names(BUILD_TARGETS)}."
         raise RuntimeError(
             f"vllm-musa's native extensions were built for {_names(archs)}, but "
             f"{device} is {device_arch.name}; their kernels do not launch there "

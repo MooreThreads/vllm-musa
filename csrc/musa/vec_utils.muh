@@ -14,12 +14,18 @@ struct Vec16 {
 template <typename T>
 __device__ __forceinline__ Vec16<T> vload16_byp_slc(const T* ptr) {
   Vec16<T> dst;
+#if defined(__MUSA_ARCH__) && __MUSA_ARCH__ == 310
   asm volatile(
       "LSU.LD.B128 %0, %1, _, 16, 1, 1, inner_persist=0, "
       "outer_persist=2, chrnt=l2_l3, slc=byp, persist=0, "
       "stride_add_first=0"
       : "=R"(dst)
       : "R"(ptr));
+#else
+  // The MP31 SLC bypass encoding is not available on MP22.
+  #pragma unroll
+  for (int i = 0; i < Vec16<T>::VLEN; ++i) dst.x[i] = ptr[i];
+#endif
   return dst;
 }
 
