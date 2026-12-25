@@ -429,8 +429,8 @@ RUN mkdir -p /tmp/vllm-wheel && \
 
 # Install the prebuilt MUSA wheel after torch/vllm-musa so Mooncake integrations
 # can import the installed accelerator stack. The wheel provides both the
-# Transfer Engine and the Store bindings; runtime validation relies on host
-# driver injection. Device visibility remains unset; the final image enables it.
+# Transfer Engine and the Store bindings.
+# Device visibility remains unset; the final image enables it below.
 FROM vllm_musa_deps AS vllm_runtime
 
 ARG PYPI_INDEX_URL
