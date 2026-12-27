@@ -260,6 +260,7 @@ jobs:
             tests/test_flash_attn_scheduler_fast_path.py \
             tests/test_fp8_block_moe_gemv_native.py \
             tests/test_fp8_group_quant_fast_paths.py \
+            tests/test_static_fp8_and_scaled_mm.py \
             tests/test_moe_fused_shared_topk_router.py \
             tests/test_musa_rms_norm_gated_sigmoid.py
       - name: Check RoPE cache fusion against the applied FX operator schema
