@@ -117,6 +117,7 @@
 01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch
 01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch
 01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch
+01-components/vllm/model_executor/layers/utils.py.patch
 01-components/vllm/parser/engine/registered_adapters.py.patch
 01-components/vllm/reasoning/__init__.py.patch
 01-components/vllm/renderers/registry.py.patch

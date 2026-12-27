@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] MUSA: dispatch unquantized gemm to the dense BF16 GEMV fast path
+
+Musa-Series: 01-components/vllm/model_executor/layers/utils.py.patch
+---
+vllm/model_executor/layers/utils.py | 6 ++++++
+
+diff --git a/vllm/model_executor/layers/utils.py b/vllm/model_executor/layers/utils.py
+index 8d285dd..849d1b9 100644
+--- a/vllm/model_executor/layers/utils.py
++++ b/vllm/model_executor/layers/utils.py
+@@ -620,6 +620,12 @@ def cpu_unquantized_gemm(
+ def dispatch_unquantized_gemm(
+     linear_backend: str = "auto",
+ ) -> Callable[..., torch.Tensor]:
++    if current_platform.is_musa():
++        from vllm_musa.model_executor.kernels.linear.bf16_gemv import (
++            musa_unquantized_gemm,
++        )
++
++        return musa_unquantized_gemm
+     if current_platform.is_rocm():
+         return rocm_unquantized_gemm
+     elif current_platform.is_cpu():

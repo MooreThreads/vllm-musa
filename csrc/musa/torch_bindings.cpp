@@ -21,6 +21,11 @@ TORCH_LIBRARY_EXPAND(CONCAT(TORCH_EXTENSION_NAME, _musa_ops), musa_ops) {
   musa_ops.impl("musa_fused_gemv", torch::kMUSA, &musa_fused_gemv);
 
   musa_ops.def(
+      "musa_bf16_gemv(Tensor! A, Tensor! B, Tensor! C, int rows_per_block=2,"
+      " int threads=512) -> ()");
+  musa_ops.impl("musa_bf16_gemv", torch::kMUSA, &musa_bf16_gemv);
+
+  musa_ops.def(
       "musa_fused_add_rms_norm(Tensor! input, Tensor! residual, Tensor weight, "
       "float eps, int block_x=0) -> ()");
   musa_ops.impl("musa_fused_add_rms_norm", torch::kMUSA,

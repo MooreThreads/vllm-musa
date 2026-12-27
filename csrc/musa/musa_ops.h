@@ -35,6 +35,13 @@ void musa_fused_gemv(
     const c10::optional<torch::Tensor> &gamma,
     double eps);
 
+void musa_bf16_gemv(
+    torch::Tensor &A,
+    torch::Tensor &B,
+    torch::Tensor &C,
+    int64_t rows_per_block,
+    int64_t threads);
+
 void musa_fused_add_rms_norm(
     torch::Tensor &input,
     torch::Tensor &residual,

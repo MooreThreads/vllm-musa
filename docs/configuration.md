@@ -17,6 +17,7 @@ Optional runtime variables:
 | Variable | Purpose |
 |---|---|
 | `VLLM_MUSA_CUSTOM_OP_USE_NATIVE` | Select the native custom-op path (default: false; vLLM-MUSA may force it on for quantized PIECEWISE graphs) |
+| `VLLM_MUSA_DENSE_BF16_GEMV` | Enable the dense BF16 M=1 GEMV fast path for the tuned Qwen3-8B decode linear shapes `(6144, 4096)`, `(4096, 4096)`, and `(4096, 12288)` (default: enabled; set `0` to fall back to muDNN) |
 | `VLLM_USE_V2_MODEL_RUNNER` | Force Model Runner V2 (`1`) or V1 (`0`) |
 | `VLLM_MUSA_WORKER_TERMINATION_TIMEOUT_S` | Set the V1 worker shutdown timeout (default: 4 seconds) |
 | `VLLM_USE_DEEP_GEMM` | Enable DeepGEMM where supported |
