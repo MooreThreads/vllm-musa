@@ -1689,7 +1689,8 @@ def _musa_fill_exact_sparse_indexer_indices(
         _reserve_row_shard_exchange_transient(topk_indices_buffer, hidden_states.device)
         return topk_indices_buffer
 
-    metadata = attn_metadata.get(_resolve_layer_name(k_cache_prefix))
+    layer_name = _resolve_layer_name(k_cache_prefix)
+    metadata = attn_metadata.get(layer_name)
     if not isinstance(metadata, DeepseekV32IndexerMetadata):
         return topk_indices_buffer
 
@@ -1704,6 +1705,8 @@ def _musa_fill_exact_sparse_indexer_indices(
             metadata.prefill, metadata.num_decode_tokens
         )
         indices = metadata.prefill.shardq_gather_indices
+        # Reference: AMD's rocm_aiter_sparse_attn_indexer in
+        # vllm/v1/attention/ops/rocm_aiter_mla_sparse.py (vLLM #70007).
         # V4 may already project only local rows; GLM still passes full Q.
         if indices is not None and q_quant.shape[0] != indices.shape[0]:
             q_quant = (
@@ -1780,9 +1783,14 @@ def _musa_fill_exact_sparse_indexer_indices(
             and getattr(metadata.prefill, "shardq_split", None) is not None
             and mode is ExactIndexerMaterializationMode.DEEPSEEK_V4
         ):
-            from vllm_musa.v1.attention.ops.shardq import exchange_shardq_topk
+            from vllm.v1.attention.ops.rocm_aiter_mla_sparse import exchange_shardq_topk
 
-            exchange_shardq_topk(metadata.prefill, topk_indices_buffer, topk_tokens)
+            exchange_shardq_topk(
+                layer_name,
+                metadata.prefill,
+                topk_indices_buffer,
+                topk_tokens,
+            )
 
     if (
         metadata.num_decodes > 0
