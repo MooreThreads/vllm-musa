@@ -1279,9 +1279,6 @@ def test_v4_indexer_enables_shardq_on_both_query_and_cache(disabled_by):
         init(attn, SimpleNamespace(scheduler_config=SimpleNamespace(max_num_seqs=8)))
     assert indexer.shardq_compact_query is (disabled_by is None)
     assert getattr(indexer.k_cache, "use_shardq", False) is (disabled_by is None)
-    assert getattr(indexer.k_cache, "gather_shardq_topk", False) is (
-        disabled_by is None
-    )
 
 
 @pytest.mark.parametrize(
@@ -1395,13 +1392,12 @@ def test_v4_long_prefill_does_not_repartition_shardq(sharded, expected_rows):
 
 
 @pytest.mark.parametrize("compact", [True, False])
-def test_v4_indexer_uses_upstream_shardq_exchange(compact, monkeypatch):
-    from types import ModuleType
-
+def test_v4_indexer_restores_topk_in_token_order(compact, monkeypatch):
     import numpy as np
     from vllm.v1.attention.ops.shardq import ShardQSplit
 
     from vllm_musa.optimization_contract.policy import ExactIndexerMaterializationMode
+    from vllm_musa.v1.attention.ops import shardq
 
     split = ShardQSplit(1, np.array([0, 3, 4, 1, 2]), np.array([3, 2]))
     rows = torch.tensor([0, 1, 4, 5])
@@ -1419,10 +1415,16 @@ def test_v4_indexer_uses_upstream_shardq_exchange(compact, monkeypatch):
     )
     ctx = SimpleNamespace(attn_metadata={"k": meta})
     expected = torch.arange(12, dtype=torch.int32).reshape(6, 2)
-    exchange = Mock()
-    upstream = ModuleType("vllm.v1.attention.ops.rocm_aiter_mla_sparse")
-    upstream.exchange_shardq_topk = exchange
-    monkeypatch.setitem(sys.modules, upstream.__name__, upstream)
+
+    def gather(local, dim, sizes):
+        assert sizes == [3, 2] and torch.equal(local, expected[rows[1:]])
+        return torch.cat((local, expected[2:4]), dim=dim)
+
+    monkeypatch.setattr(
+        shardq,
+        "get_tp_group",
+        lambda: SimpleNamespace(rank_in_group=0, all_gatherv=gather),
+    )
 
     def score(q, pages, weights, chunk, out, *args, **kw):
         assert torch.equal(q, weights)
@@ -1458,5 +1460,5 @@ def test_v4_indexer_uses_upstream_shardq_exchange(compact, monkeypatch):
         False,
         ExactIndexerMaterializationMode.DEEPSEEK_V4,
     )
-    exchange.assert_called_once_with("k", prefill, out, 2)
-    assert prefill.shardq_rows is None
+    assert (out[0] == -1).all()
+    assert torch.equal(out[1:], expected[1:])
