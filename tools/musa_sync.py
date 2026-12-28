@@ -2380,7 +2380,10 @@ def cmd_sync_files(args) -> int:
             print("=== musa_sync sync-files: FAIL (clone) ===")
             return 1
         # Overlay uncommitted/untracked working-tree files from WORKDIR onto snap.
-        status_lines = _git(WORKDIR, "status", "--porcelain", "-z").stdout.split("\0")
+        # A collapsed "?? dir/" entry would skip its files before the clean.
+        status_lines = _git(
+            WORKDIR, "status", "--porcelain", "-z", "--untracked-files=all"
+        ).stdout.split("\0")
         idx = 0
         while idx < len(status_lines):
             entry = status_lines[idx]
@@ -2410,7 +2413,11 @@ def cmd_sync_files(args) -> int:
             ).stdout.splitlines()
             if f.strip() and not _is_build_generated_noise(f.strip())
         ]
-        musa_files = [f for f in diff_files if f not in upstream_files]
+        # A backport can layer on an existing MUSA patch (e.g. IndexCache).
+        # Replay that patch at its original tier, even if the net diff is empty.
+        # The residual check below still rejects local edits to shared paths.
+        shared = existing_musa_targets & upstream_files
+        musa_files = (set(diff_files) - upstream_files) | shared
         ordered = sorted(
             musa_files,
             key=lambda f: (
@@ -2423,6 +2430,15 @@ def cmd_sync_files(args) -> int:
         _run_git(snap, "clean", "--quiet", "-fdx")
         for f in ordered:
             series_rel = manifest.musa_series_path_for_file(f)
+            if f in shared:
+                patch = SERIES_DIR / series_rel
+                result = _run_git(snap, "am", "-3", "--keep-non-patch", str(patch))
+                if result.returncode:
+                    error = _git_first_error(result)
+                    print(f"ERROR: failed replaying {series_rel}: {error}")
+                    print("=== musa_sync sync-files: FAIL (replay) ===")
+                    return 1
+                continue
             in_target = _git(snap, "cat-file", "-e", f"{tree_sha}:{f}").returncode == 0
             if in_target:
                 _run_git(snap, "checkout", tree_sha, "--", f)
