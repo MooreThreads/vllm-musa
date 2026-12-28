@@ -275,7 +275,7 @@ class MUSAFlashMLASparseImpl(_core_sparse.FlashMLASparseImpl):
             padded = (
                 heads
                 if self.need_to_return_lse_for_decode
-                else self.fp8_decode_padded_heads
+                else self._compute_fp8_decode_padded_heads(heads)
             )
             q = pack_query(nope, rope, padded)
             out, lse = super().forward_mqa(q, kv_c_and_k_pe_cache, attn_metadata, layer)

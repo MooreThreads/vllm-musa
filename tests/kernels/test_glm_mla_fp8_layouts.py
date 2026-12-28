@@ -74,13 +74,14 @@ def test_mla_projection_reload_and_v_up(torch, monkeypatch, packed):
     assert torch.equal(outputs[0, 1:-1], (reference + 1).flatten(1))
 
 
-@pytest.mark.parametrize("rows,heads", [(1, 8), (7, 32), (16, 64)])
-def test_query_pack_and_mixed_fallback(torch, rows, heads):
+@pytest.mark.parametrize(
+    "rows,heads,padded_heads", [(1, 8, 64), (7, 32, 64), (16, 64, 64), (3, 96, 128)]
+)
+def test_query_pack_and_mixed_fallback(torch, rows, heads, padded_heads):
     from vllm_musa.v1.attention.backends.mla import flashmla_sparse as sparse
 
     class Probe(sparse.MUSAFlashMLASparseImpl):
         need_to_return_lse_for_decode = False
-        fp8_decode_padded_heads = 64
 
     impl = object.__new__(Probe)
     impl.pack_decode_query = True
@@ -89,7 +90,7 @@ def test_query_pack_and_mixed_fallback(torch, rows, heads):
     nope = torch.randn(heads, rows, 512, **opts).transpose(0, 1)
     rope = torch.randn(rows, heads, 256, **opts)[:, :, 192:]
     pair = (nope, rope)
-    expected = torch.zeros(rows, 64, 576, **opts)
+    expected = torch.zeros(rows, padded_heads, 576, **opts)
     expected[:, :heads].copy_(torch.cat(pair, dim=-1))
     with patch.object(
         sparse._core_sparse.FlashMLASparseImpl,

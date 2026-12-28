@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/attention/backends/mla/indexer.py
 
 Musa-Series: 01-components/vllm/v1/attention/backends/mla/indexer.py.patch
 ---
- vllm/v1/attention/backends/mla/indexer.py | 177 ++++++++++++++++++++--
- 1 file changed, 165 insertions(+), 12 deletions(-)
+ vllm/v1/attention/backends/mla/indexer.py | 179 ++++++++++++++++++++--
+ 1 file changed, 167 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/v1/attention/backends/mla/indexer.py b/vllm/v1/attention/backends/mla/indexer.py
-index 3c1a40d627..503a578c73 100644
+index 3c1a40d627..360ca6b727 100644
 --- a/vllm/v1/attention/backends/mla/indexer.py
 +++ b/vllm/v1/attention/backends/mla/indexer.py
 @@ -1,13 +1,13 @@
@@ -241,7 +241,7 @@ index 3c1a40d627..503a578c73 100644
 +                        metadata = musa_deep_gemm.get_paged_mqa_logits_metadata(
 +                            meta_lens,
 +                            self.kv_cache_spec.num_states,
-+                            self.num_sms,
++                            self.scheduler_metadata_buffer.shape[0] - 1,
 +                        )
 +                        schedule_metadata = self.scheduler_metadata_buffer[
 +                            : metadata.shape[0]
@@ -257,7 +257,7 @@ index 3c1a40d627..503a578c73 100644
                  metadata = get_paged_mqa_logits_metadata(
                      seq_lens,
                      self.kv_cache_spec.num_states,
-@@ -1985,7 +2117,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+@@ -1985,7 +2117,30 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
              decode.seq_lens.view(-1).copy_(metadata.seq_lens)
          decode.decode_lens.fill_(1)
  
@@ -272,7 +272,9 @@ index 3c1a40d627..503a578c73 100644
 +                if meta_lens.dim() == 2 and meta_lens.shape[-1] == 1:
 +                    meta_lens = meta_lens.squeeze(-1)
 +                schedule_metadata = musa_deep_gemm.get_paged_mqa_logits_metadata(
-+                    meta_lens, self.kv_cache_spec.num_states, self.num_sms
++                    meta_lens,
++                    self.kv_cache_spec.num_states,
++                    decode.schedule_metadata.shape[0] - 1,
 +                )
 +                if schedule_metadata.shape != decode.schedule_metadata.shape:
 +                    raise ValueError("Unexpected draft decode schedule shape")
