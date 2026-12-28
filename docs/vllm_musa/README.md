@@ -42,7 +42,7 @@ Key platform responsibilities:
   - `02-models/`: Model-specific adaptations (DeepSeek-V4/V4.1, GLM-5, Qwen3.5/3.6/Qwen4Exp, OCR/VLM models);
   - `99-upstream/`: Verbatim cherry-picks from upstream vLLM commits that predate `VLLM_COMMIT` in `third_party/PINS`.
 - **`patches/module-drift/` (Category 4a)** – Drift tripwire diffs against pristine upstream for modified OOT shadow modules (`flash_attn.py`, `mla/flashmla.py`, `mla/common.py`).
-- **`patches/*.patch.py` (Category 6)** – Explicit `def apply()` live-object patches invoked by `apply_object_patches()` during `register_out_of_tree()` (e.g., `torch._functorch.config`, `torch._inductor.config`, `vllm.compilation.*`, `vllm.distributed.parallel_state`, `vllm.v1.spec_decode.eagle`, `vllm._custom_ops`).
+- **`patches/*.patch.py` (Category 6)** – Explicit `def apply()` live-object patches invoked by `apply_object_patches()` during `register_out_of_tree()` (e.g., `torch._functorch.config`, `torch._inductor.config`, `vllm.compilation.*`, `vllm.distributed.parallel_state`, and `vllm._custom_ops`).
 
 ### `ir/` – MUSA IR Operator Lowerings
 

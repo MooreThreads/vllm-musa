@@ -248,7 +248,7 @@ def test_all_compat_adapters_are_wired_into_package_registrars() -> None:
         '("uniform_sample_counts", uniform_sample_counts)',
     )
     for entry in v1_expected_entries:
-        assert entry in v1_src, f"{entry} is not wired into register_v1_adapters()"
+        assert entry in v1_src, f"{entry} is not wired into register_mrv2_adapters()"
 
 
 def test_general_plugin_registrars_are_idempotent(

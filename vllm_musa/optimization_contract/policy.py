@@ -317,25 +317,6 @@ def deepseek_v4_mtp_car_graph_staging_plan(
     )
 
 
-def deepseek_v4_mtp_async_prefill_queue_fence_enabled(vllm_config: Any) -> bool:
-    """Return whether this execution contract needs the async queue fence."""
-    return prefers_feature(
-        vllm_config, OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-
-
-def deepseek_v4_mtp_prefill_step_requires_sync(scheduler_output: Any) -> bool:
-    """Return whether a scheduler step contains DSV4 prefill/context work."""
-
-    # New requests always contain context work. Cached requests expose the
-    # scheduler's explicit context-phase fact, which remains correct when
-    # structured output drops every speculative token from a pure decode step.
-    if getattr(scheduler_output, "scheduled_new_reqs", ()):
-        return True
-    cached_reqs = getattr(scheduler_output, "scheduled_cached_reqs", None)
-    return 0 in getattr(cached_reqs, "num_output_tokens", ())
-
-
 def model_has_routed_experts(model_config: Any | None) -> bool:
     """Return whether a lightweight model config has routed experts.
 
@@ -527,13 +508,6 @@ def should_use_native_quantized_piecewise_op(owner: Any) -> bool:
 def sparse_indexer_context_threshold(vllm_config: Any) -> int:
     """Return V2 sparse-indexer candidate context cutoff, or zero if unspecialized."""
     return deepseek_v41_indexer_context_threshold(vllm_config)
-
-
-def async_prefill_queue_fence_fn(vllm_config: Any):
-    """Return the step-sync predicate when async prefill queue fencing is required."""
-    if deepseek_v4_mtp_async_prefill_queue_fence_enabled(vllm_config):
-        return deepseek_v4_mtp_prefill_step_requires_sync
-    return False
 
 
 def extra_kv_cache_headroom_reserve_bytes(vllm_config: Any) -> int:

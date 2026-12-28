@@ -32,9 +32,6 @@ class OptimizationFeature(str, Enum):
     DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM = (
         "deepseek_v4.tp8_mtp_sparse_prefill_headroom"
     )
-    DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE = (
-        "deepseek_v4.tp8_mtp_async_prefill_queue_fence"
-    )
     DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256 = (
         "deepseek_v4.tp8_fused_add_rmsnorm_block256"
     )
@@ -149,7 +146,6 @@ class ExecutionSignature:
     enable_expert_parallel: bool = False
     enable_eplb: bool = False
     enable_dbo: bool = False
-    v2_model_runner: bool = True
     prefill_context_parallel_size: int = 1
 
 

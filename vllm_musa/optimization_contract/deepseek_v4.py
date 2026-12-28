@@ -182,12 +182,6 @@ def resolve_deepseek_v4_contract(
                 OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM,
             }
         )
-        # The mixed-prefill queue fence exists in the V1 runner only; Model
-        # Runner V2 does not implement it, so the capability is scoped to V1.
-        if not execution.v2_model_runner:
-            supported.add(
-                OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-            )
         if execution.has_parallel_config:
             preferred.update(
                 {
@@ -200,10 +194,6 @@ def resolve_deepseek_v4_contract(
             preferred.add(
                 OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM
             )
-            if execution.async_scheduling and not execution.v2_model_runner:
-                preferred.add(
-                    OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-                )
         if _matches_tp8_mtp_car(execution):
             supported.add(OptimizationFeature.DEEPSEEK_V4_MTP_CAR_GRAPH_STAGING_ARENA)
             preferred.add(OptimizationFeature.DEEPSEEK_V4_MTP_CAR_GRAPH_STAGING_ARENA)

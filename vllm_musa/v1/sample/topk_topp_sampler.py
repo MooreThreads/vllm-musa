@@ -819,7 +819,7 @@ def can_use_qwen_legacy_gumbel(
     use_fp64_gumbel: bool,
     is_qwen_family: bool = False,
 ) -> bool:
-    """Gate MRV1 Qwen sampling to a batched stateless Gumbel handoff."""
+    """Gate legacy Qwen sampling to a batched stateless Gumbel handoff."""
     if (
         not is_qwen_family
         or not current_platform.is_musa()
@@ -913,7 +913,7 @@ def sample_qwen_legacy_gumbel(
     top_k: int | torch.Tensor | None,
     generator_state: tuple[list[int], list[int]],
 ) -> torch.Tensor:
-    """Batch MRV1 seeded rows and preserve one-call generator offsets."""
+    """Batch seeded rows and preserve one-call generator offsets."""
     logits = _apply_top_k_top_p(logits, top_k, None)
     return _sample_qwen_legacy_gumbel_filtered(logits, generators, generator_state)
 

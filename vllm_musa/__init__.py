@@ -147,12 +147,12 @@ def _register_ops() -> None:
 
 
 def _register_modules() -> None:
-    """Register v1 runtime adapters and the Qwen runner hooks."""
+    """Register Model Runner V2 adapters and the Qwen runner hooks."""
     import vllm_musa.distributed  # noqa: F401
     import vllm_musa.utils  # noqa: F401
     import vllm_musa.v1 as _v1
 
-    _v1.register_v1_adapters()
+    _v1.register_mrv2_adapters()
 
     # Installed by the general plugin rather than on import: vLLM imports
     # vllm_musa.v1 from inside a partially initialized model_runner.

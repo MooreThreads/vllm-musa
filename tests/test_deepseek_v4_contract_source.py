@@ -96,15 +96,11 @@ def test_mtp_sparse_prefill_fixes_are_bound_at_the_dsv4_owner() -> None:
     assert "async_prefill_queue_fence_fn" not in runner
     assert "torch.musa.synchronize()" not in runner
     contract = _source("vllm_musa/optimization_contract/deepseek_v4.py")
-    assert (
-        "if execution.async_scheduling and not execution.v2_model_runner:" in contract
-    )
+    assert "v2_model_runner" not in contract
     policy = _source("vllm_musa/optimization_contract/policy.py")
-    assert "deepseek_v4_mtp_prefill_step_requires_sync" in policy
+    assert "async_prefill_queue_fence_fn" not in policy
+    assert "deepseek_v4_mtp_async_prefill_queue_fence_enabled" not in policy
     assert "extra_kv_cache_headroom_reserve_bytes" in policy
-    assert "scheduled_spec_decode_tokens" not in policy
-    assert "scheduled_new_reqs" in policy
-    assert '0 in getattr(cached_reqs, "num_output_tokens", ())' in policy
 
 
 def test_fused_add_rmsnorm_argument_is_graph_static_and_env_override_wins() -> None:
