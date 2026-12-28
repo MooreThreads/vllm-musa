@@ -37,6 +37,7 @@ logger = init_logger(__name__)
 
 _GDN_DUAL_STREAM_TOKEN_THRESHOLD = 1024
 _GDN_INPUT_PROJECTION_STREAMS: dict[int, Any] = {}
+_MUSA_FUSED_PREFILL_CONV_WARMED: set[tuple[int, int, bool]] = set()
 
 
 def _mate_state_pool_zero_copy(state: torch.Tensor) -> bool:
@@ -476,6 +477,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         attn_metadata_raw = forward_context.attn_metadata
 
         if attn_metadata_raw is None:
+            self._warmup_musa_fused_prefill_conv(mixed_qkv)
             self._warmup_prefill_kernels(mixed_qkv, 0)
             return None
 
@@ -483,6 +485,66 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         attn_metadata = attn_metadata_raw[self.prefix]
         assert isinstance(attn_metadata, GDNAttentionMetadata)
         return attn_metadata
+
+    def _warmup_musa_fused_prefill_conv(self, mixed_qkv: torch.Tensor) -> None:
+        """Compile the fused prefill conv before KV-cache memory is reserved."""
+        try:
+            from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
+                musa_tilelang_causal_conv1d_fn_l2norm,
+            )
+        except Exception:
+            return
+
+        if self.head_k_dim != 128:
+            return
+
+        weight = self.conv1d.weight.view(
+            self.conv1d.weight.size(0),
+            self.conv1d.weight.size(2),
+        )
+        dim = int(weight.shape[0])
+        qk_dim = 2 * (self.key_dim // self.tp_size)
+        silu = self.activation in ("silu", "swish")
+        key = (dim, qk_dim, silu)
+        if key in _MUSA_FUSED_PREFILL_CONV_WARMED:
+            return
+        _MUSA_FUSED_PREFILL_CONV_WARMED.add(key)
+
+        device = weight.device
+        x = torch.zeros((1, dim), dtype=weight.dtype, device=device)
+        conv_state = torch.zeros((1, dim, 3), dtype=weight.dtype, device=device)
+        cache_indices = torch.zeros((1,), dtype=torch.int32, device=device)
+        query_start_loc = torch.tensor([0, 1], dtype=torch.int32, device=device)
+        has_initial = torch.ones((1,), dtype=torch.bool, device=device)
+        try:
+            # Compile both runtime variants used by real prefill metadata.
+            for init in (None, has_initial):
+                result = musa_tilelang_causal_conv1d_fn_l2norm(
+                    x.transpose(0, 1),
+                    weight,
+                    self.conv1d.bias,
+                    conv_state,
+                    query_start_loc,
+                    cache_indices,
+                    has_initial_state=init,
+                    activation=self.activation,
+                    qk_l2norm_dim=qk_dim,
+                    qk_l2norm_head_dim=self.head_k_dim,
+                )
+                if result is None:
+                    return
+            _log_once(
+                "info",
+                "MUSA fused GDN prefill conv warmup active: dim=%d qk=%d",
+                dim,
+                qk_dim,
+            )
+        except Exception as exc:
+            _log_once(
+                "warning",
+                "MUSA fused GDN prefill conv warmup failed; falling back: %s",
+                exc,
+            )
 
     def _gdn_A_log_f32(self):
         # MUSA: cache the fp32 A_log so the captured decode does not re-cast a
@@ -681,6 +743,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         non_spec_query_start_loc: torch.Tensor,
         has_initial_state: torch.Tensor | None,
         out: torch.Tensor | None = None,
+        qk_already_l2normed: bool = False,
     ):
         try:
             # MUSA: feed mate no-copy strided q/k/v views (skip the qkv
@@ -713,7 +776,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 "scale": None,
                 "output_final_state": True,
                 "cu_seqlens": cu_seqlens,
-                "use_qk_l2norm_in_kernel": True,
+                "use_qk_l2norm_in_kernel": not qk_already_l2normed,
                 "is_log_space": True,
             }
             if pool_direct:
@@ -771,6 +834,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         )
 
         causal_conv1d_kwargs = {}
+        causal_conv1d_fn_l2norm = None
         try:
             from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
                 musa_tilelang_causal_conv1d_fn as causal_conv1d_fn,
@@ -783,6 +847,17 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             )
         except Exception:
             pass  # MUSA: fall back to Triton causal_conv1d_fn on import failure
+
+        try:
+            from vllm_musa.jit_kernel.tilelang.causal_conv1d import (
+                musa_tilelang_causal_conv1d_fn_l2norm as causal_conv1d_fn_l2norm,
+            )
+        except Exception as exc:
+            _log_once(
+                "warning",
+                "MUSA fused GDN prefill conv import failed: %s",
+                exc,
+            )
 
         has_initial_state = attn_metadata.has_initial_state
         spec_query_start_loc = attn_metadata.spec_query_start_loc
@@ -841,18 +916,53 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             )
 
         assert mixed_qkv_non_spec is not None
-        mixed_qkv_non_spec = causal_conv1d_fn(
-            mixed_qkv_non_spec.transpose(0, 1),
-            conv_weights,
-            self.conv1d.bias,
-            activation=self.activation,
-            conv_states=conv_state,
-            has_initial_state=has_initial_state,
-            cache_indices=non_spec_state_indices_tensor,
-            query_start_loc=non_spec_query_start_loc,
-            metadata=attn_metadata,
-            **causal_conv1d_kwargs,
-        ).transpose(0, 1)
+        qk_already_l2normed = False
+        if causal_conv1d_fn_l2norm is not None and self.head_k_dim == 128:
+            qk_dim_per_rank = self.key_dim // self.tp_size
+            try:
+                fused_non_spec = causal_conv1d_fn_l2norm(
+                    mixed_qkv_non_spec.transpose(0, 1),
+                    conv_weights,
+                    self.conv1d.bias,
+                    conv_state,
+                    non_spec_query_start_loc,
+                    non_spec_state_indices_tensor,
+                    has_initial_state=has_initial_state,
+                    activation=self.activation,
+                    qk_l2norm_dim=2 * qk_dim_per_rank,
+                    qk_l2norm_head_dim=self.head_k_dim,
+                    metadata=attn_metadata,
+                )
+            except Exception as exc:
+                _log_once(
+                    "warning",
+                    "MUSA fused GDN prefill conv failed; falling back: %s",
+                    exc,
+                )
+                fused_non_spec = None
+            if fused_non_spec is not None:
+                mixed_qkv_non_spec = fused_non_spec.transpose(0, 1)
+                qk_already_l2normed = True
+                _log_once(
+                    "info",
+                    "MUSA fused GDN prefill conv active: dim=%d qk=%d",
+                    mixed_qkv_non_spec.shape[-1],
+                    2 * qk_dim_per_rank,
+                )
+
+        if not qk_already_l2normed:
+            mixed_qkv_non_spec = causal_conv1d_fn(
+                mixed_qkv_non_spec.transpose(0, 1),
+                conv_weights,
+                self.conv1d.bias,
+                activation=self.activation,
+                conv_states=conv_state,
+                has_initial_state=has_initial_state,
+                cache_indices=non_spec_state_indices_tensor,
+                query_start_loc=non_spec_query_start_loc,
+                metadata=attn_metadata,
+                **causal_conv1d_kwargs,
+            ).transpose(0, 1)
 
         query_spec, key_spec, value_spec = self.rearrange_mixed_qkv(mixed_qkv_spec)
 
@@ -899,6 +1009,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
             non_spec_query_start_loc,
             has_initial_state,
             out=mate_out,
+            qk_already_l2normed=qk_already_l2normed,
         )
         wrote_in_place = mate_out is not None and core_attn_out_non_spec is not None
         if core_attn_out_non_spec is None:
@@ -922,7 +1033,7 @@ class MusaQwenGatedDeltaNetAttention(QwenGatedDeltaNetAttention):
                 inplace_final_state=True,
                 cu_seqlens=non_spec_query_start_loc,
                 ssm_state_indices=non_spec_state_indices_tensor,
-                use_qk_l2norm_in_kernel=True,
+                use_qk_l2norm_in_kernel=not qk_already_l2normed,
             )
 
         if spec_sequence_masks is not None:

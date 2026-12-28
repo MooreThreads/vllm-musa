@@ -16,7 +16,12 @@ import vllm_musa.model_executor.layers.attention.mm_encoder_attention  # noqa: F
 import vllm_musa.model_executor.layers.fused_moe.unquantized_fused_moe_method  # noqa: F401
 import vllm_musa.model_executor.layers.layernorm  # noqa: F401
 import vllm_musa.model_executor.layers.linear  # noqa: E402,F401
-import vllm_musa.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn  # noqa: F401
+
+try:
+    import vllm_musa.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn  # noqa: F401
+except ModuleNotFoundError as exc:
+    if exc.name != "mate" and not (exc.name or "").startswith("mate."):
+        raise
 import vllm_musa.model_executor.layers.quantization.input_quant_fp8  # noqa: F401
 import vllm_musa.model_executor.layers.rotary_embedding.base  # noqa: F401
 

@@ -114,7 +114,7 @@ def test_probe_upstream(ms, tmp_path):
 
 def test_read_pin(ms):
     assert ms.read_pin("VLLM_TAG") == "v0.36.0"
-    assert ms.read_pin("VLLM_COMMIT") == "452a79aa358b36db10e29bd7b6698d81c4bba8c6"
+    assert ms.read_pin("VLLM_COMMIT") == "770a0d5eab903ce8c34f7fd24334cb190dabae94"
     assert ms.read_pin("DOES_NOT_EXIST", "fallback") == "fallback"
 
 

@@ -54,6 +54,8 @@ _MEASURED_TILES = {
     (5120, 288, True): (32, 512, 16),
     (5120, 288, False): (32, 512, 16),
     (25600, 6144, False): (32, 256, 4),
+    (256, 2560, True): (4, 512, 4),
+    (2560, 128, True): (8, 128, 4),
 }
 
 
@@ -91,6 +93,21 @@ def _rows_tile(n: int, k: int, rows: int) -> tuple[int, int, int, int] | None:
     return None
 
 
+def fp8_block_moe_gemv_measured(w1: torch.Tensor, w2: torch.Tensor) -> bool:
+    """Whether both routed projections have a measured decode tile."""
+    return (w1.shape[-2], w1.shape[-1], True) in _MEASURED_TILES and (
+        w2.shape[-2],
+        w2.shape[-1],
+        True,
+    ) in _MEASURED_TILES
+
+
+def fp8_block_moe_gemv_fuse_swiglu(w2: torch.Tensor, num_tokens: int) -> bool:
+    """Whether fusing SwiGLU into the down GEMV beats a separate activation."""
+    _, block_k, _ = _tile(w2.shape[-2], w2.shape[-1], True, num_tokens)
+    return num_tokens == 1 and block_k <= 128
+
+
 @triton.jit
 def _fp8_block_gemv_scaled_activation(
     a_ptr,
@@ -103,6 +120,7 @@ def _fp8_block_gemv_scaled_activation(
     stride_asm,
     QUANT_A: tl.constexpr,
     SWIGLU: tl.constexpr,
+    SWIGLU_CLAMP: tl.constexpr,
     SWIGLU_LIMIT: tl.constexpr,
     A_GROUP_K: tl.constexpr,
     B_GROUP_K: tl.constexpr,
@@ -117,14 +135,16 @@ def _fp8_block_gemv_scaled_activation(
     k_mask = k < K
     a = tl.load(a_ptr + a_row * stride_am + k, mask=k_mask, other=0.0).to(tl.float32)
     if SWIGLU:
-        # [gate | up] row: bf16(bf16(silu(min(gate, L))) * clamp(up, -L, L)), as
-        # silu_and_mul_with_clamp rounds it.
         up = tl.load(a_ptr + a_row * stride_am + K + k, mask=k_mask, other=0.0).to(
             tl.float32
         )
-        up = tl.minimum(tl.maximum(up, -SWIGLU_LIMIT), SWIGLU_LIMIT)
-        gate = tl.minimum(a, SWIGLU_LIMIT)
-        silu = (gate / (1.0 + tl.exp(-gate))).to(tl.bfloat16).to(tl.float32)
+        if SWIGLU_CLAMP:
+            up = tl.minimum(tl.maximum(up, -SWIGLU_LIMIT), SWIGLU_LIMIT)
+            gate = tl.minimum(a, SWIGLU_LIMIT)
+            silu = (gate / (1.0 + tl.exp(-gate))).to(tl.bfloat16).to(tl.float32)
+        else:
+            gate = a
+            silu = gate / (1.0 + tl.exp(-gate))
         a = (silu * up).to(tl.bfloat16).to(tl.float32)
     a = tl.reshape(a, (BLOCK_K // GROUP_K, GROUP_K))
     g_start = k0 + tl.arange(0, BLOCK_K // GROUP_K) * GROUP_K
@@ -161,6 +181,7 @@ def _fp8_block_gemv_dot(
     stride_asm,
     QUANT_A: tl.constexpr,
     SWIGLU: tl.constexpr,
+    SWIGLU_CLAMP: tl.constexpr,
     SWIGLU_LIMIT: tl.constexpr,
     A_GROUP_K: tl.constexpr,
     B_GROUP_K: tl.constexpr,
@@ -183,6 +204,7 @@ def _fp8_block_gemv_dot(
             stride_asm,
             QUANT_A,
             SWIGLU,
+            SWIGLU_CLAMP,
             SWIGLU_LIMIT,
             A_GROUP_K,
             B_GROUP_K,
@@ -215,6 +237,7 @@ def _fp8_block_gemv_rows_kernel(
     stride_cm,
     QUANT_A: tl.constexpr,
     SWIGLU: tl.constexpr,
+    SWIGLU_CLAMP: tl.constexpr,
     SWIGLU_LIMIT: tl.constexpr,
     GROUP_N: tl.constexpr,
     A_GROUP_K: tl.constexpr,
@@ -256,6 +279,7 @@ def _fp8_block_gemv_rows_kernel(
                 stride_asm,
                 QUANT_A,
                 SWIGLU,
+                SWIGLU_CLAMP,
                 SWIGLU_LIMIT,
                 A_GROUP_K,
                 B_GROUP_K,
@@ -296,10 +320,12 @@ def _fp8_block_gemv_kernel(
     A_ROWS_PER_TOKEN: tl.constexpr,
     QUANT_A: tl.constexpr,
     SWIGLU: tl.constexpr,
+    SWIGLU_CLAMP: tl.constexpr,
     SWIGLU_LIMIT: tl.constexpr,
     HAS_EXPERTS: tl.constexpr,
     MUL_ROUTED_WEIGHT: tl.constexpr,
     SUM_TOPK: tl.constexpr,
+    K_OUTER: tl.constexpr,
     SLOTS: tl.constexpr,
     GROUP_N: tl.constexpr,
     A_GROUP_K: tl.constexpr,
@@ -319,43 +345,88 @@ def _fp8_block_gemv_kernel(
     # BLOCK_N divides GROUP_N, so a program's rows share one weight-scale row.
     scale_row = (pid_n * BLOCK_N // GROUP_N).to(tl.int64)
     acc = tl.zeros((BLOCK_N,), tl.float32)
-    for slot in tl.static_range(SLOTS):
-        row = out_row * SLOTS + slot if SUM_TOPK else out_row
-        n_mask = out_mask
-        b_base = b_ptr
-        bs_base = b_scale_ptr
-        if HAS_EXPERTS:
-            expert = tl.load(expert_ids_ptr + row).to(tl.int64)
-            valid = (expert >= 0) & (expert < num_experts)
-            # Rows routed outside the local experts read nothing and add zeros.
-            n_mask = n_mask & valid
-            expert = tl.where(valid, expert, 0)
-            b_base += expert * stride_be
-            bs_base += expert * stride_bse
-        part = _fp8_block_gemv_dot(
-            a_ptr,
-            a_scale_ptr,
-            b_base + offs_n[:, None].to(tl.int64) * stride_bn,
-            bs_base + scale_row * stride_bsn,
-            row // A_ROWS_PER_TOKEN,
-            n_mask,
-            K,
-            stride_am,
-            stride_asm,
-            QUANT_A,
-            SWIGLU,
-            SWIGLU_LIMIT,
-            A_GROUP_K,
-            B_GROUP_K,
-            GROUP_K,
-            BLOCK_N,
-            BLOCK_K,
-            FP8_MAX,
-            QUANT_EPS,
-        )
-        if MUL_ROUTED_WEIGHT:
-            part = part * tl.load(routed_weights_ptr + row).to(tl.float32)
-        acc += part
+    if SUM_TOPK and K_OUTER:
+        for k0 in range(0, K, BLOCK_K):
+            tile_acc = tl.zeros((BLOCK_N, BLOCK_K), tl.float32)
+            for slot in tl.static_range(SLOTS):
+                row = out_row * SLOTS + slot
+                n_mask = out_mask
+                b_base = b_ptr
+                bs_base = b_scale_ptr
+                if HAS_EXPERTS:
+                    expert = tl.load(expert_ids_ptr + row).to(tl.int64)
+                    valid = (expert >= 0) & (expert < num_experts)
+                    n_mask = n_mask & valid
+                    expert = tl.where(valid, expert, 0)
+                    b_base += expert * stride_be
+                    bs_base += expert * stride_bse
+                a, k, k_mask = _fp8_block_gemv_scaled_activation(
+                    a_ptr,
+                    a_scale_ptr,
+                    bs_base + scale_row * stride_bsn,
+                    row // A_ROWS_PER_TOKEN,
+                    k0,
+                    K,
+                    stride_am,
+                    stride_asm,
+                    QUANT_A,
+                    SWIGLU,
+                    SWIGLU_CLAMP,
+                    SWIGLU_LIMIT,
+                    A_GROUP_K,
+                    B_GROUP_K,
+                    GROUP_K,
+                    BLOCK_K,
+                    FP8_MAX,
+                    QUANT_EPS,
+                )
+                if MUL_ROUTED_WEIGHT:
+                    a = a * tl.load(routed_weights_ptr + row).to(tl.float32)
+                b = tl.load(
+                    b_base + offs_n[:, None].to(tl.int64) * stride_bn + k[None, :],
+                    mask=n_mask[:, None] & k_mask[None, :],
+                    other=0.0,
+                )
+                tile_acc += b.to(tl.float32) * a[None, :]
+            acc += tl.sum(tile_acc, axis=1)
+    else:
+        for slot in tl.static_range(SLOTS):
+            row = out_row * SLOTS + slot if SUM_TOPK else out_row
+            n_mask = out_mask
+            b_base = b_ptr
+            bs_base = b_scale_ptr
+            if HAS_EXPERTS:
+                expert = tl.load(expert_ids_ptr + row).to(tl.int64)
+                valid = (expert >= 0) & (expert < num_experts)
+                n_mask = n_mask & valid
+                expert = tl.where(valid, expert, 0)
+                b_base += expert * stride_be
+                bs_base += expert * stride_bse
+            part = _fp8_block_gemv_dot(
+                a_ptr,
+                a_scale_ptr,
+                b_base + offs_n[:, None].to(tl.int64) * stride_bn,
+                bs_base + scale_row * stride_bsn,
+                row // A_ROWS_PER_TOKEN,
+                n_mask,
+                K,
+                stride_am,
+                stride_asm,
+                QUANT_A,
+                SWIGLU,
+                SWIGLU_CLAMP,
+                SWIGLU_LIMIT,
+                A_GROUP_K,
+                B_GROUP_K,
+                GROUP_K,
+                BLOCK_N,
+                BLOCK_K,
+                FP8_MAX,
+                QUANT_EPS,
+            )
+            if MUL_ROUTED_WEIGHT:
+                part = part * tl.load(routed_weights_ptr + row).to(tl.float32)
+            acc += part
     tl.store(
         c_ptr + out_row * stride_cm + offs_n,
         acc.to(c_ptr.dtype.element_ty),
@@ -438,7 +509,10 @@ def _launch(
     quant_group: int,
     sum_topk: int = 0,
     swiglu_limit: float | None = None,
+    fuse_swiglu: bool = False,
 ) -> torch.Tensor:
+    swiglu = swiglu_limit is not None or fuse_swiglu
+    swiglu_clamp = swiglu_limit is not None
     n, k = weight.shape[-2], weight.shape[-1]
     group_n, b_group_k = _weight_groups(weight, weight_scale)
     if a_scale is None:
@@ -469,7 +543,8 @@ def _launch(
             weight_scale.stride(-2),
             output.stride(0),
             QUANT_A=a_scale is None,
-            SWIGLU=swiglu_limit is not None,
+            SWIGLU=swiglu,
+            SWIGLU_CLAMP=swiglu_clamp,
             SWIGLU_LIMIT=float(swiglu_limit) if swiglu_limit is not None else 0.0,
             GROUP_N=group_n,
             A_GROUP_K=a_group_k,
@@ -505,11 +580,13 @@ def _launch(
         output.stride(0),
         A_ROWS_PER_TOKEN=a_rows_per_token,
         QUANT_A=a_scale is None,
-        SWIGLU=swiglu_limit is not None,
+        SWIGLU=swiglu,
+        SWIGLU_CLAMP=swiglu_clamp,
         SWIGLU_LIMIT=float(swiglu_limit) if swiglu_limit is not None else 0.0,
         HAS_EXPERTS=has_experts,
         MUL_ROUTED_WEIGHT=routed_weights is not None,
         SUM_TOPK=sum_topk > 0,
+        K_OUTER=sum_topk > 0 and block_k <= 128,
         SLOTS=max(1, sum_topk),
         GROUP_N=group_n,
         A_GROUP_K=a_group_k,
@@ -639,6 +716,7 @@ def fp8_block_moe_gemv(
     quant_group: int = 0,
     sum_topk: int = 0,
     swiglu_limit: float | None = None,
+    fuse_swiglu: bool = False,
 ) -> torch.Tensor:
     """Per routed row ``r``:
     ``output[r] = a[r // a_rows_per_token] @ weight[expert_ids[r]].T``.
@@ -648,8 +726,8 @@ def fp8_block_moe_gemv(
     ``a_scale``, ``a`` is a BF16 activation quantized in-kernel per
     ``quant_group`` elements. With ``sum_topk``, ``output[t]`` is the sum of the
     ``sum_topk`` consecutive routed rows of token ``t``, rounded once. With
-    ``swiglu_limit``, rows of ``a`` are ``[gate | up]`` and the GEMV input is their
-    clamped SwiGLU.
+    ``swiglu_limit`` or ``fuse_swiglu``, rows of ``a`` are ``[gate | up]`` and
+    the GEMV input is their SwiGLU, clamped when ``swiglu_limit`` is given.
     """
     return _launch(
         a,
@@ -664,4 +742,5 @@ def fp8_block_moe_gemv(
         quant_group,
         sum_topk,
         swiglu_limit,
+        fuse_swiglu,
     )

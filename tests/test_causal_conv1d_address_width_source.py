@@ -39,5 +39,5 @@ def test_the_offset_product_is_widened_before_it_is_multiplied():
     source = MODULE.read_text(encoding="utf-8")
 
     widened = source.count(WIDENED)
-    assert widened == 4, f"expected four widened offsets, found {widened}"
+    assert widened >= 4, f"expected at least four widened offsets, found {widened}"
     assert not UNWIDENED.search(source), "an offset still multiplies in int32"

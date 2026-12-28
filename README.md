@@ -22,9 +22,8 @@
 
 **vLLM**
 
-- [Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) — `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:qwen38-flash-next`
+- [Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) — `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:qwen4-35b-a3b-fp8`
 - [GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash) — `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:glm53-flash`
-- [Hy4-preview](https://huggingface.co/tencent/Hy4-preview) — `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:hy4-preview`
 - [DiffusionGemma-26B-A4B-it](https://huggingface.co/google/diffusiongemma-26B-A4B-it) — `registry.mthreads.com/mcconline/inference/vllm/vllm-openai:jev`
 
 **vLLM-Omni**
@@ -46,12 +45,11 @@ revision.
 vLLM-MUSA is the Moore Threads backend for [vLLM](https://github.com/vllm-project/vllm),
 providing an OpenAI-compatible inference and serving engine for MUSA GPUs.
 
-- Snapshot of `releases/v0.36.0` with the vLLM V1 engine and Model Runner V2.
+- Snapshot of upstream vLLM `v0.36.0` with the vLLM V1 engine and Model Runner V2.
 - Uses the pinned MUSA stack: PyTorch/torch_musa 2.13.0.post1 (MUSA 5.2.0),
   MATE 0.2.9 and its `0.2.9+musa` wrappers. See
   [requirements/musa_private.txt](requirements/musa_private.txt) for the MUSA wheels
   and [requirements/common.txt](requirements/common.txt) for torchada and mthreads-ml-py.
-  This branch remains an upgrade candidate.
 - MUSA-native attention, communication, custom ops, and compilation support.
 - Per-checkpoint recipes for Qwen, DeepSeek-V4-Flash, Nemotron-3.5, and
   DiffusionGemma on S5000.
@@ -109,10 +107,10 @@ page sources live in [`docs/cookbook/`](docs/cookbook/README.md).
 |---|---|---|---|
 | v0.36.0-dev | 2.13.x | V1 engine; Model Runner V2 | Development snapshot |
 
-Until the final v0.36.0 tag, `third_party/PINS` pins a specific commit from
-`releases/v0.36.0`, not a moving branch or an RC tag. This branch
-uses the MUSA PyTorch 2.13.x stack on CPython 3.12; promote it to a supported
-release only after build and model-smoke validation.
+`third_party/PINS` pins the immutable commit of the upstream vLLM `v0.36.0`
+release tag (`770a0d5eab`). This branch uses the MUSA PyTorch 2.13.x stack on
+CPython 3.12; promote it to a supported release only after build and
+model-smoke validation.
 
 ## Contributing
 

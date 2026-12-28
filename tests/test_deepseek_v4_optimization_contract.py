@@ -126,6 +126,8 @@ def test_exact_indexer_materialization_mode_uses_prefill_preference(parallel, ex
     "tp, dcp, pcp, enabled, hisparse, graph, expected",
     [
         (8, 1, 1, True, None, "FULL_DECODE_ONLY", True),
+        (2, 1, 1, True, None, "FULL_DECODE_ONLY", False),
+        (4, 1, 1, True, None, "FULL_DECODE_ONLY", False),
         (1, 1, 1, True, None, "NONE", False),
         (8, 2, 1, True, None, "NONE", False),
         (8, 1, 2, True, None, "NONE", False),
@@ -155,6 +157,7 @@ def test_flash_base_tp8_resolves_validated_profile() -> None:
     assert contract.prefers(
         OptimizationFeature.DEEPSEEK_V4_MATERIALIZED_PREFILL_INDEXER
     )
+    assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
     assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_TP8_FLASHMLA_SPARSE_PAGE256)
     assert contract.prefers(
         OptimizationFeature.DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256
@@ -177,6 +180,7 @@ def test_flash_base_tp4_is_supported_but_not_tp8_preferred() -> None:
         OptimizationFeature.DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256
     )
     assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER)
+    assert not contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
 
 
 def test_flash_base_multibatch_disables_tp8_single_seq_preferences() -> None:

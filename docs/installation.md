@@ -8,7 +8,7 @@ model-specific launch command, start with the [serving cookbook](cookbook/README
 - x86_64 Linux and CPython 3.12 (the pinned MUSA wheels target this
   interpreter/platform pair).
 - A Moore Threads GPU with a compatible MUSA driver and toolkit.
-- The `releases/v0.36.0` snapshot pinned in `third_party/PINS` and its matching PyTorch/MUSA wheels.
+- The upstream vLLM `v0.36.0` release pinned in `third_party/PINS` and its matching PyTorch/MUSA wheels.
 
 The MUSA build pins PyTorch and torch_musa `2.13.0.post1+musa5.2.0` in
 `requirements/musa_private.txt`. Do not substitute upstream CPU CI wheels.

@@ -1689,7 +1689,8 @@ def _musa_fill_exact_sparse_indexer_indices(
         _reserve_row_shard_exchange_transient(topk_indices_buffer, hidden_states.device)
         return topk_indices_buffer
 
-    metadata = attn_metadata.get(_resolve_layer_name(k_cache_prefix))
+    layer_name = _resolve_layer_name(k_cache_prefix)
+    metadata = attn_metadata.get(layer_name)
     if not isinstance(metadata, DeepseekV32IndexerMetadata):
         return topk_indices_buffer
 
@@ -1782,9 +1783,14 @@ def _musa_fill_exact_sparse_indexer_indices(
             and getattr(metadata.prefill, "shardq_split", None) is not None
             and mode is ExactIndexerMaterializationMode.DEEPSEEK_V4
         ):
-            from vllm_musa.v1.attention.ops.shardq import exchange_shardq_topk
+            from vllm.v1.attention.ops.rocm_aiter_mla_sparse import exchange_shardq_topk
 
-            exchange_shardq_topk(metadata.prefill, topk_indices_buffer, topk_tokens)
+            exchange_shardq_topk(
+                layer_name,
+                metadata.prefill,
+                topk_indices_buffer,
+                topk_tokens,
+            )
 
     if (
         metadata.num_decodes > 0

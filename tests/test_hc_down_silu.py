@@ -20,6 +20,20 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _merged_linear(weight: torch.Tensor):
+    from vllm.model_executor.layers.linear import MergedColumnParallelLinear
+
+    class DummyMergedColumnParallelLinear(MergedColumnParallelLinear):
+        def __init__(self, weight: torch.Tensor) -> None:
+            torch.nn.Module.__init__(self)
+            self.weight = weight
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return F.linear(x, self.weight)
+
+    return DummyMergedColumnParallelLinear(weight)
+
+
 def _reference(
     x: torch.Tensor,
     weight: torch.Tensor,
@@ -154,8 +168,9 @@ def test_gated_residual_uses_musa_fused_path() -> None:
         use_combine=True,
         _use_hc_down_silu=False,
         _use_musa_hc_down_silu=True,
-        input_mix_weight_down_block_inject=types.SimpleNamespace(weight=weight),
+        input_mix_weight_down_block_inject=_merged_linear(weight),
         lora_rank=rank,
+        hc_lowrank=rank,
         hc_count=hc,
         pad_size=12,
     )
@@ -164,3 +179,55 @@ def test_gated_residual_uses_musa_fused_path() -> None:
     expected_lora, expected_injection = _reference(x, weight, rank, hc)
     torch.testing.assert_close(lora, expected_lora, rtol=2e-2, atol=2e-2)
     torch.testing.assert_close(injection, expected_injection, rtol=2e-2, atol=2e-2)
+
+
+def test_gated_residual_skips_musa_fused_for_lora_wrapped_down(monkeypatch):
+    from vllm.models.qwen4_exp.nvidia import hyperconnection
+    from vllm.models.qwen4_exp.nvidia.hyperconnection import GatedResidual
+
+    class WrappedDown:
+        def __init__(self, weight: torch.Tensor) -> None:
+            self.weight = weight
+            self.calls = 0
+
+        def __call__(self, x: torch.Tensor) -> torch.Tensor:
+            self.calls += 1
+            return F.linear(x, self.weight)
+
+    num_tokens, k, rank, hc, pad = 1, 8, 4, 2, 2
+    x = torch.zeros((num_tokens, k), dtype=torch.float32)
+    weight = torch.zeros((rank + hc + pad, k), dtype=torch.float32)
+    down = WrappedDown(weight)
+    residual = types.SimpleNamespace(
+        use_combine=True,
+        _use_hc_down_silu=False,
+        _use_hc_down_silu_sm100=False,
+        _use_hc_down_silu_triton=False,
+        _use_musa_hc_down_silu=True,
+        input_mix_weight_down_block_inject=down,
+        lora_rank=rank,
+        hc_lowrank=rank,
+        hc_count=hc,
+        pad_size=pad,
+    )
+    monkeypatch.setattr(hyperconnection, "hc_silu", lambda value, _: value)
+    monkeypatch.setattr(
+        hyperconnection,
+        "_musa_supports_hc_down_silu",
+        lambda *args, **kwargs: pytest.fail(
+            "LoRA wrapper must not use the MUSA fused down path"
+        ),
+    )
+    monkeypatch.setattr(
+        hyperconnection,
+        "_musa_hc_down_silu",
+        lambda *args, **kwargs: pytest.fail(
+            "LoRA wrapper must not use the MUSA fused down path"
+        ),
+    )
+
+    lora, injection = GatedResidual._down_and_inject(residual, x)
+
+    assert down.calls == 1
+    assert lora.shape == (num_tokens, rank)
+    assert injection.shape == (num_tokens, hc)

@@ -71,6 +71,17 @@ struct DtypeInfo<__mt_fp8_e4m3> {
   static constexpr float MAX = 448;
 };
 
+__device__ __forceinline__ float4 clamp_fp8_float4(float4 value) {
+  constexpr float kMin = DtypeInfo<__mt_fp8_e4m3>::MIN;
+  constexpr float kMax = DtypeInfo<__mt_fp8_e4m3>::MAX;
+  return {
+      fminf(fmaxf(value.x, kMin), kMax),
+      fminf(fmaxf(value.y, kMin), kMax),
+      fminf(fmaxf(value.z, kMin), kMax),
+      fminf(fmaxf(value.w, kMin), kMax),
+  };
+}
+
 template <bool FUSE_SILU_AND_MUL>
 __device__ __forceinline__ int compute_input_group_start_offset(
     int expert_idx,
@@ -577,8 +588,8 @@ __global__ void per_token_group_quant_8bit_fp8_col_tiled_kernel(
   *reinterpret_cast<uint32_t*>(output_q + output_offset) = output_buf;
 }
 
-template <int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL>
-__device__ __forceinline__ void quantize_bf16_fp8_g128_group(
+template <int GROUP_SIZE, int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL>
+__device__ __forceinline__ void quantize_bf16_fp8_group(
     const __mt_bfloat16* __restrict__ input,
     __mt_fp8_e4m3* __restrict__ output_q,
     float* __restrict__ output_s,
@@ -586,7 +597,6 @@ __device__ __forceinline__ void quantize_bf16_fp8_g128_group(
     const int token_idx,
     const int hidden_dim_group_idx,
     const int fused_activation_type) {
-  constexpr int GROUP_SIZE = 128;
   constexpr int ELEMS_PER_THREAD = GROUP_SIZE / THREADS_PER_GROUP;
 
   const int hidden_size = hidden_dim_num_groups * GROUP_SIZE;
@@ -664,18 +674,18 @@ __device__ __forceinline__ void quantize_bf16_fp8_g128_group(
     float4 outputx4_2 = {values[8] * y_scale, values[9] * y_scale, values[10] * y_scale, values[11] * y_scale};
     float4 outputx4_3 = {values[12] * y_scale, values[13] * y_scale, values[14] * y_scale, values[15] * y_scale};
     auto output_u32 = reinterpret_cast<uint32_t*>(output_q + output_offset);
-    output_u32[0] = __musa_cvt_float4_to_fp8x4(outputx4_0, __MT_SATFINITE, __MT_E4M3);
-    output_u32[1] = __musa_cvt_float4_to_fp8x4(outputx4_1, __MT_SATFINITE, __MT_E4M3);
-    output_u32[2] = __musa_cvt_float4_to_fp8x4(outputx4_2, __MT_SATFINITE, __MT_E4M3);
-    output_u32[3] = __musa_cvt_float4_to_fp8x4(outputx4_3, __MT_SATFINITE, __MT_E4M3);
+    output_u32[0] = __musa_cvt_float4_to_fp8x4(clamp_fp8_float4(outputx4_0), __MT_SATFINITE, __MT_E4M3);
+    output_u32[1] = __musa_cvt_float4_to_fp8x4(clamp_fp8_float4(outputx4_1), __MT_SATFINITE, __MT_E4M3);
+    output_u32[2] = __musa_cvt_float4_to_fp8x4(clamp_fp8_float4(outputx4_2), __MT_SATFINITE, __MT_E4M3);
+    output_u32[3] = __musa_cvt_float4_to_fp8x4(clamp_fp8_float4(outputx4_3), __MT_SATFINITE, __MT_E4M3);
   } else {
     const float4 outputx4_0 = {values[0] * y_scale, values[1] * y_scale, values[2] * y_scale, values[3] * y_scale};
-    const uint32_t output0 = __musa_cvt_float4_to_fp8x4(outputx4_0, __MT_SATFINITE, __MT_E4M3);
+    const uint32_t output0 = __musa_cvt_float4_to_fp8x4(clamp_fp8_float4(outputx4_0), __MT_SATFINITE, __MT_E4M3);
     if constexpr (ELEMS_PER_THREAD == 8) {
       const float4 outputx4_1 = {values[4] * y_scale, values[5] * y_scale, values[6] * y_scale, values[7] * y_scale};
       const uint64_t output_buf =
           static_cast<uint64_t>(output0) |
-          (static_cast<uint64_t>(__musa_cvt_float4_to_fp8x4(outputx4_1, __MT_SATFINITE, __MT_E4M3)) << 32);
+          (static_cast<uint64_t>(__musa_cvt_float4_to_fp8x4(clamp_fp8_float4(outputx4_1), __MT_SATFINITE, __MT_E4M3)) << 32);
       st_global_b64_slc_new(reinterpret_cast<uint64_t*>(output_q + output_offset), output_buf);
     } else {
       *reinterpret_cast<uint32_t*>(output_q + output_offset) = output0;
@@ -694,7 +704,7 @@ __global__ void per_token_group_quant_8bit_bf16_fp8_g128_row_kernel(
   const int subwarps_per_block = blockDim.x / THREADS_PER_GROUP;
   const int token_idx = blockIdx.y;
   const int hidden_dim_group_idx = blockIdx.x * subwarps_per_block + subwarp_id;
-  quantize_bf16_fp8_g128_group<THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
+  quantize_bf16_fp8_group<128, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
       input, output_q, output_s, hidden_dim_num_groups, token_idx, hidden_dim_group_idx, fused_activation_type);
 }
 
@@ -716,7 +726,45 @@ __global__ void per_token_group_quant_8bit_bf16_fp8_g128_row_tiled_kernel(
     return;
   }
 
-  quantize_bf16_fp8_g128_group<THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
+  quantize_bf16_fp8_group<128, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
+      input, output_q, output_s, hidden_dim_num_groups, token_idx, hidden_dim_group_idx, fused_activation_type);
+}
+
+template <int GROUP_SIZE, int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL>
+__global__ void per_token_group_quant_8bit_bf16_fp8_small_row_kernel(
+    const __mt_bfloat16* __restrict__ input,
+    __mt_fp8_e4m3* __restrict__ output_q,
+    float* __restrict__ output_s,
+    const int hidden_dim_num_groups,
+    const int fused_activation_type) {
+  const int subwarp_id = threadIdx.x / THREADS_PER_GROUP;
+  const int subwarps_per_block = blockDim.x / THREADS_PER_GROUP;
+  const int token_idx = blockIdx.y;
+  const int hidden_dim_group_idx = blockIdx.x * subwarps_per_block + subwarp_id;
+  quantize_bf16_fp8_group<GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
+      input, output_q, output_s, hidden_dim_num_groups, token_idx, hidden_dim_group_idx, fused_activation_type);
+}
+
+template <int GROUP_SIZE, int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL,
+          int HIDDEN_GROUPS_PER_BLOCK, int TOKEN_GROUPS_PER_BLOCK>
+__global__ void per_token_group_quant_8bit_bf16_fp8_small_row_tiled_kernel(
+    const __mt_bfloat16* __restrict__ input,
+    __mt_fp8_e4m3* __restrict__ output_q,
+    float* __restrict__ output_s,
+    const int hidden_dim_num_groups,
+    const int num_tokens_per_expert,
+    const int fused_activation_type) {
+  const int subwarp_id = threadIdx.x / THREADS_PER_GROUP;
+  const int token_tile_idx = subwarp_id / HIDDEN_GROUPS_PER_BLOCK;
+  const int hidden_tile_idx = subwarp_id - token_tile_idx * HIDDEN_GROUPS_PER_BLOCK;
+
+  const int token_idx = blockIdx.y * TOKEN_GROUPS_PER_BLOCK + token_tile_idx;
+  const int hidden_dim_group_idx = blockIdx.x * HIDDEN_GROUPS_PER_BLOCK + hidden_tile_idx;
+  if (token_idx >= num_tokens_per_expert || hidden_dim_group_idx >= hidden_dim_num_groups) {
+    return;
+  }
+
+  quantize_bf16_fp8_group<GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
       input, output_q, output_s, hidden_dim_num_groups, token_idx, hidden_dim_group_idx, fused_activation_type);
 }
 
@@ -1001,6 +1049,158 @@ void dispatch_bf16_fp8_g128_row_kernel(
   }
   launch_bf16_fp8_g128_row_kernel<THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
       input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_activation_type, stream);
+}
+
+template <int GROUP_SIZE, int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL>
+void launch_bf16_fp8_small_row_kernel(
+    ffi::TensorView input,
+    ffi::TensorView output_q,
+    ffi::TensorView output_s,
+    int hidden_dim_num_groups,
+    int num_tokens_per_expert,
+    int fused_activation_type,
+    musaStream_t stream) {
+  const int subwarps_per_block = choose_subwarps_per_block(hidden_dim_num_groups);
+  dim3 grid(hidden_dim_num_groups / subwarps_per_block, num_tokens_per_expert);
+  dim3 block(subwarps_per_block * THREADS_PER_GROUP);
+  per_token_group_quant_8bit_bf16_fp8_small_row_kernel<
+      GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>
+      <<<grid, block, 0, stream>>>(
+          static_cast<__mt_bfloat16*>(input.data_ptr()),
+          static_cast<__mt_fp8_e4m3*>(output_q.data_ptr()),
+          static_cast<float*>(output_s.data_ptr()),
+          hidden_dim_num_groups,
+          fused_activation_type);
+}
+
+template <int GROUP_SIZE, int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL,
+          int HIDDEN_GROUPS_PER_BLOCK, int TOKEN_GROUPS_PER_BLOCK>
+void launch_bf16_fp8_small_row_tiled_kernel(
+    ffi::TensorView input,
+    ffi::TensorView output_q,
+    ffi::TensorView output_s,
+    int hidden_dim_num_groups,
+    int num_tokens_per_expert,
+    int fused_activation_type,
+    musaStream_t stream) {
+  dim3 grid(
+      (hidden_dim_num_groups + HIDDEN_GROUPS_PER_BLOCK - 1) / HIDDEN_GROUPS_PER_BLOCK,
+      (num_tokens_per_expert + TOKEN_GROUPS_PER_BLOCK - 1) / TOKEN_GROUPS_PER_BLOCK);
+  dim3 block(THREADS_PER_GROUP * HIDDEN_GROUPS_PER_BLOCK * TOKEN_GROUPS_PER_BLOCK);
+  per_token_group_quant_8bit_bf16_fp8_small_row_tiled_kernel<
+      GROUP_SIZE,
+      THREADS_PER_GROUP,
+      FUSE_SILU_AND_MUL,
+      HIDDEN_GROUPS_PER_BLOCK,
+      TOKEN_GROUPS_PER_BLOCK><<<grid, block, 0, stream>>>(
+          static_cast<__mt_bfloat16*>(input.data_ptr()),
+          static_cast<__mt_fp8_e4m3*>(output_q.data_ptr()),
+          static_cast<float*>(output_s.data_ptr()),
+          hidden_dim_num_groups,
+          num_tokens_per_expert,
+          fused_activation_type);
+}
+
+template <int GROUP_SIZE, int THREADS_PER_GROUP, bool FUSE_SILU_AND_MUL>
+bool try_launch_bf16_fp8_small_row_tiled_kernel(
+    ffi::TensorView input,
+    ffi::TensorView output_q,
+    ffi::TensorView output_s,
+    int hidden_dim_num_groups,
+    int num_tokens_per_expert,
+    int fused_activation_type,
+    musaStream_t stream) {
+  if (hidden_dim_num_groups > 32) {
+    return false;
+  }
+  if (num_tokens_per_expert < 16) {
+    if constexpr (FUSE_SILU_AND_MUL) {
+      return false;
+    }
+    if (num_tokens_per_expert < 8 || hidden_dim_num_groups < 2 || hidden_dim_num_groups > 8) {
+      return false;
+    }
+  }
+
+  if constexpr (FUSE_SILU_AND_MUL) {
+    // Small-group fused prefill (Qwen3.8 TP2/TP4): keep enough work per block
+    // without the 16-thread-per-group schedule used by the g128 kernel.
+    if (hidden_dim_num_groups <= 8) {
+      launch_bf16_fp8_small_row_tiled_kernel<
+          GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 8, 2>(
+          input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+          fused_activation_type, stream);
+    } else {
+      launch_bf16_fp8_small_row_tiled_kernel<
+          GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 16, 1>(
+          input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+          fused_activation_type, stream);
+    }
+    return true;
+  }
+
+  if (hidden_dim_num_groups <= 1) {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 1, 8>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  } else if (hidden_dim_num_groups <= 2) {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 2, 4>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  } else if (hidden_dim_num_groups <= 4) {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 4, 4>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  } else if (hidden_dim_num_groups <= 8) {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 8, 2>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  } else if (hidden_dim_num_groups <= 16) {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 16, 1>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  } else if (hidden_dim_num_groups % 4 == 0) {
+    return false;
+  } else if (hidden_dim_num_groups <= 24) {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 8, 2>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  } else {
+    launch_bf16_fp8_small_row_tiled_kernel<
+        GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL, 16, 1>(
+        input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+        fused_activation_type, stream);
+  }
+  return true;
+}
+
+template <int GROUP_SIZE, bool FUSE_SILU_AND_MUL>
+void dispatch_bf16_fp8_small_row_kernel(
+    ffi::TensorView input,
+    ffi::TensorView output_q,
+    ffi::TensorView output_s,
+    int hidden_dim_num_groups,
+    int num_tokens_per_expert,
+    int fused_activation_type,
+    musaStream_t stream) {
+  constexpr int THREADS_PER_GROUP = GROUP_SIZE / 8;
+  static_assert(THREADS_PER_GROUP == 4 || THREADS_PER_GROUP == 8,
+                "small bf16 fp8 quant expects group_size 32 or 64");
+  if (try_launch_bf16_fp8_small_row_tiled_kernel<
+          GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
+          input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+          fused_activation_type, stream)) {
+    return;
+  }
+  launch_bf16_fp8_small_row_kernel<GROUP_SIZE, THREADS_PER_GROUP, FUSE_SILU_AND_MUL>(
+      input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert,
+      fused_activation_type, stream);
 }
 
 template <int GROUP_SIZE, bool FUSE_SILU_AND_MUL>
@@ -1373,13 +1573,41 @@ void sgl_per_token_group_quant_8bit_v2(
     if (dtype_equal(output_q.dtype(), dl_int8)) {
       LAUNCH_KERNEL_OUTER(scalar_t, int8_t);
     } else if (dtype_equal(output_q.dtype(), dl_float8_e4m3fn)) {
-      if (group_size == 128 && !is_column_major && !scale_ue8m0 && !masked_layout) {
-        if (fuse_silu_and_mul) {
-          dispatch_bf16_fp8_g128_row_kernel<true>(
-              input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+      const bool fast_group =
+          group_size == 32 || group_size == 64 || group_size == 128;
+      const bool fast_layout =
+          !is_column_major && !scale_ue8m0 && !masked_layout &&
+          output_s.IsContiguous() &&
+          min_8bit == DtypeInfo<__mt_fp8_e4m3>::MIN &&
+          max_8bit == DtypeInfo<__mt_fp8_e4m3>::MAX &&
+          (reinterpret_cast<uintptr_t>(input.data_ptr()) % 16 == 0) &&
+          (reinterpret_cast<uintptr_t>(output_q.data_ptr()) % 8 == 0) &&
+          (!fuse_silu_and_mul || fused_act == kSiluActivation);
+      if (fast_group && fast_layout) {
+        if (group_size == 128) {
+          if (fuse_silu_and_mul) {
+            dispatch_bf16_fp8_g128_row_kernel<true>(
+                input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          } else {
+            dispatch_bf16_fp8_g128_row_kernel<false>(
+                input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          }
+        } else if (group_size == 64) {
+          if (fuse_silu_and_mul) {
+            dispatch_bf16_fp8_small_row_kernel<64, true>(
+                input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          } else {
+            dispatch_bf16_fp8_small_row_kernel<64, false>(
+                input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          }
         } else {
-          dispatch_bf16_fp8_g128_row_kernel<false>(
-              input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          if (fuse_silu_and_mul) {
+            dispatch_bf16_fp8_small_row_kernel<32, true>(
+                input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          } else {
+            dispatch_bf16_fp8_small_row_kernel<32, false>(
+                input, output_q, output_s, hidden_dim_num_groups, num_tokens_per_expert, fused_act, stream);
+          }
         }
       } else {
         LAUNCH_KERNEL_OUTER(scalar_t, __mt_fp8_e4m3);
