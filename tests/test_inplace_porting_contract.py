@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-repository contract checks for torchada's in-place source porter."""
 
+import importlib.util
 import re
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -109,6 +111,34 @@ def test_public_musa_dependencies_are_pinned():
         assert Version(pin.version) >= Version(minimum), package
 
 
+@pytest.mark.parametrize(
+    ("distribution", "module"), [("torchada", "torchada"), ("mthreads-ml-py", "pymtml")]
+)
+def test_public_dependency_verifier_checks_exact_installed_version(
+    monkeypatch, distribution, module
+):
+    spec = importlib.util.spec_from_file_location(
+        "verify_installed_dependencies",
+        ROOT / "docker/verify_installed_dependencies.py",
+    )
+    assert spec is not None and spec.loader is not None
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    # The other cohort entries include TileLang's pin from installed MATE metadata.
+    monkeypatch.setattr(verifier, "mate_pin", lambda _: "0.1.0")
+    pinned = verifier.requirement_prefix(distribution)
+    assert (distribution, module, pinned) in verifier.expected()
+    imported = []
+    monkeypatch.setattr(verifier.importlib, "import_module", imported.append)
+    monkeypatch.setattr(verifier, "version", lambda _: pinned)
+    verifier.check(distribution, module, pinned)
+    assert imported == [module]
+
+    monkeypatch.setattr(verifier, "version", lambda _: f"{pinned}+unexpected")
+    with pytest.raises(RuntimeError, match="expected exactly"):
+        verifier.check(distribution, module, pinned)
+
+
 def _dockerfile_run_commands(dockerfile: str) -> list[str]:
     """Dockerfile RUN commands with their line continuations joined."""
     commands: list[str] = []
@@ -132,12 +162,15 @@ def _dockerfile_run_commands(dockerfile: str) -> list[str]:
 def test_musa_image_caps_huggingface_hub():
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
     setup = (ROOT / "setup.py").read_text()
+    verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
     pinned = (ROOT / "requirements" / "common.txt").read_text()
     assert "huggingface_hub>=1.31.0,<2.0" in pinned, "the pin belongs in requirements/"
     assert "huggingface_hub>=1.31.0" not in dockerfile, (
         "no version belongs in the Dockerfile"
     )
     assert "verify_installed_dependencies.py" not in dockerfile
+    for module in ("transformers", "huggingface_hub"):
+        assert f'"{module}"' in verifier, module
 
     assert 'return _read_requirements("common.txt")' in setup
     assert "install_requires=_runtime_requirements()" in setup
@@ -161,13 +194,54 @@ def test_musa_image_runtime_dependency_contract():
     )
     assert "mcp>=2,<3" in runtime_requirements
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
+    verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
 
     assert "triton==3.2.0" in private_requirements
     _, _, expected = _declared_musa_stack()
     assert set(expected["private"]).issubset(private_requirements)
     assert "fastapi[standard]>=0.133.0,<0.137.0" in runtime_requirements
     assert "pycountry" in runtime_requirements
+    assert '"requirements/common.txt"' in verifier
     assert "verify_installed_dependencies.py" not in dockerfile
+    exact_import_gates = (
+        ("torchada", "torchada"),
+        ("mthreads-ml-py", "pymtml"),
+        ("torch", "torch"),
+        ("torch_musa", "torch_musa"),
+        ("torchvision", "torchvision"),
+        ("torchaudio", "torchaudio"),
+        ("deep_ep", "deep_ep"),
+    )
+    for dist_name, module_name in exact_import_gates:
+        gate = f'("{dist_name}", "{module_name}", requirement_prefix("{dist_name}"))'
+        assert gate in verifier
+
+    exact_version_gate = verifier.split("EXACT_VERSION_DISTS = frozenset(", 1)[1].split(
+        ")", 1
+    )[0]
+    for dist_name in (
+        "torchada",
+        "mthreads-ml-py",
+        "torch",
+        "torch_musa",
+        "torchvision",
+        "deep_ep",
+    ):
+        assert f'"{dist_name}"' in exact_version_gate, dist_name
+    torchada_gate = '("torchada", "torchada", requirement_prefix("torchada"))'
+    torch_gate = '("torch", "torch", requirement_prefix("torch"))'
+    assert torchada_gate in verifier
+    assert verifier.index(torchada_gate) < verifier.index(torch_gate)
+    import_statement = "importlib.import_module(module_name)"
+    version_statement = "installed = version(dist_name)"
+    assert import_statement in verifier
+    assert verifier.index(import_statement) < verifier.index(version_statement)
+    assert "if dist_name in EXACT_VERSION_DISTS and installed != pinned:" in verifier
+    assert "if dist_name not in EXACT_VERSION_DISTS and pinned:" in verifier
+    assert 'if pinned == "<2":' in verifier
+    assert '("triton", "triton", requirement_prefix("triton"))' in verifier
+    assert '("uvloop", "uvloop", "")' in verifier
+    assert '("pycountry", "pycountry", "")' in verifier
 
 
 def test_musa_image_matches_upstream_workspace_and_includes_pytest():
@@ -182,6 +256,8 @@ def test_musa_image_matches_upstream_workspace_and_includes_pytest():
     assert "/workspace/vllm-musa" not in dockerfile
     assert "pytest" in test_requirements
     assert "-r requirements/test.txt" in dockerfile
+    verifier = (ROOT / "docker" / "verify_installed_dependencies.py").read_text()
+    assert '("pytest", "pytest", "")' in verifier
 
 
 def test_musa_image_stage_and_optional_component_contract():
