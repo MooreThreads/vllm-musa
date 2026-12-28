@@ -23,7 +23,7 @@ MATE_029_COHORT = {
 }
 
 # tilelang-musa is not a direct pin: MATE requires it as a core dependency, so
-# the requirement file only asks for mate and the manual verifier reads the
+# the requirement file only asks for mate and the dependency verifier reads the
 # expected tilelang version back from that metadata instead of restating it.
 MATE_PIN = "mate==0.2.9"
 MATE_TILELANG_DIST = "tilelang_musa"
