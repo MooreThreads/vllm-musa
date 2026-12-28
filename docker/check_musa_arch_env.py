@@ -18,6 +18,10 @@ from __future__ import annotations
 import os
 import sys
 
+# Read toolkit metadata without loading torch_musa or the host MUSA driver.
+os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
+os.environ["TORCHADA_PLATFORM"] = "cpu"
+
 from torchada import arch as musa_arch
 
 REQUIRED = ("MTGPU_TARGET", "TORCH_MUSA_ARCH_LIST", "MATE_MUSA_ARCH_LIST")

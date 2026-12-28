@@ -23,8 +23,8 @@ MATE_029_COHORT = {
 }
 
 # tilelang-musa is not a direct pin: MATE requires it as a core dependency, so
-# the requirement file only asks for mate and the Dockerfile reads the expected
-# tilelang version back from that metadata instead of restating it.
+# the requirement file only asks for mate and the dependency verifier reads the
+# expected tilelang version back from that metadata instead of restating it.
 MATE_PIN = "mate==0.2.9"
 MATE_TILELANG_DIST = "tilelang_musa"
 MATE_TILELANG_MODULE = "tilelang"
@@ -66,9 +66,8 @@ def test_image_verifier_reads_every_version_from_the_requirements() -> None:
             f"{distribution} version must come from requirements/musa_private.txt"
         )
 
-    # The Dockerfile only runs the verifier, so cohort changes stay in one file.
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
     assert "exact_version_dists" not in dockerfile
 
 
