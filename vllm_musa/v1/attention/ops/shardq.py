@@ -31,8 +31,8 @@ def configure_indexer_shardq(
         indexer.k_cache.use_shardq = True
 
 
-# Reference: AMD's exchange_shardq_topk in
-# vllm/v1/attention/ops/rocm_aiter_mla_sparse.py (vLLM #65555).
+# Keep this exchange in vllm_musa so the MUSA indexer path does not depend on
+# the ROCm-owned helper module.
 def exchange_shardq_topk(
     prefill: "DeepseekV32IndexerPrefillMetadata",
     topk_buffer: torch.Tensor,

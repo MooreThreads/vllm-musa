@@ -1704,8 +1704,6 @@ def _musa_fill_exact_sparse_indexer_indices(
             metadata.prefill, metadata.num_decode_tokens
         )
         indices = metadata.prefill.shardq_gather_indices
-        # Reference: AMD's rocm_aiter_sparse_attn_indexer in
-        # vllm/v1/attention/ops/rocm_aiter_mla_sparse.py (vLLM #70007).
         # V4 may already project only local rows; GLM still passes full Q.
         if indices is not None and q_quant.shape[0] != indices.shape[0]:
             q_quant = (
