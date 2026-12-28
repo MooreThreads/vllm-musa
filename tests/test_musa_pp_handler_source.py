@@ -221,7 +221,9 @@ def _build_env(*, is_musa=True, world_size=2, rank=0, group_ranks=None, ev_fn=No
         cuda=NS(
             Event=object,
             current_stream=lambda d=None: NS(
-                wait_event=MagicMock(), synchronize=MagicMock()
+                wait_event=MagicMock(),
+                synchronize=MagicMock(),
+                record_event=MagicMock(side_effect=ev_fn),
             ),
             Stream=lambda d=None: NS(
                 wait_stream=MagicMock(), record_event=MagicMock(side_effect=ev_fn)
@@ -385,6 +387,8 @@ def test_pp3_packed_gloo_broadcast_spec_drafts_and_freed_masking(monkeypatch):
             _batch(np_s, num_draft_tokens=4),
         )
         sender.broadcast_drafts(_make_tensor([[101, 102], [201, 202]]))
+        sender.broadcast_stream.record_event.assert_called_once_with()
+        sender.main_stream.record_event.assert_called_once_with()
         assert receiver.get_prev_sampled_outputs() is None
         assert receiver.get_prev_sampled_outputs() is None
 

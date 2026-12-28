@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/pp_utils.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/gpu/pp_utils.py.patch
 ---
- vllm/v1/worker/gpu/pp_utils.py | 69 ++++++++++++++++++++++++++++++----
- 1 file changed, 61 insertions(+), 8 deletions(-)
+ vllm/v1/worker/gpu/pp_utils.py | 74 ++++++++++++++++++++++++++++++----
+ 1 file changed, 66 insertions(+), 8 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/pp_utils.py b/vllm/v1/worker/gpu/pp_utils.py
-index 4c1fa1048c..6777f510ee 100644
+index 4c1fa1048c..983d2be672 100644
 --- a/vllm/v1/worker/gpu/pp_utils.py
 +++ b/vllm/v1/worker/gpu/pp_utils.py
 @@ -17,6 +17,11 @@ from vllm.sequence import IntermediateTensors
@@ -117,8 +117,15 @@ index 4c1fa1048c..6777f510ee 100644
          return dict(
              sampled_tokens=slot.sampled_tokens,
              num_sampled=slot.num_sampled,
-@@ -388,7 +423,10 @@ class PPHandler:
+@@ -386,9 +421,17 @@ class PPHandler:
+         """Broadcast draft proposals so non-last ranks can embed real token ids."""
+         assert self.is_last_rank
          if self.sampled_tokens_broadcast:
++            if self._cpu_relay is not None and current_platform.is_musa():
++                # A side-stream wait can delay the draft D2H event until the
++                # next microbatch. Queue the copy on the stream producing drafts.
++                self._cpu_relay.broadcast_drafts(draft_tokens, self.main_stream)
++                return
              with torch.cuda.stream(self.broadcast_stream):
                  self.broadcast_stream.wait_stream(self.main_stream)
 -                self.broadcasts["drafts"].send({"drafts": draft_tokens})
@@ -129,7 +136,7 @@ index 4c1fa1048c..6777f510ee 100644
                  draft_tokens.record_stream(self.broadcast_stream)
  
      def receive(self, input_batch: InputBatch, recv_drafts: bool) -> bool:
-@@ -405,6 +443,11 @@ class PPHandler:
+@@ -405,6 +448,11 @@ class PPHandler:
          # Snapshot the per-slot generation counter so a later free of any of
          # these RequestStates request indices is detectable at consume time.
          gen_at_receive_np = self.req_idx_gen_np[input_batch.idx_mapping_np]
@@ -141,7 +148,7 @@ index 4c1fa1048c..6777f510ee 100644
  
          recv = DeferredRecv(
              input_batch.num_reqs,
-@@ -495,6 +538,16 @@ class PPHandler:
+@@ -495,6 +543,16 @@ class PPHandler:
              self.broadcast_stream.wait_stream(self.main_stream)
              # receive() allocates the same width on the other ranks.
              assert sampled_token_ids.shape[-1] == self._sample_len(input_batch)
