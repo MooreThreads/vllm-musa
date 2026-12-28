@@ -7,7 +7,6 @@ import queue
 import threading
 from collections import deque
 from collections.abc import Iterable
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -50,6 +49,7 @@ class _Buf:
     ):
         self._s, self._o, self.shape = flat, off, shape
         self.dtype, self.device, self.pin_memory = dtype, device, pin_memory
+        self.on_copy = None
 
     def numel(self):
         return self.shape[0] * (self.shape[1] if len(self.shape) == 2 else 1)
@@ -72,11 +72,15 @@ class _Buf:
         pass
 
     def reshape(self, _):
-        return _Buf(
+        out = _Buf(
             self._s, (self.numel(),), self.dtype, self.device, self.pin_memory, self._o
         )
+        out.on_copy = self.on_copy
+        return out
 
     def copy_(self, other, non_blocking=False):
+        if self.on_copy is not None:
+            self.on_copy(other, non_blocking)
         v = other._vals()
         self._s[self._o : self._o + len(v)] = v
         return self
@@ -97,16 +101,18 @@ class _Buf:
                 "int64",
                 self.device,
             )
-        return _Buf(
+        out = _Buf(
             self._s, tuple(args), self.dtype, self.device, self.pin_memory, self._o
         )
+        out.on_copy = self.on_copy
+        return out
 
     def __getitem__(self, idx):
         if isinstance(idx, slice):
             a, b, _ = idx.indices(self.shape[0])
             step = self.shape[1] if len(self.shape) == 2 else 1
             sh = (b - a, self.shape[1]) if len(self.shape) == 2 else (b - a,)
-            return _Buf(
+            out = _Buf(
                 self._s,
                 sh,
                 self.dtype,
@@ -114,17 +120,21 @@ class _Buf:
                 self.pin_memory,
                 self._o + a * step,
             )
+            out.on_copy = self.on_copy
+            return out
         rows = (
             [r for r, k in zip(self.data, idx.data) if k]
             if idx.dtype == "bool"
             else [self.data[i] for i in idx.data]
         )
-        return _Buf(
+        out = _Buf(
             [x for r in rows for x in r],
             (len(rows), len(rows[0])),
             self.dtype,
             self.device,
         )
+        out.on_copy = self.on_copy
+        return out
 
     def __setitem__(self, idx, val):
         c = self.shape[1]
@@ -188,12 +198,46 @@ def _build_env(*, is_musa=True, world_size=2, rank=0, group_ranks=None, ev_fn=No
         if pp_group.is_last_rank:
             wire.put(_Buf(list(t._vals()), t.shape, t.dtype, t.device))
 
+    stream_state = {"current": None}
+    copy_streams = []
+    event_streams = []
+
     def empty(*sh, dtype="int64", device="cpu", pin_memory=False):
         sh = sh[0] if len(sh) == 1 and isinstance(sh[0], tuple) else sh
         n = sh[0] * (sh[1] if len(sh) == 2 else 1)
-        return _Buf([0] * n, sh, dtype, device, pin_memory)
+        buf = _Buf([0] * n, sh, dtype, device, pin_memory)
+        if device == "cpu":
+            buf.on_copy = lambda *_: copy_streams.append(stream_state["current"])
+        return buf
 
     ev_fn = ev_fn or (lambda: NS(synchronize=MagicMock()))
+
+    def make_stream(name):
+        stream = NS(
+            name=name,
+            wait_event=MagicMock(),
+            wait_stream=MagicMock(),
+            synchronize=MagicMock(),
+        )
+        stream.record_event = MagicMock(
+            side_effect=lambda: (event_streams.append(stream), ev_fn())[1]
+        )
+        return stream
+
+    stream_state["current"] = make_stream("main")
+
+    class _StreamContext:
+        def __init__(self, target):
+            self.target = target
+
+        def __enter__(self):
+            self.prev = stream_state["current"]
+            stream_state["current"] = self.target
+            return self.target
+
+        def __exit__(self, *exc):
+            stream_state["current"] = self.prev
+
     torch_mod = NS(
         Tensor=object,
         device=object,
@@ -220,16 +264,12 @@ def _build_env(*, is_musa=True, world_size=2, rank=0, group_ranks=None, ev_fn=No
         ),
         cuda=NS(
             Event=object,
-            current_stream=lambda d=None: NS(
-                wait_event=MagicMock(),
-                synchronize=MagicMock(),
-                record_event=MagicMock(side_effect=ev_fn),
-            ),
-            Stream=lambda d=None: NS(
-                wait_stream=MagicMock(), record_event=MagicMock(side_effect=ev_fn)
-            ),
-            stream=lambda _: nullcontext(),
+            current_stream=lambda d=None: stream_state["current"],
+            Stream=lambda d=None: make_stream("stream"),
+            stream=_StreamContext,
             set_device=MagicMock(),
+            copy_streams=copy_streams,
+            event_streams=event_streams,
         ),
         distributed=NS(new_group=new_group, broadcast=MagicMock(side_effect=bcast)),
     )
@@ -386,7 +426,21 @@ def test_pp3_packed_gloo_broadcast_spec_drafts_and_freed_masking(monkeypatch):
             _make_tensor([0, 1], "int32"),
             _batch(np_s, num_draft_tokens=4),
         )
-        sender.broadcast_drafts(_make_tensor([[101, 102], [201, 202]]))
+        assert torch_s.cuda.copy_streams == [sender.broadcast_stream]
+        assert torch_s.cuda.event_streams == [sender.broadcast_stream]
+
+        # Pin the draft D2H copy and completion event to main_stream even when
+        # the caller's current stream differs.
+        with torch_s.cuda.stream(sender.broadcast_stream):
+            sender.broadcast_drafts(_make_tensor([[101, 102], [201, 202]]))
+        assert torch_s.cuda.copy_streams == [
+            sender.broadcast_stream,
+            sender.main_stream,
+        ]
+        assert torch_s.cuda.event_streams == [
+            sender.broadcast_stream,
+            sender.main_stream,
+        ]
         sender.broadcast_stream.record_event.assert_called_once_with()
         sender.main_stream.record_event.assert_called_once_with()
         assert receiver.get_prev_sampled_outputs() is None
