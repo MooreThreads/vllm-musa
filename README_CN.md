@@ -29,10 +29,10 @@
 **vLLM-Omni**
 
 - [FLUX.3-Image-Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:flux3`
-- [MAGI-2 Preview](https://huggingface.co/sand-ai/MAGI-2-preview) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2-preview`
+- [MAGI-2](https://huggingface.co/sand-ai/MAGI-2) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2`
 
-关于 MAGI-2 Preview 在 S5000 上的测量数据、各项 PR 的收益与复现步骤，请阅读
-[博客：MAGI-2 Preview on vLLM-Omni](https://vllm.ai/blog/2026-10-12-magi2-preview-musa)。
+参照 [MAGI-2 部署指南](docs/cookbook/magi-2/magi-2.md)，在八张 MTT S5000 上生成带音频的视频。
+有关 vLLM-Omni 的支持情况，请阅读 [MAGI-2 发布博客](https://vllm.ai/blog/2026-12-29-magi2-day0)。
 
 这些模型专用标签独立于当前分支维护；不建议在未核对确切镜像和模型版本的情况下用于生产。
 
