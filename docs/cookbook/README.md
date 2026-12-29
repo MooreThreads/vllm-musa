@@ -122,8 +122,8 @@ Text-to-image and image-editing recipes served through vLLM-Omni. See the
 | Qwen-Image-2.1-Turbo | BF16 | 8 | 1x S5000, TP1 | [Open recipe](qwen-image/qwen-image-2.1-turbo-bf16.md) |
 | Qwen-Image-2.1-Turbo | FP8 | 8 | 1x S5000, TP1 | [Open recipe](qwen-image/qwen-image-2.1-turbo-fp8.md) |
 
-These differ from every other recipe here: the server takes `--omni`, one
-instance answers both text-to-image (`/v1/images/generations`) and image-editing
+The Qwen-Image server takes `--omni`. One instance answers both
+text-to-image (`/v1/images/generations`) and image-editing
 (`/v1/images/edits` or multimodal `/v1/chat/completions`) requests, and the
 image is built rather than pulled as a `vllm-openai` tag. All four run in the
 same image, built once from a vLLM-MUSA base image:
@@ -140,6 +140,15 @@ four recipes serve with `--vae-fast-path channels_last` and leave
 `--vae-encode-fast-path` at its default `lossless`; see the
 [reference BF16 recipe](qwen-image/qwen-image-2.1-bf16.md#configuration-notes)
 for the VAE fast-path and image-editing options.
+
+## MAGI-2
+
+| Model | Precision | Steps | Hardware | Recipe |
+|---|---|---|---|---|
+| MAGI-2 | BF16, W8A8 FP8 | 16 | 8x S5000, TP1, Ulysses 8 | [Open recipe](magi-2/magi-2.md) |
+
+Use `/v1/videos` to generate a video with stereo audio. The recipe also
+covers W4A16 with the [prebuilt image](magi-2/magi-2.md#prebuilt-image).
 
 ## Verify a server
 

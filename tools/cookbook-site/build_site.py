@@ -89,6 +89,7 @@ VENDOR_LABELS = {
     "kimi": "Kimi",
     "ocr": "OCR",
     "diffusiongemma": "DiffusionGemma",
+    "magi-2": "MAGI-2",
 }
 
 VENDOR_BLURB = {
