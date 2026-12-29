@@ -21,8 +21,7 @@ def test_uniform_decode_selector_requires_identity_indices() -> None:
     contract = CONTRACT.read_text()
 
     assert "current_platform.is_musa()" in source
-    assert "not execution.has_speculative_config" in contract
-    assert "not execution.is_pooling_model" in contract
+    assert "OptimizationFeature.QWEN_UNIFORM_DECODE_VIEWS" in contract
     for architecture in (
         "Qwen2ForCausalLM",
         "Qwen2MoeForCausalLM",
