@@ -168,7 +168,7 @@ def test_musa_image_uses_upstream_huggingface_hub_floor():
     assert not re.search(r"huggingface[-_]hub\s*[<>=]", dockerfile), (
         "no version belongs in the Dockerfile"
     )
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
     for module in ("transformers", "huggingface_hub"):
         assert f'"{module}"' in verifier, module
 
@@ -204,7 +204,7 @@ def test_musa_image_runtime_dependency_contract():
     assert "fastapi[standard]>=0.133.0,<0.137.0" in runtime_requirements
     assert "pycountry" in runtime_requirements
     assert '"requirements/common.txt"' in verifier
-    assert "RUN python docker/verify_installed_dependencies.py" in dockerfile
+    assert "verify_installed_dependencies.py" not in dockerfile
     exact_import_gates = (
         ("torchada", "torchada"),
         ("mthreads-ml-py", "pymtml"),
@@ -265,6 +265,8 @@ def test_musa_image_matches_upstream_workspace_and_includes_pytest():
 def test_musa_image_stage_and_optional_component_contract():
     dockerfile = (ROOT / "docker" / "musa.Dockerfile").read_text()
     build_script = (ROOT / "docker" / "build_image.sh").read_text()
+    musa_pkg_defs = dockerfile.split("musa_pkg_defs=(", 1)[1].split("\n    )", 1)[0]
+    assert "libmthreads-compute" not in musa_pkg_defs
 
     stage_markers = (
         "FROM apt_base AS devel",
@@ -314,8 +316,8 @@ def test_musa_image_stage_and_optional_component_contract():
     assert '--index-url "${PYPI_INDEX_URL}"' in mooncake_stage
     assert "--only-binary=:all:" in mooncake_stage
     assert 'version("mooncake-transfer-engine-musa")' in mooncake_stage
-    assert "from mooncake.engine import TransferEngine" in mooncake_stage
-    assert "from mooncake.store import MooncakeDistributedStore" in mooncake_stage
+    assert "from mooncake.engine import TransferEngine" not in mooncake_stage
+    assert "from mooncake.store import MooncakeDistributedStore" not in mooncake_stage
     for source_build_token in (
         "MOONCAKE_REPO",
         "MOONCAKE_COMMIT",
@@ -496,10 +498,19 @@ def test_setup_activates_torchada_without_installing_dependencies():
     assert "ensure_torchada_installed" not in setup
     torch_import = re.search(r"^(import torch\b|from torch\.)", setup, re.M)
     assert torch_import is not None
-    assert setup.index("import torchada") < torch_import.start()
-    assert setup.index("import torchada") < setup.index(
-        "from torch.utils.cpp_extension import"
-    )
+    torchada_import = setup.index("import torchada")
+    assert torchada_import < torch_import.start()
+    assert torchada_import < setup.index("from torch.utils.cpp_extension import")
+    cpu_gate = setup.index('os.environ["TORCHADA_PLATFORM"] = "cpu"')
+    musa_gate = setup.index('os.environ["TORCHADA_PLATFORM"] = "musa"')
+    cache_clear = setup.index("torchada.detect_platform.cache_clear()")
+    shim_install = setup.index('sys.modules["torch_musa"] = shim')
+    assert cpu_gate < torchada_import < musa_gate < shim_install < cache_clear
+    assert 'os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"' in setup
+    assert 'find_spec("torch_musa")' in setup
+    assert "_apply_musa_patches()" in setup
+    assert "CUDAExtension = _create_musa_extension" in setup
+    assert "BuildExtension = _get_build_extension_class()" in setup
 
 
 def test_archive_vllm_install_uses_upstream_version_override():
