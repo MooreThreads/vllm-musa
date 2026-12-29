@@ -1341,6 +1341,33 @@ def test_musa_long_prefill_row_shard_engages_via_builder() -> None:
     assert sum(sharded) == 4096 and min(sharded) >= 1
 
 
+@pytest.mark.parametrize("num_mps", [48, 56])
+def test_musa_decode_build_excludes_schedule_sentinel(num_mps: int) -> None:
+    build = _extract_vllm_node(
+        "v1/attention/backends/mla/indexer.py",
+        "build",
+        "DeepseekV32IndexerMetadataBuilder",
+    )
+    (call,) = (
+        node
+        for node in ast.walk(build)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_paged_mqa_logits_metadata"
+    )
+    builder = SimpleNamespace(
+        kv_cache_spec=SimpleNamespace(num_states=64),
+        scheduler_metadata_buffer=SimpleNamespace(shape=(num_mps + 1, 2)),
+    )
+    provider = Mock()
+    lens = object()
+    eval(
+        compile(ast.Expression(call), "indexer.py", "eval"),
+        {"self": builder, "musa_deep_gemm": provider, "meta_lens": lens},
+    )
+    provider.get_paged_mqa_logits_metadata.assert_called_once_with(lens, 64, num_mps)
+
+
 def test_update_draft_decode_metadata_refreshes_musa_schedule_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1408,10 +1435,9 @@ def test_update_draft_decode_metadata_refreshes_musa_schedule_metadata(
         arange_buffer=[0, 1, 2, 3, 4],
         compress_ratio=1,
         kv_cache_spec=SimpleNamespace(num_states=64),
-        num_sms=32,
     )
     namespace["update_draft_decode_metadata"](builder, metadata)
-    get_meta.assert_called_once_with(squeezed, 64, 32)
+    get_meta.assert_called_once_with(squeezed, 64, 8)
     schedule.copy_.assert_called_once_with(refreshed)
 
     get_meta.return_value = SimpleNamespace(shape=(1, 2))
