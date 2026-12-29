@@ -31,7 +31,7 @@
 - [FLUX.3-Image-Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:flux3`
 - [MAGI-2](https://huggingface.co/sand-ai/MAGI-2) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2`
 
-Follow the [MAGI-2 serving recipe](docs/cookbook/magi-2/magi-2.md) to generate a video with audio on eight MTT S5000 GPUs.
+Follow the [MAGI-2 serving recipe](https://moorethreads.github.io/vllm-musa/magi-2/magi-2.html) to generate a video with audio on eight MTT S5000 GPUs.
 For an overview of vLLM-Omni support, see the [MAGI-2 release post](https://vllm.ai/blog/2026-12-29-magi2-day0).
 
 These model-specific tags are maintained independently of the release line; we
