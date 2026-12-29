@@ -371,6 +371,8 @@ ARG MUSA_PIP_INDEX_URL
 COPY third_party/PINS /tmp/vllm-musa-pins/PINS
 COPY docker/build_mate_packages.py docker/install_mate_dependencies.py \
      build_utils/git_proxy.py /tmp/vllm-musa-mate-build/
+# tilelang-musa leaves ml-dtypes unpinned. Install its public dependencies under
+# the image's common constraints so it cannot pull numpy>=2 and break tvm_ffi.
 RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
     VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
@@ -404,7 +406,6 @@ RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
             -r /tmp/mate-tilelang-public-dependencies.txt; \
     fi && \
     PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
-        -c /tmp/vllm-runtime-requirements/requirements/common.txt \
         --only-binary=:all: \
         -r /tmp/mate-build-public-dependencies.txt && \
     python -m pip install --no-index --force-reinstall --no-deps --no-cache-dir /tmp/mate-wheels/*.whl
@@ -476,17 +477,6 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true \
     CARGO_NET_RETRY=10
 
 COPY docker/cargo-config.toml /root/.cargo/config.toml
-
-# Cargo fetches several git dependencies from github.com. Reuse the same
-# VLLM_MUSA_GIT_PROXY policy as the Python source fetch: unset/empty/truthy
-# uses the repository default mirror, an explicit value is used as the mirror
-# base, and 0/false/off/no/none/disabled keeps github.com direct.
-RUN proxy="$(python -c 'from build_utils.git_proxy import resolve_proxy; print(resolve_proxy())')" && \
-    if [ -n "$proxy" ]; then \
-        git config --global url."${proxy}https://github.com/".insteadOf "https://github.com/"; \
-    else \
-        echo "cargo git dependencies fetch from github.com directly"; \
-    fi
 
 RUN mkdir -p /tmp/vllm-rs-artifacts && \
     printf '%s\n' "${BUILD_VLLM_RS}" > /tmp/vllm-rs-artifacts/build-mode && \
