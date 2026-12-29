@@ -372,8 +372,11 @@ COPY docker/build_mate_packages.py docker/install_mate_dependencies.py \
      build_utils/git_proxy.py /tmp/vllm-musa-mate-build/
 # tilelang-musa leaves ml-dtypes unpinned. Install its public dependencies under
 # the image's common constraints so it cannot pull numpy>=2 and break tvm_ffi.
+# MATE's build backend imports tvm_ffi -> torch. Keep torch_musa from
+# autoloading without a host driver.
 RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
     VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
+    TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
         --pins /tmp/vllm-musa-pins/PINS \
         --requirements /tmp/mate-built-requirements.txt \
