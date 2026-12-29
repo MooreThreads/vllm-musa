@@ -1,13 +1,11 @@
 """QSA sparse-attention adapter for the installed MATE kernels.
 
-Maps vllm-musa's packed QSA selection buffer onto ``mate.qsa_sparse_attention``
-from the installed MATE package. The model hook decides whether a step uses
-MATE or the in-tree kernel; this adapter is only entered for the MATE path.
+Maps vllm-musa's QSA token-selection buffer onto
+``mate.qsa_sparse_attention`` from the installed MATE package. The model hook
+decides whether a step uses dense FA3 prefill or MATE.
 
-Three layout facts drive this module:
+Two layout facts drive this module:
 
-* The last column of the packed buffer is the per-row valid count, not a token
-  index, so it is stripped before the call.
 * MATE's gate contract is a per-head scalar while vllm-musa's gate is per-dim,
   so ``gate=None`` is passed and the caller applies the output gate afterwards.
 * vLLM keeps QSA K and V interleaved per page, so
@@ -45,7 +43,7 @@ def mate_qsa_attention_with_positions(
     query: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
-    packed_indices: torch.Tensor,
+    token_indices: torch.Tensor,
     block_table: torch.Tensor,
     token_to_req: torch.Tensor,
     seq_lens_k: torch.Tensor,
@@ -62,9 +60,6 @@ def mate_qsa_attention_with_positions(
     """
     qsa_sparse_attention = _load_qsa()
 
-    # The packed MUSA layout reserves the final column for a valid-entry count.
-    # MATE masks explicitly -1-padded entries, so strip the count before calling.
-    token_indices = packed_indices[:, :-1]
     if not token_indices.is_contiguous():
         token_indices = token_indices.contiguous()
     return qsa_sparse_attention(
@@ -89,7 +84,7 @@ def mate_qsa_attention(
     query: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
-    packed_indices: torch.Tensor,
+    token_indices: torch.Tensor,
     block_table: torch.Tensor,
     token_to_req: torch.Tensor,
     seq_lens_k: torch.Tensor,
@@ -102,7 +97,7 @@ def mate_qsa_attention(
         query,
         key_cache,
         value_cache,
-        packed_indices,
+        token_indices,
         block_table,
         token_to_req,
         seq_lens_k,
