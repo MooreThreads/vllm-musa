@@ -87,7 +87,7 @@ def version_matches(specifier: str, version: str | None) -> bool:
             "omni_compat: unparsable vllm version %r, applying the shim", version
         )
         return True
-    # Compare on the public segment so a local build tag (0.32.0+musa) keeps the
+    # Compare on the public segment so a local build tag (0.36.0+musa) keeps the
     # version identity of its release.
     return Version(parsed.public) in SpecifierSet(specifier)
 

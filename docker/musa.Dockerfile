@@ -475,6 +475,17 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true \
 
 COPY docker/cargo-config.toml /root/.cargo/config.toml
 
+# Cargo fetches several git dependencies from github.com. Reuse the same
+# VLLM_MUSA_GIT_PROXY policy as the Python source fetch: unset/empty/truthy
+# uses the repository default mirror, an explicit value is used as the mirror
+# base, and 0/false/off/no/none/disabled keeps github.com direct.
+RUN proxy="$(python -c 'from build_utils.git_proxy import resolve_proxy; print(resolve_proxy())')" && \
+    if [ -n "$proxy" ]; then \
+        git config --global url."${proxy}https://github.com/".insteadOf "https://github.com/"; \
+    else \
+        echo "cargo git dependencies fetch from github.com directly"; \
+    fi
+
 RUN mkdir -p /tmp/vllm-rs-artifacts && \
     printf '%s\n' "${BUILD_VLLM_RS}" > /tmp/vllm-rs-artifacts/build-mode && \
     if [[ "${BUILD_VLLM_RS}" == "1" ]]; then \
