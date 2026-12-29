@@ -9,7 +9,7 @@ monkey-patches.
 | Group | Entry point | Target | Responsibility |
 | --- | --- | --- | --- |
 | `vllm.platform_plugins` | `musa` | `vllm_musa:musa_platform_plugin` | Returns `vllm_musa.platform.MUSAPlatform` without side effects. |
-| `vllm.general_plugins` | `musa_out_of_tree` | `vllm_musa:register_out_of_tree` | Idempotent registration of cat-6 runtime patches, Inductor heuristics, OOT layers, model-executor/v1 adapters, and AOT-cache custom-op preloads. |
+| `vllm.general_plugins` | `musa_out_of_tree` | `vllm_musa:register_out_of_tree` | Idempotent registration of cat-6 runtime patches, Inductor heuristics, OOT layers, model-executor and runtime adapters, and AOT-cache custom-op preloads. |
 | `vllm.general_plugins` | `musa_attn_backends` | `vllm_musa:register_attn_backends` | Idempotent registration of MUSA attention backends via `vllm.v1.attention.backends.registry`. |
 
 vLLM automatically discovers all installed `vllm.platform_plugins` and
@@ -24,7 +24,7 @@ need to export `VLLM_PLUGINS`.
 | **OOT Layer / CustomOp** | `@<UpstreamLayer>.register_oot` | 1. Subclass the upstream layer under `vllm_musa/model_executor/layers/` with `@<Layer>.register_oot`.<br>2. Import it in Group 1 of `vllm_musa/model_executor/__init__.py`. |
 | **AOT / JIT Torch Custom Op** | `csrc/musa/torch_bindings.cpp` or `direct_register_custom_op(..., fake_impl=...)` | 1. AOT: add `.mu` source + binding in `csrc/musa/torch_bindings.cpp` + `setup.py` + wrapper in `vllm_musa/_custom_ops.py` (`vllm_musa._C` is loaded by `MUSAPlatformBase.import_kernels()`).<br>2. JIT: register with `direct_register_custom_op` and add the owning module to `vllm_musa/custom_op_modules.py` (enforced by `tests/test_custom_op_preload.py`). |
 | **Attention Backend** (including MATE FA / FlashInfer / FlashMLA adapters) | `register_backend(AttentionBackendEnum.<NAME>, class_path=...)` | 1. Implement the backend adapter under `vllm_musa/v1/attention/backends/`. Keep `mate` / `flash_attn_3` imports inside the adapter.<br>2. Register it in `register_attention_backends()` and `_get_backend_priorities()` in `vllm_musa/platform.py`. |
-| **Compatibility adapter** (only when upstream lacks an OOT hook) | Explicit idempotent `install_hooks()` | 1. Define an idempotent `install_hooks()` (no top-level attribute mutation at import time).<br>2. Call it from `vllm_musa/model_executor/__init__.py::register_model_executor_adapters()` or `vllm_musa/v1/__init__.py::register_v1_adapters()`. |
+| **Compatibility adapter** (only when upstream lacks an OOT hook) | Explicit idempotent `install_hooks()` | 1. Define an idempotent `install_hooks()` (no top-level attribute mutation at import time).<br>2. Call it from `vllm_musa/model_executor/__init__.py::register_model_executor_adapters()` or `vllm_musa/v1/__init__.py::register_runtime_adapters()`. |
 
 ## Directory boundaries
 

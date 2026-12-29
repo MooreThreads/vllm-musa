@@ -14,11 +14,9 @@ from vllm_musa.optimization_contract import (
 )
 from vllm_musa.optimization_contract.policy import (
     ExactIndexerMaterializationMode,
-    deepseek_v4_mtp_async_prefill_queue_fence_enabled,
     deepseek_v4_mtp_car_graph_guard_enabled,
     deepseek_v4_mtp_car_graph_staging_plan,
     deepseek_v4_mtp_graph_registered_inputs_enabled,
-    deepseek_v4_mtp_prefill_step_requires_sync,
     deepseek_v4_mtp_sparse_prefill_headroom_bytes,
     exact_indexer_materialization_mode,
 )
@@ -34,7 +32,6 @@ def _flash_base_config(
     mtp_draft: bool = False,
     cache_dtype: str = "fp8",
     async_scheduling: bool = True,
-    v2_model_runner: bool = False,
 ):
     architectures = ["DeepSeekV4MTPModel" if mtp_draft else "DeepseekV4ForCausalLM"]
     model_type = "deepseek_mtp" if mtp_draft else "deepseek_v4"
@@ -73,7 +70,6 @@ def _flash_base_config(
         enforce_eager=False,
     )
     return SimpleNamespace(
-        use_v2_model_runner=v2_model_runner,
         model_config=model_config,
         parallel_config=SimpleNamespace(
             tensor_parallel_size=tp,
@@ -154,6 +150,12 @@ def test_flash_base_tp4_is_supported_but_not_tp8_preferred() -> None:
         OptimizationFeature.DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256
     )
     assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER)
+
+
+def test_execution_signature_is_runner_agnostic() -> None:
+    contract = resolve_optimization_contract(_flash_base_config())
+
+    assert not hasattr(contract.execution, "v2_model_runner")
 
 
 def test_flash_base_multibatch_disables_tp8_single_seq_preferences() -> None:
@@ -365,9 +367,6 @@ def test_speculative_execution_keeps_support_but_disables_tp8_preferences() -> N
             num_active_loras=0,
         )
     )
-    assert not deepseek_v4_mtp_prefill_step_requires_sync(
-        SimpleNamespace(scheduled_new_reqs=[]),
-    )
 
 
 def test_mtp_car_graph_staging_plan_requires_mtp4() -> None:
@@ -398,100 +397,10 @@ def test_tp8_mtp_target_prefers_sparse_prefill_fixes() -> None:
         OptimizationFeature.DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM
     )
     assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_MTP_CAR_GRAPH_STAGING_ARENA)
-    assert contract.prefers(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
     assert deepseek_v4_mtp_sparse_prefill_headroom_bytes(config) == 1_073_938_432
 
     config.parallel_config.disable_custom_all_reduce = True
     assert deepseek_v4_mtp_sparse_prefill_headroom_bytes(config) == 537_067_520
-
-
-def test_tp8_mtp_queue_fence_is_scoped_to_the_v1_runner() -> None:
-    config = _flash_base_config(
-        speculative=True,
-        max_num_seqs=64,
-        cache_dtype="fp8_ds_mla",
-    )
-
-    config.use_v2_model_runner = False
-    contract = resolve_optimization_contract(config)
-    assert contract.supports(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-    assert contract.prefers(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-
-    config.use_v2_model_runner = True
-    contract = resolve_optimization_contract(config)
-    assert contract.profile == "deepseek_v4.tp8_flash_base_mtp"
-    assert not contract.supports(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-    assert not contract.prefers(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-
-
-def test_mtp_queue_fence_is_absent_without_a_runner_hint() -> None:
-    config = _flash_base_config(
-        speculative=True,
-        max_num_seqs=64,
-        cache_dtype="fp8_ds_mla",
-    )
-    # No runner information at all: the resolver falls back to the platform
-    # default, Model Runner V2, so the V1-only fence is not advertised.
-    del config.use_v2_model_runner
-
-    contract = resolve_optimization_contract(config)
-    assert contract.profile == "deepseek_v4.tp8_flash_base_mtp"
-    assert not contract.supports(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-    assert not contract.prefers(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-
-
-def test_tp8_mtp_multibatch_syncs_only_prefill_or_mixed_steps() -> None:
-    config = _flash_base_config(
-        speculative=True,
-        max_num_seqs=64,
-        cache_dtype="fp8_ds_mla",
-    )
-
-    def step(*, new=(), cached_context=(), scheduled=("a", "b")):
-        context_req_ids = set(cached_context)
-        return SimpleNamespace(
-            scheduled_new_reqs=list(new),
-            scheduled_cached_reqs=SimpleNamespace(
-                num_output_tokens=[
-                    0 if req_id in context_req_ids else 1 for req_id in scheduled
-                ]
-            ),
-            num_scheduled_tokens=dict.fromkeys(scheduled, 1),
-            # A structured-output decode may legitimately have no drafts.
-            scheduled_spec_decode_tokens={},
-        )
-
-    assert deepseek_v4_mtp_async_prefill_queue_fence_enabled(config)
-    assert not deepseek_v4_mtp_prefill_step_requires_sync(step())
-    assert deepseek_v4_mtp_prefill_step_requires_sync(
-        step(new=("new",), scheduled=("new", "a"))
-    )
-    assert deepseek_v4_mtp_prefill_step_requires_sync(step(cached_context=("a",)))
-
-    sync_config = _flash_base_config(
-        speculative=True,
-        max_num_seqs=64,
-        cache_dtype="fp8_ds_mla",
-        async_scheduling=False,
-    )
-    assert not resolve_optimization_contract(sync_config).prefers(
-        OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-    assert not deepseek_v4_mtp_async_prefill_queue_fence_enabled(sync_config)
 
 
 def test_flashmla_owner_hint_only_fills_a_missing_backend() -> None:

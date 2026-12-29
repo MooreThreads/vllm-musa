@@ -110,9 +110,3 @@ def test_mrv2_rejection_avoids_chained_runtime_predicates() -> None:
         "if FLY_WINDOW_SIZE > 0 and (is_greedy & (accepted_length < num_draft_tokens))"
         in source
     )
-
-
-def test_mrv2_rejection_resampler_uses_musa_gumbel_signature() -> None:
-    source = MRV2_REJECTION_PATCH.read_text()
-
-    assert "residual_logits,\n         block,\n+        block," in source

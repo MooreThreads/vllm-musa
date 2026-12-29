@@ -317,25 +317,6 @@ def deepseek_v4_mtp_car_graph_staging_plan(
     )
 
 
-def deepseek_v4_mtp_async_prefill_queue_fence_enabled(vllm_config: Any) -> bool:
-    """Return whether this execution contract needs the async queue fence."""
-    return prefers_feature(
-        vllm_config, OptimizationFeature.DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE
-    )
-
-
-def deepseek_v4_mtp_prefill_step_requires_sync(scheduler_output: Any) -> bool:
-    """Return whether a scheduler step contains DSV4 prefill/context work."""
-
-    # New requests always contain context work. Cached requests expose the
-    # scheduler's explicit context-phase fact, which remains correct when
-    # structured output drops every speculative token from a pure decode step.
-    if getattr(scheduler_output, "scheduled_new_reqs", ()):
-        return True
-    cached_reqs = getattr(scheduler_output, "scheduled_cached_reqs", None)
-    return 0 in getattr(cached_reqs, "num_output_tokens", ())
-
-
 def model_has_routed_experts(model_config: Any | None) -> bool:
     """Return whether a lightweight model config has routed experts.
 
@@ -529,13 +510,6 @@ def sparse_indexer_context_threshold(vllm_config: Any) -> int:
     return deepseek_v41_indexer_context_threshold(vllm_config)
 
 
-def async_prefill_queue_fence_fn(vllm_config: Any):
-    """Return the step-sync predicate when async prefill queue fencing is required."""
-    if deepseek_v4_mtp_async_prefill_queue_fence_enabled(vllm_config):
-        return deepseek_v4_mtp_prefill_step_requires_sync
-    return False
-
-
 def extra_kv_cache_headroom_reserve_bytes(vllm_config: Any) -> int:
     """Return model-specific KV-cache scratch headroom bytes to reserve on MUSA."""
     config = getattr(getattr(vllm_config, "model_config", None), "hf_config", None)
@@ -581,37 +555,6 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
         return False
     hf_config = getattr(vllm_config.model_config, "hf_config", None)
     return getattr(hf_config, "model_type", None) in ("qwen3_5", "qwen3_5_moe")
-
-
-def uniform_sampling_metadata_hints(
-    vocab_size: int,
-    *,
-    no_top_k: bool,
-    all_random: bool,
-    num_reqs: int,
-    top_k_cpu: Any,
-    temperature_cpu: Any,
-) -> tuple[int | None, float | None]:
-    """Return validated CPU uniform top-k and temperature hints for V1 sampling."""
-    import numpy as np
-
-    if num_reqs <= 0 or vocab_size not in (151936, 152064, 248320):
-        return None, None
-
-    uniform_top_k = None
-    if not no_top_k:
-        top_k_slice = top_k_cpu[:num_reqs]
-        candidate_top_k = int(top_k_slice[0])
-        if candidate_top_k == 50 and bool(np.all(top_k_slice == candidate_top_k)):
-            uniform_top_k = candidate_top_k
-
-    uniform_temperature = None
-    if all_random:
-        temp_slice = temperature_cpu[:num_reqs]
-        if bool(np.all(temp_slice == np.float32(1.0))):
-            uniform_temperature = 1.0
-
-    return uniform_top_k, uniform_temperature
 
 
 def requires_eager_mccl_device_init(vllm_config: Any, backend: str) -> bool:

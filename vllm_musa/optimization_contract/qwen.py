@@ -52,13 +52,6 @@ QWEN_V2_SAMPLING_ARCHITECTURES = frozenset(
         "Qwen4MoeForConditionalGeneration",
     }
 )
-QWEN_LEGACY_SAMPLING_ARCHITECTURES = frozenset(
-    {
-        *_QWEN_FA3_SAMPLING_ARCHITECTURES,
-        "Qwen4ExpForConditionalGeneration",
-        "Qwen4MoeForConditionalGeneration",
-    }
-)
 QWEN_FA3_ARCHITECTURES = frozenset(
     {*_QWEN_FA3_SAMPLING_ARCHITECTURES, "CosyVoice3Model"}
 )
@@ -436,13 +429,6 @@ def resolve_qwen_contract(
 
     model = replace(model, family=family, role=role)
     preferred: set[OptimizationFeature] = set()
-    has_v2_sampling = _has_architecture(model, QWEN_V2_SAMPLING_ARCHITECTURES)
-    if (
-        _has_architecture(model, QWEN_LEGACY_SAMPLING_ARCHITECTURES)
-        and not execution.has_speculative_config
-        and not execution.is_pooling_model
-    ):
-        preferred.add(OptimizationFeature.QWEN_LEGACY_SAMPLING)
     if _has_architecture(model, QWEN_FA3_ARCHITECTURES):
         preferred.add(OptimizationFeature.QWEN_FA3_SCHEDULER)
         if (
@@ -481,24 +467,17 @@ def resolve_qwen_contract(
         if model.dtype == "bfloat16":
             preferred.add(OptimizationFeature.QWEN35_INTERLEAVED_MROPE_QK)
 
-    if model.vocab_size in (151936, 152064, 248320):
-        if has_v2_sampling:
-            preferred.update(
-                {
-                    OptimizationFeature.QWEN_V2_GUMBEL,
-                    OptimizationFeature.QWEN_UNIFORM_DECODE_VIEWS,
-                    OptimizationFeature.QWEN_UNIFORM_SAMPLE_COUNTS,
-                    OptimizationFeature.QWEN_SAMPLE_INPUT_VIEWS,
-                }
-            )
-        if OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred:
-            preferred.add(OptimizationFeature.QWEN_LEGACY_GUMBEL)
-        if (
-            OptimizationFeature.QWEN_LEGACY_SAMPLING in preferred
-            and execution.tensor_parallel_size == 4
-            and execution.pipeline_parallel_size == 1
-        ):
-            preferred.add(OptimizationFeature.QWEN_TP4_SHARDED_GUMBEL)
+    if model.vocab_size in (151936, 152064, 248320) and _has_architecture(
+        model, QWEN_V2_SAMPLING_ARCHITECTURES
+    ):
+        preferred.update(
+            {
+                OptimizationFeature.QWEN_V2_GUMBEL,
+                OptimizationFeature.QWEN_UNIFORM_DECODE_VIEWS,
+                OptimizationFeature.QWEN_UNIFORM_SAMPLE_COUNTS,
+                OptimizationFeature.QWEN_SAMPLE_INPUT_VIEWS,
+            }
+        )
 
     profile = f"{family.value}.{'moe' if model.has_routed_experts else role.value}"
     return MusaOptimizationContract(

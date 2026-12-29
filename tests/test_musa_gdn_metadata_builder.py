@@ -39,7 +39,6 @@ def test_full_cudagraph_regular_decode_buffers(enable_prefix_caching: bool) -> N
         speculative_config=None,
         num_spec_tokens_for_verification=0,
         additional_config={},
-        use_v2_model_runner=True,
         parallel_config=SimpleNamespace(
             decode_context_parallel_size=1,
             dcp_kv_cache_interleave_size=1,

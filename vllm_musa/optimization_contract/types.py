@@ -32,9 +32,6 @@ class OptimizationFeature(str, Enum):
     DEEPSEEK_V4_TP8_MTP_SPARSE_PREFILL_HEADROOM = (
         "deepseek_v4.tp8_mtp_sparse_prefill_headroom"
     )
-    DEEPSEEK_V4_TP8_MTP_ASYNC_PREFILL_QUEUE_FENCE = (
-        "deepseek_v4.tp8_mtp_async_prefill_queue_fence"
-    )
     DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256 = (
         "deepseek_v4.tp8_fused_add_rmsnorm_block256"
     )
@@ -53,7 +50,6 @@ class OptimizationFeature(str, Enum):
     DEEPSEEK_V41_W4AFP8_SHARED_EXPERT_OVERLAP = (
         "deepseek_v4.1.w4afp8_shared_expert_overlap"
     )
-    QWEN_LEGACY_SAMPLING = "qwen.legacy_sampling"
     QWEN_FA3_SCHEDULER = "qwen.fa3_scheduler"
     QWEN_FA3_SINGLE_REQUEST_METADATA = "qwen.fa3_single_request_metadata"
     QWEN2_ROPE_KV_PRESPLIT = "qwen2.rope_kv_presplit"
@@ -64,9 +60,7 @@ class OptimizationFeature(str, Enum):
     QWEN_UNIFORM_DECODE_VIEWS = "qwen.uniform_decode_views"
     QWEN_UNIFORM_SAMPLE_COUNTS = "qwen.uniform_sample_counts"
     QWEN_SAMPLE_INPUT_VIEWS = "qwen.sample_input_views"
-    QWEN_LEGACY_GUMBEL = "qwen.legacy_gumbel"
     QWEN_V2_GUMBEL = "qwen.v2_gumbel"
-    QWEN_TP4_SHARDED_GUMBEL = "qwen.tp4_sharded_gumbel"
     QWEN4_EXP_FP8_BLOCK_MOE_GEMV = "qwen4_exp.fp8_block_moe_gemv"
     QWEN4_EXP_DEEPGEMM_PREFILL = "qwen4_exp.deepgemm_prefill"
     QWEN35_SHARED_EXPERT_FOLD = "qwen3.5_3.6.shared_expert_fold"
@@ -149,7 +143,6 @@ class ExecutionSignature:
     enable_expert_parallel: bool = False
     enable_eplb: bool = False
     enable_dbo: bool = False
-    v2_model_runner: bool = True
     prefill_context_parallel_size: int = 1
 
 

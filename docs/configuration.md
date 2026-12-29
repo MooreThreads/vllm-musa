@@ -17,8 +17,7 @@ Optional runtime variables:
 | Variable | Purpose |
 |---|---|
 | `VLLM_MUSA_CUSTOM_OP_USE_NATIVE` | Select the native custom-op path (default: false; vLLM-MUSA may force it on for quantized PIECEWISE graphs) |
-| `VLLM_USE_V2_MODEL_RUNNER` | Force Model Runner V2 (`1`) or V1 (`0`) |
-| `VLLM_MUSA_WORKER_TERMINATION_TIMEOUT_S` | Set the V1 worker shutdown timeout (default: 4 seconds) |
+| `VLLM_MUSA_WORKER_TERMINATION_TIMEOUT_S` | Set the worker shutdown timeout (default: 4 seconds) |
 | `VLLM_USE_DEEP_GEMM` | Enable DeepGEMM where supported |
 | `VLLM_USE_DEEP_GEMM_E8M0` | Select E8M0 scale handling |
 | `VLLM_DEEP_GEMM_WARMUP` | Control DeepGEMM warmup behavior |
@@ -30,12 +29,6 @@ native custom-op path to preserve FP8 buffer lifetime and output correctness.
 Do not force `VLLM_MUSA_CUSTOM_OP_USE_NATIVE=0` for that combination unless you
 have separately verified semantic output; eager, `FULL_DECODE_ONLY`, and BF16
 paths are not subject to this specific override.
-
-V0 is not supported by this release line. V1 is the default engine; supported
-architectures such as Qwen3, DeepSeek-V2, and Llama can select Model Runner V2
-automatically. Set
-`VLLM_USE_V2_MODEL_RUNNER=0` to force V1 or `1` to force V2 when diagnosing a
-model-specific issue.
 
 ## MoE FP8 activation quantization
 

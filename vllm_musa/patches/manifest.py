@@ -119,8 +119,6 @@ _FOUNDATION_EXACT_PATHS = frozenset(
         "vllm/model_executor/warmup/kernel_warmup.py",
         "vllm/third_party/flash_linear_attention/ops/layernorm_guard.py",
         "vllm/v1/attention/backends/fa_utils.py",
-        "vllm/v1/cudagraph_dispatcher.py",
-        "vllm/v1/sample/metadata.py",
     }
 )
 

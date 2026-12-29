@@ -1,6 +1,6 @@
 # vLLM `v0.36.0` build-time patch series
 
-Currently **157 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **156 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`770a0d5eab903ce8c34f7fd24334cb190dabae94`,
 the upstream vLLM `v0.36.0` release commit). Build-time source patches are separate from the runtime
@@ -13,7 +13,7 @@ patch application order across `build_apply.py`, `manifest.py`, and
 `tools/musa_sync.py`. Every MUSA source adaptation maps 1:1 to its target
 upstream file path (`<tier>/<vllm-relpath>.patch`):
 
-- `00-foundation/` (59 single-file patches): `csrc/` LibTorch Stable ABI and
+- `00-foundation/` (58 single-file patches): `csrc/` LibTorch Stable ABI and
   `mcc` adaptations, platform/compilation/cudagraph hooks, distributed/MCCL/Gloo
   communication, and model-neutral GPU worker, warmup, and sampler hooks.
   Zero model-family names appear in `00-foundation/` Python additions;
@@ -91,7 +91,6 @@ commits directly), then verify with
 | `00-foundation/vllm/v1/worker/gpu/model_states/default.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu/model_states/default.py` |
 | `00-foundation/vllm/v1/worker/gpu/pp_cpu_broadcast.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu/pp_cpu_broadcast.py` |
 | `00-foundation/vllm/v1/worker/gpu/pp_utils.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu/pp_utils.py` |
-| `00-foundation/vllm/v1/worker/gpu/sample/gumbel.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu/sample/gumbel.py` |
 | `00-foundation/vllm/v1/worker/gpu/sample/sampler.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu/sample/sampler.py` |
 | `00-foundation/vllm/v1/worker/gpu/sample/watermark.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu/sample/watermark.py` |
 | `00-foundation/vllm/v1/worker/gpu_worker.py.patch` | `00-foundation` | MUSA source adaptation for `vllm/v1/worker/gpu_worker.py` |

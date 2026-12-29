@@ -53,6 +53,7 @@ def test_qwen_identity_logits_view_fails_closed(monkeypatch) -> None:
     batch.logits_indices = batch.logits_indices[:3]
     cases.append((make_runner(), hidden_states, batch))
     cases.append((make_runner(sampled_tokens=2), hidden_states, make_batch()))
+    cases.append((SimpleNamespace(sampler=None), hidden_states, make_batch()))
     cases.append((make_runner("LlamaForCausalLM"), hidden_states, make_batch()))
     cases.append((make_runner(), hidden_states.float(), make_batch()))
 

@@ -90,11 +90,9 @@ print(response.choices[0].message.content)
 
 - `--mm-processor-cache-gb 0` disables the multimodal processor cache, which
   keeps memory predictable for image-heavy OCR traffic.
-- The native V2 processor is selected explicitly by `--logits-processors`.
+- `--logits-processors` selects `NoRepeatNGramState`.
   Requests without `ngram_size` or `no_repeat_ngram_size` pass through without
   NGram masking. Do not supply both field names in one request.
-- The original upstream V1 processor remains available for Model Runner V1;
-  this recipe does not select or change the runner.
 - The 8,192-token batched budget admits a full document page in one prefill.
 - Vision attention routes through the Triton backend by default on this
   branch; no backend flag is required.
