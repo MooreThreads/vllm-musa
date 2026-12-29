@@ -706,7 +706,9 @@ def unsupported_covers(
     for entry in _unsupported_entries(table):
         if entry.module != module or not _version_ok(entry.applies_to, index.version):
             continue
-        covered = name is None or name in entry.names
+        # An empty names tuple declares the module itself absent, so every
+        # from-import is covered; a named row covers only its declared symbols.
+        covered = name is None or not entry.names or name in entry.names
         if covered:
             return {
                 "kind": entry.kind,

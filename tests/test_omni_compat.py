@@ -1086,8 +1086,16 @@ def test_staleness_reports_a_pin_that_now_provides_the_unsupported_symbol(tmp_pa
     assert result["stale"][0]["kind"] == compat_table.UNSUPPORTED
 
 
-@pytest.mark.parametrize("names", [(), ("Dummy",)])
-def test_imports_pass_declares_an_absent_module(tmp_path, names):
+@pytest.mark.parametrize(
+    ("names", "name"),
+    [
+        ((), None),
+        ((), "Dummy"),
+        (("Dummy",), None),
+        (("Dummy",), "Dummy"),
+    ],
+)
+def test_imports_pass_declares_an_absent_module(tmp_path, names, name):
     tool = _load_audit_tool()
     entry = compat_table.ShimEntry(
         module="vllm.missing",
@@ -1100,10 +1108,29 @@ def test_imports_pass_declares_an_absent_module(tmp_path, names):
     )
     table = _Table((entry,))
     index = tool.VllmIndex(root=tmp_path, version=PIN_VERSION, modules={"vllm": set()})
-    item = tool.OmniImport("vllm.missing", None, "omni.py", 1, False)
+    item = tool.OmniImport("vllm.missing", name, "omni.py", 1, False)
     result = tool.audit_imports([item], index, table)
     assert result["status"] == "pass"
-    assert result["declared_unsupported"][0]["name"] is None
+    assert result["declared_unsupported"][0]["name"] is name
+
+
+def test_a_named_unsupported_row_does_not_cover_an_unlisted_symbol(tmp_path):
+    tool = _load_audit_tool()
+    entry = compat_table.ShimEntry(
+        module="vllm.missing",
+        names=("Dummy",),
+        kind=compat_table.UNSUPPORTED,
+        applies_to="<0.37",
+        reason="optional symbol",
+        remove_when="the pin provides vllm.missing.Dummy",
+        unsupported=("optional missing symbol",),
+    )
+    table = _Table((entry,))
+    index = tool.VllmIndex(root=tmp_path, version=PIN_VERSION, modules={"vllm": set()})
+    item = tool.OmniImport("vllm.missing", "Other", "omni.py", 1, False)
+    result = tool.audit_imports([item], index, table)
+    assert result["status"] == "fail"
+    assert result["unshimmed"][0]["name"] == "Other"
 
 
 def test_staleness_reports_a_pin_that_now_provides_an_unsupported_module(tmp_path):
