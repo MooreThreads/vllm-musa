@@ -147,7 +147,6 @@ def test_resolves_qwen_family_without_model_name(
         "text_model_type",
         "geometry",
         "tp",
-        "expect_tp4_gumbel",
     ),
     [
         (
@@ -156,7 +155,6 @@ def test_resolves_qwen_family_without_model_name(
             "qwen4_moe_text",
             (2048, 40, 256, 8, 640),
             1,
-            False,
         ),
         (
             "Qwen4MoeForConditionalGeneration",
@@ -164,7 +162,6 @@ def test_resolves_qwen_family_without_model_name(
             "qwen4_exp_text",
             (2048, 40, 256, 8, 640),
             4,
-            True,
         ),
         (
             "Qwen4ExpForConditionalGeneration",
@@ -172,7 +169,6 @@ def test_resolves_qwen_family_without_model_name(
             "qwen4_exp_text",
             (2560, 48, 512, 10, 640),
             8,
-            False,
         ),
     ],
 )
@@ -182,7 +178,6 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
     text_model_type: str,
     geometry: tuple[int, int, int, int, int],
     tp: int,
-    expect_tp4_gumbel: bool,
 ) -> None:
     hidden_size, layers, experts, experts_per_tok, moe_intermediate = geometry
     contract = resolve_optimization_contract(
@@ -211,18 +206,12 @@ def test_qwen4_exp_contract_uses_dedicated_family_and_tp_scope(
     assert contract.model.outer_model_type == outer_model_type
     assert contract.model.model_type == text_model_type
     for feature in (
-        OptimizationFeature.QWEN_LEGACY_SAMPLING,
         OptimizationFeature.QWEN_V2_GUMBEL,
-        OptimizationFeature.QWEN_LEGACY_GUMBEL,
         OptimizationFeature.QWEN_UNIFORM_DECODE_VIEWS,
         OptimizationFeature.QWEN_UNIFORM_SAMPLE_COUNTS,
         OptimizationFeature.QWEN_SAMPLE_INPUT_VIEWS,
     ):
         assert contract.prefers(feature), feature
-    assert (
-        contract.prefers(OptimizationFeature.QWEN_TP4_SHARDED_GUMBEL)
-        is expect_tp4_gumbel
-    )
     assert contract.prefers(OptimizationFeature.QWEN4_EXP_FP8_BLOCK_MOE_GEMV)
     assert contract.prefers(OptimizationFeature.QWEN4_EXP_DEEPGEMM_PREFILL)
     features = fused_moe_optimization_features(contract)
@@ -351,7 +340,7 @@ def test_qwen4_exp_model_types_resolve_without_a_known_architecture() -> None:
         assert not contract.supported_features
 
 
-def test_qwen4_exp_causal_variant_keeps_v2_sampling_only() -> None:
+def test_qwen4_exp_causal_variant_prefers_gumbel_sampling() -> None:
     contract = resolve_optimization_contract(
         _config(
             architecture="Qwen4ExpForCausalLM",
@@ -363,8 +352,6 @@ def test_qwen4_exp_causal_variant_keeps_v2_sampling_only() -> None:
     )
     assert contract.model.family is ModelFamily.QWEN4_EXP
     assert contract.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
-    assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
-    assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_GUMBEL)
 
 
 @pytest.mark.parametrize(
@@ -515,7 +502,7 @@ def test_deepseek_v4_incomplete_facts_are_normalized_but_fail_closed() -> None:
     assert not contract.preferred_features
 
 
-def test_qwen_runner_and_fa3_architecture_sets_preserve_current_scope() -> None:
+def test_qwen_sampling_and_fa3_architecture_sets_preserve_current_scope() -> None:
     causal_variant = resolve_optimization_contract(
         _config(
             architecture="Qwen3_5ForCausalLM",
@@ -524,7 +511,6 @@ def test_qwen_runner_and_fa3_architecture_sets_preserve_current_scope() -> None:
         )
     )
     assert causal_variant.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
-    assert not causal_variant.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
     assert not causal_variant.prefers(OptimizationFeature.QWEN_FA3_SCHEDULER)
 
     conditional_variant = resolve_optimization_contract(
@@ -535,7 +521,6 @@ def test_qwen_runner_and_fa3_architecture_sets_preserve_current_scope() -> None:
         )
     )
     assert conditional_variant.prefers(OptimizationFeature.QWEN_V2_GUMBEL)
-    assert conditional_variant.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
     assert conditional_variant.prefers(OptimizationFeature.QWEN_FA3_SCHEDULER)
 
     cosyvoice = resolve_optimization_contract(
@@ -674,7 +659,6 @@ def test_static_contract_rejects_one_field_mismatches() -> None:
     config.speculative_config = object()
     contract = resolve_optimization_contract(config)
     assert not contract.prefers(OptimizationFeature.QWEN3_QK_ROPE_KV_PRESPLIT)
-    assert not contract.prefers(OptimizationFeature.QWEN_LEGACY_SAMPLING)
 
     config.speculative_config = None
     config.cache_config.block_size = 16

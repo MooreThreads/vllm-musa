@@ -30,9 +30,6 @@ Do not force `VLLM_MUSA_CUSTOM_OP_USE_NATIVE=0` for that combination unless you
 have separately verified semantic output; eager, `FULL_DECODE_ONLY`, and BF16
 paths are not subject to this specific override.
 
-V0 is not supported by this release line. The v0.36 MUSA integration uses
-vLLM's Model Runner V2 path; runner selection is fixed by this release line.
-
 ## MoE FP8 activation quantization
 
 On eligible GLM-5.x DSA models with BF16 activations and FP8 weights, batched

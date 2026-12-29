@@ -6,7 +6,7 @@ Offline tests validate the static contract (entry points, package boundaries,
 explicit idempotent installers, no import-time monkey-patches). Runtime tests
 validate real plugin startup, attention backend registration, IR provider
 selection, RMSNorm dispatch/numerical parity, and repeat-init idempotency on a
-MUSA environment (e.g. inside the v0.32 pre-built image).
+MUSA environment.
 """
 
 from __future__ import annotations
@@ -248,7 +248,7 @@ def test_all_compat_adapters_are_wired_into_package_registrars() -> None:
         '("uniform_sample_counts", uniform_sample_counts)',
     )
     for entry in v1_expected_entries:
-        assert entry in v1_src, f"{entry} is not wired into register_mrv2_adapters()"
+        assert entry in v1_src, f"{entry} is not wired into register_runtime_adapters()"
 
 
 def test_general_plugin_registrars_are_idempotent(
@@ -291,7 +291,7 @@ def test_general_plugin_registrars_are_idempotent(
 
 
 # ---------------------------------------------------------------------------
-# 2. Runtime / MUSA integration tests (run in pre-built MUSA v0.32 image)
+# 2. Runtime / MUSA integration tests
 # ---------------------------------------------------------------------------
 
 

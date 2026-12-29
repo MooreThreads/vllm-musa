@@ -30,14 +30,14 @@ Key platform responsibilities:
 
 ### `worker.py` – MTGPU Worker
 
-`MTGPUWorker` extends vLLM's V1 `Worker` for MTGPU execution and is selected automatically when `worker_cls == "auto"`.
+`MTGPUWorker` extends vLLM's `Worker` for MTGPU execution and is selected automatically when `worker_cls == "auto"`.
 
 ### `patches/` – Build-Time Patch Series & Runtime Object Patches (MDM)
 
 `vllm-musa` manages upstream divergences through `vllm_musa/patches/manifest.py` and `tools/musa_sync.py`:
 
 - **`patches/series/` (Categories 1–3, 4b)** – Ordered `git format-patch` mailbox series applied to the pinned `third_party/vllm` checkout at build time (`setup.py`), organized into four semantic tiers:
-  - `00-foundation/`: Core runtime, C++/CUDA headers, compiler/graph plumbing, and V1/V2 worker foundations;
+  - `00-foundation/`: Core runtime, C++/CUDA headers, compiler/graph plumbing, and worker hooks;
   - `01-components/`: Shared model-executor layers, attention/MLA metadata builders, quantization, and kernels;
   - `02-models/`: Model-specific adaptations (DeepSeek-V4/V4.1, GLM-5, Qwen3.5/3.6/Qwen4Exp, OCR/VLM models);
   - `99-upstream/`: Verbatim cherry-picks from upstream vLLM commits that predate `VLLM_COMMIT` in `third_party/PINS`.

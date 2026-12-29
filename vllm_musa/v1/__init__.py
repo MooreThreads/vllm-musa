@@ -1,26 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""MUSA Model Runner V2 extensions loaded by ``vllm_musa.register_out_of_tree``.
+"""MUSA runtime extensions loaded by ``vllm_musa.register_out_of_tree``.
 
 vLLM imports this package from inside ``vllm/v1/worker/gpu/model_runner.py``,
 so importing ``vllm_musa.v1.worker`` at module scope would re-enter that
-partially initialized module. The package keeps the upstream v1 namespace,
-while its adapters and worker hooks are installed explicitly and idempotently
-by the general plugin.
+partially initialized module. The general plugin installs the hooks after import.
 """
 
 from vllm.logger import init_logger
 
 logger = init_logger(__name__)
 
-_MRV2_ADAPTERS_REGISTERED = False
+_ADAPTERS_REGISTERED = False
 
 
-def register_mrv2_adapters() -> None:
-    """Install idempotent MUSA Model Runner V2 attention and sampler hooks."""
-    global _MRV2_ADAPTERS_REGISTERED
-    if _MRV2_ADAPTERS_REGISTERED:
-        logger.debug("vllm_musa Model Runner V2 adapters already registered; skipping")
+def register_runtime_adapters() -> None:
+    """Install idempotent hooks for attention, execution, and sampling."""
+    global _ADAPTERS_REGISTERED
+    if _ADAPTERS_REGISTERED:
+        logger.debug("vllm_musa.v1 adapters already registered; skipping")
         return
 
     import vllm_musa.v1.attention.backends.mla.flashmla  # noqa: F401
@@ -40,5 +38,5 @@ def register_mrv2_adapters() -> None:
     )
     for name, module in adapters:
         module.install_hooks()
-        logger.debug("Installed Model Runner V2 adapter hooks: %s", name)
-    _MRV2_ADAPTERS_REGISTERED = True
+        logger.debug("Installed runtime adapter hooks: %s", name)
+    _ADAPTERS_REGISTERED = True

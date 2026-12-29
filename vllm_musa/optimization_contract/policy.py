@@ -557,37 +557,6 @@ def should_skip_v2_kernel_warmup(vllm_config: Any) -> bool:
     return getattr(hf_config, "model_type", None) in ("qwen3_5", "qwen3_5_moe")
 
 
-def uniform_sampling_metadata_hints(
-    vocab_size: int,
-    *,
-    no_top_k: bool,
-    all_random: bool,
-    num_reqs: int,
-    top_k_cpu: Any,
-    temperature_cpu: Any,
-) -> tuple[int | None, float | None]:
-    """Return validated CPU uniform top-k and temperature hints for V1 sampling."""
-    import numpy as np
-
-    if num_reqs <= 0 or vocab_size not in (151936, 152064, 248320):
-        return None, None
-
-    uniform_top_k = None
-    if not no_top_k:
-        top_k_slice = top_k_cpu[:num_reqs]
-        candidate_top_k = int(top_k_slice[0])
-        if candidate_top_k == 50 and bool(np.all(top_k_slice == candidate_top_k)):
-            uniform_top_k = candidate_top_k
-
-    uniform_temperature = None
-    if all_random:
-        temp_slice = temperature_cpu[:num_reqs]
-        if bool(np.all(temp_slice == np.float32(1.0))):
-            uniform_temperature = 1.0
-
-    return uniform_top_k, uniform_temperature
-
-
 def requires_eager_mccl_device_init(vllm_config: Any, backend: str) -> bool:
     """Return whether multi-node PP MCCL init requires an explicit device_id."""
     if vllm_config is None or backend != "mccl":

@@ -367,6 +367,8 @@ def test_speculative_execution_keeps_support_but_disables_tp8_preferences() -> N
             num_active_loras=0,
         )
     )
+
+
 def test_mtp_car_graph_staging_plan_requires_mtp4() -> None:
     config = _flash_base_config(speculative=True, max_num_seqs=64)
     config.speculative_config.num_speculative_tokens = 3

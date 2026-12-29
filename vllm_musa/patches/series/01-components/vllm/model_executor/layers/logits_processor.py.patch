@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/logits_processor.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/logits_processor.py.patch
 ---
- .../model_executor/layers/logits_processor.py | 73 ++++++++++++++++++-
- 1 file changed, 72 insertions(+), 1 deletion(-)
+ .../model_executor/layers/logits_processor.py | 71 ++++++++++++++++++-
+ 1 file changed, 70 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
-index 4be952a4d7..3fb941a4ce 100644
+index 4be952a4d7..6d9eab711d 100644
 --- a/vllm/model_executor/layers/logits_processor.py
 +++ b/vllm/model_executor/layers/logits_processor.py
 @@ -10,7 +10,10 @@ import torch.nn.functional as F
@@ -23,7 +23,7 @@ index 4be952a4d7..3fb941a4ce 100644
      tensor_model_parallel_gather,
  )
  from vllm.logger import init_logger
-@@ -123,15 +126,83 @@ class LogitsProcessor(PluggableLayer):
+@@ -123,6 +126,62 @@ class LogitsProcessor(PluggableLayer):
                  logits *= self.scale
          return logits
  
@@ -85,11 +85,8 @@ index 4be952a4d7..3fb941a4ce 100644
 +
      def _gather_logits(self, logits: torch.Tensor) -> torch.Tensor:
          """gather/all-gather the logits tensor across model parallel group."""
-+        if getattr(self, "_musa_skip_tp_gather", False):
-+            return logits
          if self.use_all_gather:
-             # Gather is not supported for some devices such as TPUs.
-             # Use all-gather instead.
+@@ -131,7 +190,17 @@ class LogitsProcessor(PluggableLayer):
              # NOTE(woosuk): Here, the outputs of every device should not be None
              # because XLA requires strict SPMD among all devices. Every device
              # should execute the same operations after gathering the logits.

@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/v1/worker/gpu/model_runner.py
 
 Musa-Series: 00-foundation/vllm/v1/worker/gpu/model_runner.py.patch
 ---
- vllm/v1/worker/gpu/model_runner.py | 100 ++++++++++++++++++++++++-----
- 1 file changed, 84 insertions(+), 16 deletions(-)
+ vllm/v1/worker/gpu/model_runner.py | 97 +++++++++++++++++++++++++-----
+ 1 file changed, 81 insertions(+), 16 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 8dc1aaacc0..772975f5e0 100644
+index 8dc1aaacc0..bc920631ab 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -260,6 +260,15 @@ class GPUModelRunner(LoRAModelRunnerMixin):
@@ -28,7 +28,7 @@ index 8dc1aaacc0..772975f5e0 100644
  
          # Pipeline parallelism.
          self.use_pp = self.parallel_config.pipeline_parallel_size > 1
-@@ -587,6 +596,15 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -587,6 +596,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                          self.vllm_config.watermark_config
                      ),
                  )
@@ -38,13 +38,10 @@ index 8dc1aaacc0..772975f5e0 100644
 +                model_config=self.model_config
 +            )
 +            self.sampler._musa_optimization_contract = optimization_contract
-+            topk_topp_sampler = getattr(self.sampler, "topk_topp_sampler", None)
-+            if topk_topp_sampler is not None:
-+                topk_topp_sampler._musa_optimization_contract = optimization_contract
              self.prompt_logprobs_worker = PromptLogprobsWorker(
                  self.max_num_reqs,
                  self.device,
-@@ -1661,18 +1679,35 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1661,18 +1676,35 @@ class GPUModelRunner(LoRAModelRunnerMixin):
  
          # Some input token ids are directly read from the last sampled tokens
          # and draft tokens. Also, get the logits indices to sample tokens from.
@@ -92,7 +89,7 @@ index 8dc1aaacc0..772975f5e0 100644
  
          fast_prefill = None
          if self.fast_prefill is not None:
-@@ -1727,7 +1762,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1727,7 +1759,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              prefill_runs_as_decode_np=batch_req_state.prefill_runs_as_decode_np,
              decode_graph_eligible=batch_req_state.decode_graph_eligible,
              max_seq_len_np=batch_req_state.max_seq_len_np,
@@ -101,7 +98,7 @@ index 8dc1aaacc0..772975f5e0 100644
              positions=self.input_buffers.positions[:num_tokens_after_padding],
              is_padding=is_padding,
              logits_indices=logits_indices,
-@@ -1815,7 +1850,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1815,7 +1847,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              )
              logits = logits[:, : self.vocab_size]
          else:
@@ -115,7 +112,7 @@ index 8dc1aaacc0..772975f5e0 100644
              logits = self.model_state.compute_sample_logits(sample_hidden_states)
  
          if self.masked_token_ids is not None:
-@@ -1886,6 +1926,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1886,6 +1923,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          if self.is_last_pp_rank:
              assert self.sampler is not None
              output_bin_counts = self.sampler.penalties_state.output_bin_counts
@@ -124,7 +121,7 @@ index 8dc1aaacc0..772975f5e0 100644
          post_update(
              idx_mapping,
              self.req_states.num_computed_tokens.gpu,
-@@ -1899,6 +1941,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1899,6 +1938,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              self.req_states.total_len.gpu,
              draft_tokens,
              self.req_states.draft_tokens,
@@ -132,7 +129,7 @@ index 8dc1aaacc0..772975f5e0 100644
          )
  
          self.model_state.postprocess_state(
-@@ -2011,6 +2054,22 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2011,6 +2051,22 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              output = self._merge_ec_connector_no_forward(scheduler_output, empty_output)
              return self.kv_connector.add_kv_checksums(output)
  
@@ -155,7 +152,7 @@ index 8dc1aaacc0..772975f5e0 100644
          cudagraph_stats = None
          if not dummy_run:
              assert batch_req_state is not None
-@@ -2252,6 +2311,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2252,6 +2308,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              batch_descriptor = BatchDescriptor(
                  num_tokens=input_batch.num_tokens_after_padding,
                  num_active_loras=batch_desc.num_active_loras,
@@ -163,7 +160,7 @@ index 8dc1aaacc0..772975f5e0 100644
              )
  
              with set_forward_context(
-@@ -2451,7 +2511,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2451,7 +2508,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              sampler_output=sampler_output,
              num_sampled_tokens=num_sampled,
              main_stream=self.main_stream,
@@ -172,7 +169,7 @@ index 8dc1aaacc0..772975f5e0 100644
              check_ep_fault=self.check_ep_fault,
              pending_aux_output=pending_aux_output,
              num_drafted_tokens_per_req=num_drafted_tokens_per_req,
-@@ -2572,6 +2632,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2572,6 +2629,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          num_verified = torch.minimum(num_in_forward, num_drafted)
          return num_drafted, num_verified
  
@@ -185,7 +182,7 @@ index 8dc1aaacc0..772975f5e0 100644
      def take_draft_token_ids(self) -> DraftTokenIds | None:
          return self.draft_tokens_handler.get_draft_tokens()
  
-@@ -2613,7 +2679,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2613,7 +2676,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              pooler_output=pooler_output,
              finished_mask=finished_mask,
              main_stream=self.main_stream,
@@ -194,7 +191,7 @@ index 8dc1aaacc0..772975f5e0 100644
          )
  
          self.postprocess_num_computed_tokens(input_batch)
-@@ -2632,6 +2698,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2632,6 +2695,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          memory is reclaimable when running in the same process."""
          if self.eplb_state is not None:
              self.eplb_state.stop_async_loop()

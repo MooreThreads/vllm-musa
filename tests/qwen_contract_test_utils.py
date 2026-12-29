@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from vllm_musa.optimization_contract import resolve_optimization_contract
 
 
-def qwen_sampler(*, enabled: bool = True, legacy: bool = True):
+def qwen_sampler(*, enabled: bool = True):
     architecture = "Qwen3ForCausalLM" if enabled else "LlamaForCausalLM"
     model_type = "qwen3" if enabled else "llama"
     contract = resolve_optimization_contract(
@@ -28,20 +28,6 @@ def qwen_sampler(*, enabled: bool = True, legacy: bool = True):
             quant_config=None,
         )
     )
-    if not legacy:
-        contract = resolve_optimization_contract(
-            SimpleNamespace(
-                model_config=SimpleNamespace(
-                    architectures=["Qwen3_5ForCausalLM"],
-                    hf_text_config=SimpleNamespace(
-                        model_type="qwen3_5_text",
-                        vocab_size=248320,
-                    ),
-                    dtype="bfloat16",
-                    quantization=None,
-                )
-            )
-        )
     return SimpleNamespace(_musa_optimization_contract=contract)
 
 
