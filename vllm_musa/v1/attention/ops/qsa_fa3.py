@@ -24,9 +24,7 @@ def _dense_layout(
     # query_start_loc may be padded beyond the real batch. Zero padded rows so
     # FlashAttention does not consume stale seq_lens entries.
     used_k = torch.where(query_lens > 0, seq_lens, torch.zeros_like(seq_lens))
-    used_q = torch.where(
-        query_lens > 0, query_lens, torch.zeros_like(query_lens)
-    )
+    used_q = torch.where(query_lens > 0, query_lens, torch.zeros_like(query_lens))
     return query_start_loc, used_q, used_k
 
 

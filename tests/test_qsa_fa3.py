@@ -27,7 +27,9 @@ def test_qsa_dense_attention_builds_padded_batch_layout(monkeypatch):
         return kwargs["out"]
 
     monkeypatch.setattr(fa_utils, "is_flash_attn_varlen_func_available", lambda: True)
-    monkeypatch.setattr(fa_utils, "flash_attn_varlen_func", fake_flash_attn)
+    monkeypatch.setattr(
+        fa_utils, "flash_attn_varlen_func", fake_flash_attn, raising=False
+    )
 
     query_start_loc = torch.tensor([0, 2, 5, 5], dtype=torch.int32)
     seq_lens = torch.tensor([10, 7, 99], dtype=torch.int32)
