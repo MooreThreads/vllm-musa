@@ -1,6 +1,6 @@
 # vLLM `v0.36.0` build-time patch series
 
-Currently **157 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **158 patches** (+ **2 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`770a0d5eab903ce8c34f7fd24334cb190dabae94`,
 the upstream vLLM `v0.36.0` release commit). Build-time source patches are separate from the runtime
@@ -115,6 +115,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/fused_moe/activation.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/fused_moe/activation.py` |
 | `01-components/vllm/model_executor/layers/fused_moe/all2all_utils.py.patch` | `01-components` | Defer importing the optional Mooncake EP extension until the backend is selected. |
 | `01-components/vllm/model_executor/layers/fused_moe/config.py.patch` | `01-components` | Select per-expert GEMM eligibility at layer construction. |
+| `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py.patch` | `01-components` | Route MUSA MegaMoE through MATE: MXFP4 experts, MegaGate and symmetric buffers. |
 | `01-components/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py.patch` | `01-components` | Optionally emit aligned per-expert row counts during scatter. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py.patch` | `01-components` | Bind the masked activation quantizer when constructing DeepEP LL experts. |
 | `01-components/vllm/model_executor/layers/fused_moe/experts/deep_gemm_moe.py.patch` | `01-components` | Dispatch eligible large-M gate/up and down projections using aligned per-expert row counts. |

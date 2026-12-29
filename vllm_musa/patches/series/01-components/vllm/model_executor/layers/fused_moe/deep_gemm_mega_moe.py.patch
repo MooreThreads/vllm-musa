@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: musa <musa@local>
+Date: Sat, 10 Oct 2026 03:42:53 +0000
+Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
+
+Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py.patch
+---
+.../layers/fused_moe/deep_gemm_mega_moe.py         | 143 +++++++++++++++++++--
+
+diff --git a/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py b/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
+index 8ae241ab9c..767ac25d15 100644
+--- a/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
++++ b/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
+@@ -254,6 +254,13 @@ def check_deep_gemm_mega_moe_supported(
+ 
+     """
+     device_id = device.index or 0
++    if current_platform.is_musa():
++        if weight_format != MEGA_MOE_MXFP4:
++            raise NotImplementedError(
++                "MUSA MegaMoE supports MXFP4 experts only, "
++                f"not {weight_format.name}."
++            )
++        return
+     if current_platform.is_device_capability(90, device_id=device_id):
+         if not (weight_format.sm90 or weight_format == MEGA_MOE_MXFP4):
+             raise NotImplementedError(
+@@ -445,6 +452,14 @@ class DeepGemmMegaMoEExperts(nn.Module):
+             and weight_format.kernel == "fp8_fp4_mega_moe"
+         )
+         self._create_weights()
++        self._musa = None
++        self._musa_weights: tuple[
++            tuple[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]
++        ] | None = None
++        if current_platform.is_musa():
++            from vllm_musa.model_executor.layers.fused_moe.mega_moe import MusaMegaMoE
++
++            self._musa = MusaMegaMoE(self)
+         for name, param in self.named_parameters(recurse=False):
+             shared = name.startswith("shared_")
+             if name == "post_expert_norm_scale":
+@@ -553,6 +568,8 @@ class DeepGemmMegaMoEExperts(nn.Module):
+         """
+         if self.weight_format.sm90:
+             return True
++        if current_platform.is_musa():
++            return False
+         from vllm.utils.deep_gemm import _import_deep_gemm
+ 
+         deep_gemm = _import_deep_gemm()
+@@ -630,6 +647,15 @@ class DeepGemmMegaMoEExperts(nn.Module):
+                 *outer, k // 128, round_up(n // 128, 4), dtype=spec.scale_dtype
+             )
+             register(f"{name}_weight_scale", scale[..., : n // 128].transpose(-1, -2))
++        elif spec.scale_group_k is not None and current_platform.is_musa():
++            # MATE takes the routed weights and UE8M0 scales in checkpoint
++            # layout, so MUSA keeps them unfolded (one byte per group).
++            register(
++                f"{name}_weight_scale",
++                torch.zeros(*outer, n, k // spec.scale_group_k, dtype=torch.uint8),
++            )
++            param = getattr(self, f"{name}_weight_scale")
++            param.weight_loader_numel = param.numel() * param.element_size()
+         elif spec.scale_group_k is not None:
+             # Block scales, MN-major, four per int32 along K.
+             scale_k = k // (4 * spec.scale_group_k)
+@@ -787,6 +813,9 @@ class DeepGemmMegaMoEExperts(nn.Module):
+ 
+         """
+         self._requantize_sm90_shared_experts()
++        if self._musa is not None:
++            self._finish_musa_weights()
++            return
+         scales = getattr(self, "w13_weight_scale_2", None)
+         if scales is None or scales.is_meta:
+             return
+@@ -950,6 +979,19 @@ class DeepGemmMegaMoEExperts(nn.Module):
+                 f"{self.activation.name} experts"
+             )
+         rows = dst.shape[0] // (1 if shard_id == "w2" or not gated else 2)
++        if is_scale and current_platform.is_musa():
++            # MUSA keeps the checkpoint layout: one UE8M0 byte per group, and
++            # the w1/w3 shards keep their checkpoint row order.
++            src = src.view(torch.uint8)
++            if tuple(src.shape) != (rows, dst.shape[1]):
++                raise ValueError(
++                    f"MegaMoE {shard_id} weight scale shape {tuple(src.shape)} does "
++                    f"not match the kernel shard ({rows}, {dst.shape[1]})"
++                )
++            if shard_id != "w2" and gated:
++                dst = dst.narrow(0, 0 if shard_id == "w1" else rows, rows)
++            dst.copy_(src)
++            return
+         if is_scale:
+             # Byte views of both sides, (rows, K / 4, 4): a load plan replays a copy
+             # between them, not one into an int32 reinterpretation of the scales.
+@@ -962,6 +1004,12 @@ class DeepGemmMegaMoEExperts(nn.Module):
+                     f"MegaMoE {shard_id} weight shape {tuple(src.shape)} does not "
+                     f"match the kernel shard ({rows}, {dst.shape[1]})"
+                 )
++        if current_platform.is_musa():
++            # MUSA weights also stay in checkpoint order (no gate/up interleave).
++            if shard_id != "w2" and gated:
++                dst = dst.narrow(0, 0 if shard_id == "w1" else rows, rows)
++            dst.copy_(src)
++            return
+         dst, src = self._kernel_layout_shard(dst, src, shard_id, is_scale, gated)
+         dst.copy_(src)
+ 
+@@ -1031,7 +1079,7 @@ class DeepGemmMegaMoEExperts(nn.Module):
+     def get_symm_buffer(self):
+         from vllm.utils.deep_gemm import _import_deep_gemm
+ 
+-        deep_gemm = _import_deep_gemm()
++        deep_gemm = None if self._musa is not None else _import_deep_gemm()
+         group = get_ep_group().device_group
+         key = (
+             id(group),
+@@ -1057,7 +1105,18 @@ class DeepGemmMegaMoEExperts(nn.Module):
+                 self.hidden_size,
+                 self.intermediate_size,
+             )
+-            if self.weight_format.uses_nvfp4_api:
++            if self._musa is not None:
++                symm_buffer = self._musa.get_symm_buffer(
++                    group=group,
++                    num_experts=self.num_experts,
++                    max_num_tokens=self.max_num_tokens,
++                    top_k=self.top_k,
++                    hidden_size=self.hidden_size,
++                    intermediate_size=self.intermediate_size,
++                    num_shared_experts=self.num_shared_experts,
++                    activation=self.activation.name,
++                )
++            elif self.weight_format.uses_nvfp4_api:
+                 symm_buffer = deep_gemm.NVFP4SymmBuffer(
+                     *args,
+                     num_shared_experts=self.num_shared_experts,
+@@ -1095,7 +1154,7 @@ class DeepGemmMegaMoEExperts(nn.Module):
+         or the `num_tokens_for_block_m` passed to it."""
+         from vllm.utils.deep_gemm import _import_deep_gemm
+ 
+-        deep_gemm = _import_deep_gemm()
++        deep_gemm = None if self._musa is not None else _import_deep_gemm()
+         args = (
+             get_ep_group().world_size,
+             self.num_experts,
+@@ -1103,6 +1162,10 @@ class DeepGemmMegaMoEExperts(nn.Module):
+             num_tokens,
+             self.top_k,
+         )
++        if self._musa is not None:
++            from mate.mega_moe import get_block_m_for_mega_moe
++
++            return get_block_m_for_mega_moe(*args, self._musa.mma_type)
+         if self.weight_format.uses_nvfp4_api:
+             return deep_gemm.get_block_m_for_nvfp4_mega_moe(*args)
+         return deep_gemm.get_block_m_for_mega_moe(*args, self.weight_format.mma_type)
+@@ -1264,7 +1327,7 @@ class DeepGemmMegaMoEExperts(nn.Module):
+ 
+         from vllm.utils.deep_gemm import _import_deep_gemm
+ 
+-        deep_gemm = _import_deep_gemm()
++        deep_gemm = None if self._musa is not None else _import_deep_gemm()
+         fmt = self.weight_format
+         symm_buffer = self.get_symm_buffer()
+         kwargs = dict(self._kernel_kwargs)
+@@ -1309,7 +1372,13 @@ class DeepGemmMegaMoEExperts(nn.Module):
+                 use_x_scales=True,
+             )
+         elif not prestaged:
+-            quantized = fmt.hidden_quant is not None
++            hidden_quant = fmt.hidden_quant
++            if self._musa is not None:
++                # MATE's symmetric buffer keeps per-128 fp32 input scales, the
++                # layout `MusaMegaMoE.hidden_quant` names; the DeepGEMM MXFP8
++                # key would pack UE8M0 per 32 values instead.
++                hidden_quant = self._musa.hidden_quant
++            quantized = hidden_quant is not None
+             prepare_megamoe_inputs(
+                 hidden_states,
+                 topk_weights,
+@@ -1321,7 +1390,7 @@ class DeepGemmMegaMoEExperts(nn.Module):
+                 is_padding=is_padding,
+                 shared_x_sf=shared_x_sf,
+                 shared_block_m=shared_block_m,
+-                hidden_quant=fmt.hidden_quant,
++                hidden_quant=hidden_quant,
+                 eplb_state=self.eplb_state,
+             )
+ 
+@@ -1332,17 +1401,63 @@ class DeepGemmMegaMoEExperts(nn.Module):
+             kwargs["x_bf16"] = hidden_states.contiguous()
+         kwargs.update(self._post_expert_norm_kwargs())
+         y = torch.empty_like(hidden_states, dtype=torch.bfloat16)
+-        getattr(deep_gemm, fmt.kernel)(
+-            y,
+-            self.l1_weights,
+-            self.l2_weights,
+-            symm_buffer,
+-            fast_math=self.fast_math,
+-            **kwargs,
+-        )
++        if self._musa is not None:
++            l1_weights, l2_weights = self._musa_weights_for_kernel()
++            self._musa.run_mega_moe(
++                y=y,
++                l1_weights=l1_weights,
++                l2_weights=l2_weights,
++                symm_buffer=symm_buffer,
++                activation_clamp=self._kernel_kwargs.get("activation_clamp"),
++                fast_math=self.fast_math,
++                activation=self.activation.name,
++                activation_alpha=self._kernel_kwargs.get("activation_alpha"),
++                activation_beta=self._kernel_kwargs.get("activation_beta"),
++            )
++        else:
++            getattr(deep_gemm, fmt.kernel)(
++                y,
++                self.l1_weights,
++                self.l2_weights,
++                symm_buffer,
++                fast_math=self.fast_math,
++                **kwargs,
++            )
+         if shared_experts is not None:
+             y += shared_experts(hidden_states)
+         return y
+ 
++    def _finish_musa_weights(self) -> None:
++        """Expand the loaded MXFP4 experts into the FP8 layout MATE runs and
++        release the packed checkpoint tensors; runs right after loading."""
++        l1_weights, l2_weights = self._musa.transform_weights(
++            w13_weight=self.w13_weight,
++            w13_weight_scale=self.w13_weight_scale,
++            w2_weight=self.w2_weight,
++            w2_weight_scale=self.w2_weight_scale,
++        )
++        (l1_weight, l1_scale), (l2_weight, l2_scale) = l1_weights, l2_weights
++        self._musa_weights = (l1_weights, l2_weights)
++        # Replace the packed MXFP4 parameters so the checkpoint copies are
++        # released before the memory profile run.
++        self.w13_weight = nn.Parameter(l1_weight, requires_grad=False)
++        self.w13_weight_scale = nn.Parameter(l1_scale, requires_grad=False)
++        self.w2_weight = nn.Parameter(l2_weight, requires_grad=False)
++        self.w2_weight_scale = nn.Parameter(l2_scale, requires_grad=False)
++
++    def _musa_weights_for_kernel(
++        self,
++    ) -> tuple[
++        tuple[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]
++    ]:
++        """The FP8 expert weights and scales the MATE kernel runs."""
++        if self._musa_weights is None:
++            self._finish_musa_weights()
++        return self._musa_weights
++
++    def can_use_bf16_mega_gate(self, **routing: Any) -> bool:
++        """Whether this MUSA layer may route through MATE ``mega_gate``."""
++        return self._musa is not None and self._musa.can_use_bf16_mega_gate(**routing)
++
+ 
+ DeepGemmMegaMoEExperts.weight_loader.supports_moe_loading = True  # type: ignore[attr-defined]

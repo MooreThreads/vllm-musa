@@ -207,6 +207,12 @@ class MUSAPlatformBase(Platform):
     def get_pass_manager_cls(cls) -> str:
         return "vllm_musa.compilation.passes.MusaPostGradPassManager"
 
+    @classmethod
+    def set_additional_forward_context(
+        cls, *, vllm_config: "VllmConfig", num_tokens: int | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        return contract_policy.musa_forward_context(vllm_config, num_tokens)
+
     @property
     def supported_dtypes(self) -> list[torch.dtype]:
         # MUSA GPUs support BF16 and FP16
