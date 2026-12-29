@@ -7,10 +7,8 @@ two projects move on different clocks, so an Omni tree is usually newer than the
 pin and the mismatch is not a dependency-resolution problem: pip will happily
 produce an image that imports today and dies in a model tomorrow.
 
-This document records the retained compatibility framework, the current
-vLLM 0.36 state, and how to measure the next drift. The old vLLM 0.32/0.33/0.34
-relocation, backport and adapter work has been removed; the framework that
-consumes the table remains.
+This document describes the compatibility framework, the current vLLM 0.36
+state, and how to measure the next drift.
 
 ## What runs what, and when
 
@@ -48,8 +46,9 @@ The framework keeps three properties:
 
 ## The vLLM 0.36 state
 
-The 0.36 alignment retired every relocation, backport and adapter row. The audit
-against Omni main on the vLLM 0.36.0 pin reports:
+The current table has four version-gated `UNSUPPORTED` rows and no relocation,
+backport or adapter rows active on the pin. The audit against Omni main on the
+vLLM 0.36.0 pin reports:
 
 | Pass | Result |
 |---|---|
@@ -172,8 +171,8 @@ bash docker/build_omni_image.sh --base <base-tag> --target test
 ```
 
 The base build uses `VLLM_MUSA_GIT_PROXY` (defaulting to the repository's GitHub
-mirror) for both the Python source fetch and Cargo's git dependencies. Pass `0`
-for direct GitHub fetches on a host that can reach it.
+mirror) for the Python source fetch. Pass `0` for direct GitHub fetches on a host
+that can reach it.
 
 The installed compatibility report is `/opt/vllm-omni-compat.json`; the runtime
 shim report is `/opt/vllm-omni-shim-verify.json`. The image build runs the
@@ -209,24 +208,3 @@ paths.
 
 When the pin moves forward, rows whose `applies_to` no longer matches go inert
 on their own, and the staleness pass tells you which ones to delete.
-
-## Verified
-
-### Static
-
-`tests/test_omni_compat.py` and `tests/test_omni_headless_wheels.py` pass on
-Python 3.12 without a device. The audit above was run against Omni main
-`1a1507ae92b1c9655242978b50d95244d676ec63` and the patched vLLM 0.36.0 tree and
-returned `PASS` for imports, attributes, calls and staleness.
-
-### Image chain
-
-The standard base -> Omni build chain is validated on the `10.20.36.5` S5000
-host. The current build evidence, including the base image, both Omni targets,
-the fatal audit report, and the Qwen-Image-2.1 semantic smoke, is recorded in
-workspace ticket `MUSA-100165`.
-
-### Not run
-
-The semantic pass against a future vLLM target (`--target-vllm`) is not part of
-the image gate. Its findings are review questions, not current build failures.
