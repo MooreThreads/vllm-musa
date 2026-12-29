@@ -706,9 +706,7 @@ def unsupported_covers(
     for entry in _unsupported_entries(table):
         if entry.module != module or not _version_ok(entry.applies_to, index.version):
             continue
-        covered = (name is None and not entry.names) or (
-            name is not None and name in entry.names
-        )
+        covered = name is None or name in entry.names
         if covered:
             return {
                 "kind": entry.kind,
@@ -1101,23 +1099,25 @@ def audit_staleness(pin: VllmIndex, table, target: VllmIndex | None = None) -> d
                     matched.append(pin_sig["positional"] == target_sig["positional"])
             if matched and all(matched):
                 reason = f"the pin's {entry.module} already matches the targeted vLLM"
-        elif (
-            entry.kind == getattr(table, "UNSUPPORTED", "unsupported")
-            and entry.names
-            and pin.has_module(entry.module)
-            and all(
-                pin.has_symbol(entry.module, name)
-                or pin.has_module(f"{entry.module}.{name}")
-                for name in entry.names
-            )
-        ):
-            # An UNSUPPORTED row is stale only when the pin supplies every
-            # declared symbol. The module appearing with a subset still leaves a
-            # real gap, so it stays active.
-            reason = (
-                "the pin now provides all declared unsupported symbols in "
-                f"{entry.module}"
-            )
+        elif entry.kind == getattr(table, "UNSUPPORTED", "unsupported"):
+            # A nameless row declares the module itself absent and is stale as
+            # soon as the pin grows that module. A named row is stale only when
+            # every declared symbol appears; a subset still leaves a real gap.
+            if not entry.names and pin.has_module(entry.module):
+                reason = f"the pin provides {entry.module}"
+            elif (
+                entry.names
+                and pin.has_module(entry.module)
+                and all(
+                    pin.has_symbol(entry.module, name)
+                    or pin.has_module(f"{entry.module}.{name}")
+                    for name in entry.names
+                )
+            ):
+                reason = (
+                    "the pin now provides all declared unsupported symbols in "
+                    f"{entry.module}"
+                )
         record = {
             "module": entry.module,
             "kind": entry.kind,

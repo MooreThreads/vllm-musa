@@ -5,7 +5,7 @@ No MUSA hardware and no real vLLM: synthetic ``vllm`` packages are built on
 disk, because the behaviour under test is import resolution and AST analysis.
 The production table on this branch has only declared-unsupported rows; the
 relocation, backport and adapter mechanisms are exercised with synthetic rows so
-the framework stays covered without keeping retired vLLM 0.32/0.34 adapters.
+the framework stays covered.
 """
 
 from __future__ import annotations
@@ -193,7 +193,7 @@ def _entry(**kwargs) -> compat_table.ShimEntry:
 # Table integrity
 # --------------------------------------------------------------------------- #
 def test_table_contains_only_declared_unsupported_rows():
-    """The 0.36 alignment retired every old relocation/backport/adapter row."""
+    """The current table contains only declared-unsupported rows."""
     assert compat_table.ENTRIES
     assert {entry.kind for entry in compat_table.ENTRIES} == {compat_table.UNSUPPORTED}
     assert all(
@@ -222,7 +222,6 @@ def test_unsupported_entries_are_never_served_as_imports():
         {"kind": compat_table.ADAPTER, "source": None, "adapter": None},
         {"kind": compat_table.CAPABILITY, "names": (), "target": None},
         {"kind": compat_table.CAPABILITY, "names": (), "unsupported": ()},
-        {"kind": compat_table.UNSUPPORTED, "names": (), "unsupported": ("x",)},
         {"kind": compat_table.UNSUPPORTED, "unsupported": ()},
     ],
 )
@@ -257,6 +256,17 @@ def test_malformed_entries_are_rejected(kwargs):
 )
 def test_version_matching(specifier, version, expected):
     assert version_matches(specifier, version) is expected
+
+
+def test_unsupported_entry_may_declare_an_absent_module():
+    entry = _entry(
+        module="vllm.v1.test_missing",
+        names=(),
+        kind=compat_table.UNSUPPORTED,
+        source=None,
+        unsupported=("optional missing module",),
+    )
+    assert entry.names == ()
 
 
 def test_unsupported_paths_are_reported_on_the_current_pin(tmp_path):
@@ -448,6 +458,140 @@ def test_adapter_patches_a_pinned_module(tmp_path):
     )
     assert failed.returncode != 0
     assert "TypeError" in failed.stderr
+
+
+def test_a_stale_relocation_fails_loudly(tmp_path):
+    """A relocation row whose source lacks a declared symbol must fail import."""
+    site = _make_site(tmp_path)
+    _write(site / "vllm" / "v1" / "__init__.py")
+    _write(site / "vllm" / "v1" / "test_origin.py", "class Other:\n    pass\n")
+    entry = _entry(
+        module="vllm.v1.test_moved",
+        names=("ThisSymbolDoesNotExist",),
+        source="vllm.v1.test_origin",
+    )
+    proc = _run_raw(
+        site,
+        "from vllm.v1.test_moved import ThisSymbolDoesNotExist\n",
+        entries=(entry,),
+    )
+    assert proc.returncode != 0
+    assert "table entry is stale" in proc.stderr
+
+
+def test_an_adapter_that_patches_nothing_fails_the_import(tmp_path):
+    """An adapter matching nothing must fail loudly, not silently no-op."""
+    site = _make_site(tmp_path)
+    _write(site / "vllm" / "v1" / "__init__.py")
+    _write(site / "vllm" / "v1" / "test_adapter.py", "def f(a):\n    return a\n")
+    adapters = tmp_path / "test-adapters"
+    _write(
+        adapters / "test_adapter.py",
+        "def apply(module):\n    return []\n",
+    )
+    entry = _entry(
+        module="vllm.v1.test_adapter",
+        names=("f",),
+        kind=compat_table.ADAPTER,
+        source=None,
+        adapter="test_adapter",
+    )
+    proc = _run_raw(
+        site,
+        "import vllm.v1.test_adapter\n",
+        entries=(entry,),
+        adapter_dir=adapters,
+    )
+    assert proc.returncode != 0
+    assert "patched nothing" in proc.stderr
+
+
+def test_a_satisfied_adapter_does_not_break_the_import(tmp_path):
+    """A pin that already has the new shape is stale, but still importable."""
+    site = _make_site(tmp_path)
+    _write(site / "vllm" / "v1" / "__init__.py")
+    _write(
+        site / "vllm" / "v1" / "test_adapter.py",
+        "def f(a, new=False):\n    return (a, new)\n",
+    )
+    adapters = tmp_path / "test-adapters"
+    _write(
+        adapters / "test_adapter.py",
+        """
+        def apply(module):
+            return []
+
+        def is_satisfied(module):
+            return True
+        """,
+    )
+    entry = _entry(
+        module="vllm.v1.test_adapter",
+        names=("f",),
+        kind=compat_table.ADAPTER,
+        source=None,
+        adapter="test_adapter",
+    )
+    result = _run(
+        site,
+        """
+        import vllm.v1.test_adapter as mod
+        result["value"] = list(mod.f(1, new=True))
+        result["marker"] = mod.__vllm_musa_adapted__
+        """,
+        entries=(entry,),
+        adapter_dir=adapters,
+    )
+    assert result["value"] == [1, True]
+    assert result["marker"]["names"] == []
+    assert result["marker"]["stale"] is True
+
+
+def test_adapter_warns_when_the_module_was_already_imported(tmp_path):
+    """Installing too late cannot work, and must say so rather than look fine."""
+    site = _make_site(tmp_path)
+    _write(site / "vllm" / "v1" / "__init__.py")
+    _write(site / "vllm" / "v1" / "test_adapter.py", "def f(a):\n    return a\n")
+    adapters = tmp_path / "test-adapters"
+    _write(
+        adapters / "test_adapter.py",
+        "def apply(module):\n    return []\n",
+    )
+    script = textwrap.dedent(
+        """
+        import logging
+        logging.basicConfig(level=logging.WARNING)
+        from vllm_musa.omni_compat import table
+        table.ENTRIES = (
+            table.ShimEntry(
+                module="vllm.v1.test_adapter",
+                names=("f",),
+                kind=table.ADAPTER,
+                source=None,
+                adapter="test_adapter",
+                applies_to="<0.37",
+                reason="fixture",
+                remove_when="fixture",
+            ),
+        )
+        import vllm.v1.test_adapter  # before the shim: too late
+        import vllm_musa.omni_compat as compat
+        compat.install()
+        """
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env={
+            "PYTHONPATH": f"{site}:{ROOT}",
+            "PATH": "/usr/bin:/bin",
+            "VLLM_VERSION": PIN_VERSION,
+        },
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "already imported" in proc.stderr
 
 
 # --------------------------------------------------------------------------- #
@@ -940,6 +1084,52 @@ def test_staleness_reports_a_pin_that_now_provides_the_unsupported_symbol(tmp_pa
     result = tool.audit_staleness(complete, table)
     assert result["status"] == "fail"
     assert result["stale"][0]["kind"] == compat_table.UNSUPPORTED
+
+
+@pytest.mark.parametrize("names", [(), ("Dummy",)])
+def test_imports_pass_declares_an_absent_module(tmp_path, names):
+    tool = _load_audit_tool()
+    entry = compat_table.ShimEntry(
+        module="vllm.missing",
+        names=names,
+        kind=compat_table.UNSUPPORTED,
+        applies_to="<0.37",
+        reason="optional module",
+        remove_when="the pin provides vllm.missing",
+        unsupported=("optional missing module",),
+    )
+    table = _Table((entry,))
+    index = tool.VllmIndex(root=tmp_path, version=PIN_VERSION, modules={"vllm": set()})
+    item = tool.OmniImport("vllm.missing", None, "omni.py", 1, False)
+    result = tool.audit_imports([item], index, table)
+    assert result["status"] == "pass"
+    assert result["declared_unsupported"][0]["name"] is None
+
+
+def test_staleness_reports_a_pin_that_now_provides_an_unsupported_module(tmp_path):
+    tool = _load_audit_tool()
+    entry = compat_table.ShimEntry(
+        module="vllm.missing",
+        names=(),
+        kind=compat_table.UNSUPPORTED,
+        applies_to="<0.37",
+        reason="optional module",
+        remove_when="the pin provides vllm.missing",
+        unsupported=("optional missing module",),
+    )
+    table = _Table((entry,))
+    missing = tool.VllmIndex(
+        root=tmp_path, version=PIN_VERSION, modules={"vllm": set()}
+    )
+    assert tool.audit_staleness(missing, table)["status"] == "pass"
+    present = tool.VllmIndex(
+        root=tmp_path,
+        version=PIN_VERSION,
+        modules={"vllm": set(), "vllm.missing": set()},
+    )
+    result = tool.audit_staleness(present, table)
+    assert result["status"] == "fail"
+    assert result["stale"][0]["module"] == "vllm.missing"
 
 
 def test_main_passes_declared_unsupported_gaps(tmp_path, capsys, monkeypatch):

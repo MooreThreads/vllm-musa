@@ -70,7 +70,8 @@ class ShimEntry:
     """The module name the Omni tree imports."""
 
     names: tuple[str, ...]
-    """Symbols Omni imports from ``module``. Documented and verified, not enforced."""
+    """Symbols Omni imports from ``module``. An empty tuple on ``UNSUPPORTED``
+    declares the module itself absent rather than individual symbols."""
 
     kind: str
     """One of :data:`KINDS`."""
@@ -121,20 +122,18 @@ class ShimEntry:
                 raise ValueError(f"{self.module}: {CAPABILITY} needs unsupported=")
         if self.kind == UNSUPPORTED and not self.unsupported:
             raise ValueError(f"{self.module}: {UNSUPPORTED} needs unsupported=")
-        if self.kind != CAPABILITY and not self.names:
+        if self.kind not in (CAPABILITY, UNSUPPORTED) and not self.names:
             raise ValueError(
                 f"{self.module}: names= must list the symbols Omni imports"
             )
 
 
 # --------------------------------------------------------------------------- #
-# vLLM-Omni main on the vLLM 0.36.0 pin.
+# vLLM-Omni main against the vLLM 0.36.0 pin.
 #
-# The 0.36 alignment retired the old relocation/backport/adapter entries. The
-# rows below are the remaining post-0.36 references that the pin cannot serve;
-# they are optional models/features or non-MUSA platform paths. The audit reports
-# them as declared unsupported and the finder never synthesizes them. See
-# docs/omni_compat.md for the current measurements.
+# The rows below are the Omni references the pin cannot serve. They are optional
+# models/features or non-MUSA platform paths; the audit reports them as declared
+# unsupported and the finder never synthesizes them. See docs/omni_compat.md.
 # --------------------------------------------------------------------------- #
 ENTRIES: tuple[ShimEntry, ...] = (
     ShimEntry(
