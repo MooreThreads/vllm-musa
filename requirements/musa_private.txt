@@ -25,4 +25,7 @@ deep_ep==1.1.0+musa5.2.0torch2.13.0.post1
 # release.
 triton==3.2.0
 apache-tvm-ffi==0.1.11.post1+musa.1
-torch-c-dlpack-ext==0.1.5
+# The MUSA index also carries a newly built MUSA variant under 0.1.5, which
+# a bare public-version pin now selects; pin the MUSA build explicitly so the
+# installed cohort matches the verifier and the 5.2 stack.
+torch-c-dlpack-ext==0.1.5+musa.1
