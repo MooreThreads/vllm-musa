@@ -200,7 +200,7 @@ paths.
      `adapters/` exposing `apply(module) -> list[str]`;
    * present name, changed meaning -> `CAPABILITY` naming the unsupported path;
    * absent module or symbol intentionally not provided -> `UNSUPPORTED` with
-     the feature path.
+     the feature path (`names=()` for an absent module).
 3. Add tests for both the positive and negative cases. The retained framework
    tests exercise relocation, backport and adapter rows with synthetic entries.
 4. Build the image and run the hardware smoke. Static passes cannot see
