@@ -32,10 +32,11 @@ Generate a video with stereo audio from a text prompt using
 For the [prebuilt image](#prebuilt-image), set the environment variables and
 change the pipeline class as described there before starting the server.
 
-For a source build, pass a vLLM-MUSA base image compatible with your
-MAGI-2-enabled vLLM-Omni checkout to `docker/build_omni_image.sh` with `--base`.
-Use `--target test` for an editable install so the MUSA routing kernel can
-find `tl_atomic_helper.h`.
+For a source build, check `vllm.__version__` in the prebuilt MAGI-2 image.
+Choose the vLLM-MUSA branch whose `VLLM_TAG` in `third_party/PINS` matches
+that release. Pass the matching base image to `docker/build_omni_image.sh`
+with `--base`. Use `--target test` for an editable vLLM-Omni install so the
+MUSA routing kernel can find `tl_atomic_helper.h`.
 
 Start the container with all eight GPUs, host networking and host IPC.
 Mount the [assembled checkpoint](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/README.md#prepare-the-checkpoint)
