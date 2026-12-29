@@ -399,10 +399,12 @@ RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
             --private-requirements /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
             --output /tmp/mate-tilelang-public-dependencies.txt && \
         PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
+            -c /tmp/vllm-runtime-requirements/requirements/common.txt \
             --only-binary=:all: \
             -r /tmp/mate-tilelang-public-dependencies.txt; \
     fi && \
     PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
+        -c /tmp/vllm-runtime-requirements/requirements/common.txt \
         --only-binary=:all: \
         -r /tmp/mate-build-public-dependencies.txt && \
     python -m pip install --no-index --force-reinstall --no-deps --no-cache-dir /tmp/mate-wheels/*.whl
