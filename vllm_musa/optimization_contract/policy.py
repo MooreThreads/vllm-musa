@@ -141,10 +141,9 @@ def deepseek_v4_indexer_shardq_enabled(
     attention = vllm_config.attention_config
     return (
         contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
-        and contract.execution.tensor_parallel_size > 1
-        and contract.execution.decode_context_parallel_size == 1
-        and contract.execution.prefill_context_parallel_size == 1
+        and not contract.execution.enable_dbo
         and attention.sparse_mla_shard_q
+        and attention.hisparse_config is None
         and contract.execution.cudagraph_mode != "full"
     )
 
