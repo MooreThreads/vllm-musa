@@ -6,14 +6,36 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py.patch
 ---
- .../layers/mamba/ops/ssd_chunk_scan.py        | 87 +++++++++++++++++--
- 1 file changed, 80 insertions(+), 7 deletions(-)
+ .../layers/mamba/ops/ssd_chunk_scan.py        | 116 +++++++++++++++---
+ 1 file changed, 102 insertions(+), 14 deletions(-)
 
 diff --git a/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py b/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
-index 9706ba01f2..9e02db8e10 100644
+index 9706ba01f2..a5f897ad18 100644
 --- a/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
 +++ b/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py
-@@ -44,8 +44,49 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
+@@ -24,6 +24,21 @@ from vllm.triton_utils.allocation import set_triton_allocator
+ TRITON_22 = version.parse(triton.__version__) >= version.parse("2.2.0")
+ 
+ 
++# Resolve the in-kernel tensor-descriptor builtin once at import. The TD load
++# helpers reference this module-level name so Triton's JIT cache-key AST walk
++# resolves a real symbol even on Triton 3.2 builds that lack the builtin. On
++# those builds USE_TD is never enabled, so the fallback is only ever hashed.
++if hasattr(tl, "make_tensor_descriptor"):
++    make_tensor_descriptor = tl.make_tensor_descriptor
++elif hasattr(tl, "_experimental_make_tensor_descriptor"):
++    make_tensor_descriptor = tl._experimental_make_tensor_descriptor
++else:
++
++    @triton.jit
++    def make_tensor_descriptor(base, shape, strides, block_shape, _builder=None):
++        return None
++
++
+ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config]:
+     """Drop the configs that Triton miscompiles on sm90.
+ 
+@@ -44,8 +59,49 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
      ]
  
  
@@ -65,7 +87,7 @@ index 9706ba01f2..9e02db8e10 100644
          [
              # =================================================================
              # Higher warp count configs for better latency hiding
-@@ -173,8 +214,21 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
+@@ -173,8 +229,21 @@ def _drop_racy_wgmma_configs(configs: list[triton.Config]) -> list[triton.Config
                  num_warps=2,
              ),
          ]
@@ -89,7 +111,7 @@ index 9706ba01f2..9e02db8e10 100644
  )
  @triton.jit
  def _chunk_scan_fwd_kernel(
-@@ -231,6 +285,7 @@ def _chunk_scan_fwd_kernel(
+@@ -231,6 +300,7 @@ def _chunk_scan_fwd_kernel(
      stride_D_head: tl.constexpr,
      # Meta-parameters
      IS_CAUSAL: tl.constexpr,
@@ -97,7 +119,23 @@ index 9706ba01f2..9e02db8e10 100644
      HAS_D: tl.constexpr,
      D_HAS_HDIM: tl.constexpr,
      HAS_Z: tl.constexpr,
-@@ -363,7 +418,11 @@ def _chunk_scan_fwd_kernel(
+@@ -316,13 +386,13 @@ def _chunk_scan_fwd_kernel(
+         BLOCK_K_DSTATE: tl.constexpr = (
+             BLOCK_SIZE_DSTATE if BLOCK_SIZE_DSTATE <= 128 else BLOCK_SIZE_K
+         )
+-        C_desc = tl.make_tensor_descriptor(
++        C_desc = make_tensor_descriptor(
+             C_ptr,
+             shape=[chunk_size_limit, dstate],
+             strides=[stride_C_seqlen, 1],
+             block_shape=[BLOCK_SIZE_M, BLOCK_K_DSTATE],
+         )
+-        prev_states_desc = tl.make_tensor_descriptor(
++        prev_states_desc = make_tensor_descriptor(
+             prev_states_ptr,
+             shape=[hdim, dstate],
+             strides=[prev_states_hdim, 1],
+@@ -363,7 +433,11 @@ def _chunk_scan_fwd_kernel(
              )
              prev_states = prev_states.to(C_ptr.dtype.element_ty)
  
@@ -110,7 +148,7 @@ index 9706ba01f2..9e02db8e10 100644
  
      else:
          prev_states_ptrs = (
-@@ -390,7 +449,10 @@ def _chunk_scan_fwd_kernel(
+@@ -390,7 +464,10 @@ def _chunk_scan_fwd_kernel(
                      other=0.0,
                  )
                  prev_states = prev_states.to(C_ptr.dtype.element_ty)
@@ -122,7 +160,50 @@ index 9706ba01f2..9e02db8e10 100644
              C_ptrs += BLOCK_SIZE_K
              prev_states_ptrs += BLOCK_SIZE_K
          acc *= scale_m[:, None]
-@@ -598,6 +660,16 @@ def _chunk_scan_fwd(
+@@ -405,13 +482,13 @@ def _chunk_scan_fwd_kernel(
+     dt_ptrs = dt_ptr + offs_k * stride_dt_csize
+     dA_cumsum_ptrs = dA_cumsum_ptr + offs_k * stride_dA_cs_csize
+     if USE_TD:
+-        cb_desc = tl.make_tensor_descriptor(
++        cb_desc = make_tensor_descriptor(
+             cb_ptr,
+             shape=[chunk_size, chunk_size],
+             strides=[stride_cb_csize_m, 1],
+             block_shape=[BLOCK_SIZE_M, BLOCK_SIZE_K],
+         )
+-        x_desc = tl.make_tensor_descriptor(
++        x_desc = make_tensor_descriptor(
+             x_ptr,
+             shape=[chunk_size_limit, hdim],
+             strides=[stride_x_seqlen, 1],
+@@ -472,7 +549,7 @@ def _chunk_scan_fwd_kernel(
+         else:
+             D = tl.load(D_ptr + pid_h * stride_D_head).to(tl.float32)
+         if USE_TD:
+-            x_residual_desc = tl.make_tensor_descriptor(
++            x_residual_desc = make_tensor_descriptor(
+                 x_ptr,
+                 shape=[chunk_size_limit, hdim],
+                 strides=[stride_x_seqlen, 1],
+@@ -493,7 +570,7 @@ def _chunk_scan_fwd_kernel(
+     if HAS_Z:
+         z_ptr += chunk_seqlen_start * stride_z_seqlen + pid_h * stride_z_head
+         if USE_TD:
+-            z_desc = tl.make_tensor_descriptor(
++            z_desc = make_tensor_descriptor(
+                 z_ptr,
+                 shape=[chunk_size_limit, hdim],
+                 strides=[stride_z_seqlen, 1],
+@@ -515,7 +592,7 @@ def _chunk_scan_fwd_kernel(
+ 
+     out_ptr += chunk_seqlen_start * stride_out_seqlen + pid_h * stride_out_head
+     if USE_TD:
+-        out_desc = tl.make_tensor_descriptor(
++        out_desc = make_tensor_descriptor(
+             out_ptr,
+             shape=[chunk_size_limit, hdim],
+             strides=[stride_out_seqlen, 1],
+@@ -598,6 +675,16 @@ def _chunk_scan_fwd(
          else (0, 0, 0, 0)
      )
  
@@ -139,7 +220,7 @@ index 9706ba01f2..9e02db8e10 100644
      launch_autotuned(
          _chunk_scan_fwd_kernel,
          grid,
-@@ -611,7 +683,7 @@ def _chunk_scan_fwd(
+@@ -611,7 +698,7 @@ def _chunk_scan_fwd(
          C_ptr=C,
          states_ptr=states,
          D_ptr=D,
@@ -148,7 +229,7 @@ index 9706ba01f2..9e02db8e10 100644
          cu_chunk_seqlens_ptr=cu_chunk_seqlens,
          chunk_size=chunk_size,
          hdim=headdim,
-@@ -650,6 +722,7 @@ def _chunk_scan_fwd(
+@@ -650,6 +737,7 @@ def _chunk_scan_fwd(
          stride_init_states_dstate=initial_states_strides[3],
          stride_D_head=D.stride(0) if D is not None else 0,
          IS_CAUSAL=True,
