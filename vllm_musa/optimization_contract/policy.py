@@ -609,9 +609,7 @@ def musa_forward_context(vllm_config: Any, num_tokens: int | None) -> dict[str, 
     return {}
 
 
-def run_musa_mega_mhc_warmup(
-    worker: Any, cudagraph_capture_sizes: list[int]
-) -> None:
+def run_musa_mega_mhc_warmup(worker: Any, cudagraph_capture_sizes: list[int]) -> None:
     """Pre-compile the MATE MegaMHC buckets for eligible DeepSeek-V4.1 layers."""
     max_tokens = worker.scheduler_config.max_num_batched_tokens
     if not use_mega_mhc(worker.vllm_config, max_tokens):
