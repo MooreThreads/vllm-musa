@@ -1149,6 +1149,28 @@ class FlashAttentionImpl(AttentionImpl):
             and not self.kv_cache_dtype.startswith("fp8")
         )
 
+        # MUSA: layer-static eligibility for the MP22 (MTT S4000) Split-KV
+        # decode fast path. Stays False on S5000 (mp_31) and all other arches.
+        musa_mod = getattr(torch, "musa", None)
+        self._mp22_split_kv_ok = (
+            current_platform.is_musa()
+            and musa_mod is not None
+            and musa_mod.is_available()
+            and tuple(musa_mod.get_device_capability()) == (2, 2)
+            and self.attn_type == AttentionType.DECODER
+            and self.sinks is None
+            and self.alibi_slopes is None
+            and self.head_size == 128
+            and self.num_heads % self.num_kv_heads == 0
+            and (
+                self.sliding_window is None
+                or (self.sliding_window[0] < 0 and self.sliding_window[1] < 0)
+            )
+            and not self.logits_soft_cap
+            and self.kv_cache_dtype in ("auto", "float16", "bfloat16")
+            and not self.batch_invariant_enabled
+        )
+
         # mate's FMHA requires q, k and v to share a dtype, so an fp8 KV cache needs an
         # fp8 query. Letting the layer quantize Q keeps the two in step; on a non-fp8
         # cache the layer leaves the query untouched.
@@ -1163,6 +1185,46 @@ class FlashAttentionImpl(AttentionImpl):
         # ==================== MUSA ADAPTATION ====================
         self.dcp_combine = dcp_a2a_lse_reduce if dcp_a2a else _musa_cp_lse_ag_out_rs
         # ========================== END ==========================
+
+    def _try_mp22_split_kv_decode(
+        self,
+        q: torch.Tensor,
+        key_cache: torch.Tensor,
+        value_cache: torch.Tensor,
+        page_table: torch.Tensor,
+        cache_seqlens: torch.Tensor,
+        out: torch.Tensor,
+    ) -> bool:
+        if not self._mp22_split_kv_ok:
+            return False
+        from vllm_musa.kernels.mp22_split_kv_decode import (
+            can_use_mp22_split_kv_decode,
+            mp22_split_kv_decode,
+        )
+
+        if not can_use_mp22_split_kv_decode(
+            q,
+            key_cache,
+            value_cache,
+            page_table,
+            cache_seqlens,
+            out,
+            layer_eligible=True,
+            max_seqlen_q=1,
+        ):
+            return False
+        return (
+            mp22_split_kv_decode(
+                q,
+                key_cache,
+                value_cache,
+                page_table,
+                cache_seqlens,
+                out,
+                self.scale,
+            )
+            is not None
+        )
 
     def forward(
         self,
@@ -1296,29 +1358,43 @@ class FlashAttentionImpl(AttentionImpl):
                 if use_decode_fast_path:
                     # MUSA branch 1/4 - pure decode batch (no prefill, 1 query
                     # token per seq): whole batch attends through the paged KV
-                    # cache decode kernel.
-                    decode_descale_shape = (num_decodes, self.num_kv_heads)
-                    decode_output = flash_attn_with_kvcache(
-                        q=query[:num_decode_tokens].view(
-                            -1, self.num_heads, self.head_size
-                        ),
-                        k_cache=key_cache,
-                        v_cache=value_cache,
-                        page_table=attn_metadata.decode_block_table,
-                        cache_seqlens=attn_metadata.decode_seq_lens,
-                        cu_seqlens_q=attn_metadata.decode_query_start_loc,
-                        max_seqlen_q=1,
-                        softmax_scale=self.scale,
-                        causal=attn_metadata.causal,
-                        window_size=sliding_window_size,
-                        softcap=self.logits_soft_cap,
-                        q_descale=layer._q_scale.expand(decode_descale_shape),
-                        k_descale=layer._k_scale.expand(decode_descale_shape),
-                        v_descale=layer._v_scale.expand(decode_descale_shape),
-                        scheduler_metadata=attn_metadata.scheduler_metadata,
-                        num_splits=attn_metadata.max_num_splits,
+                    # cache decode kernel (or MP22 Split-KV fast path on S4000).
+                    decode_q = query[:num_decode_tokens].view(
+                        -1, self.num_heads, self.head_size
                     )
-                    output[:num_decode_tokens] = decode_output
+                    if not (
+                        self._mp22_split_kv_ok
+                        and self._try_mp22_split_kv_decode(
+                            decode_q,
+                            key_cache,
+                            value_cache,
+                            attn_metadata.decode_block_table,
+                            attn_metadata.decode_seq_lens,
+                            output[:num_decode_tokens].view(
+                                -1, self.num_heads, self.head_size
+                            ),
+                        )
+                    ):
+                        decode_descale_shape = (num_decodes, self.num_kv_heads)
+                        decode_output = flash_attn_with_kvcache(
+                            q=decode_q,
+                            k_cache=key_cache,
+                            v_cache=value_cache,
+                            page_table=attn_metadata.decode_block_table,
+                            cache_seqlens=attn_metadata.decode_seq_lens,
+                            cu_seqlens_q=attn_metadata.decode_query_start_loc,
+                            max_seqlen_q=1,
+                            softmax_scale=self.scale,
+                            causal=attn_metadata.causal,
+                            window_size=sliding_window_size,
+                            softcap=self.logits_soft_cap,
+                            q_descale=layer._q_scale.expand(decode_descale_shape),
+                            k_descale=layer._k_scale.expand(decode_descale_shape),
+                            v_descale=layer._v_scale.expand(decode_descale_shape),
+                            scheduler_metadata=attn_metadata.scheduler_metadata,
+                            num_splits=attn_metadata.max_num_splits,
+                        )
+                        output[:num_decode_tokens] = decode_output
                 elif (
                     num_decodes == 0
                     and num_prefills > 0
@@ -1379,24 +1455,38 @@ class FlashAttentionImpl(AttentionImpl):
                     # decode-only slice; a mixed step runs eager (never captured
                     # under FULL_DECODE_ONLY), so the kernel builds its own
                     # decode schedule.
-                    output[:num_decode_tokens] = flash_attn_with_kvcache(
-                        q=query[:num_decode_tokens].view(
-                            -1, self.num_heads, self.head_size
-                        ),
-                        k_cache=key_cache,
-                        v_cache=value_cache,
-                        page_table=attn_metadata.decode_block_table,
-                        cache_seqlens=attn_metadata.decode_seq_lens,
-                        cu_seqlens_q=attn_metadata.decode_query_start_loc,
-                        max_seqlen_q=1,
-                        softmax_scale=self.scale,
-                        causal=attn_metadata.causal,
-                        window_size=sliding_window_size,
-                        softcap=self.logits_soft_cap,
-                        k_descale=layer._k_scale.expand(decode_descale_shape),
-                        v_descale=layer._v_scale.expand(decode_descale_shape),
-                        num_splits=attn_metadata.max_num_splits,
+                    decode_q = query[:num_decode_tokens].view(
+                        -1, self.num_heads, self.head_size
                     )
+                    if not (
+                        self._mp22_split_kv_ok
+                        and self._try_mp22_split_kv_decode(
+                            decode_q,
+                            key_cache,
+                            value_cache,
+                            attn_metadata.decode_block_table,
+                            attn_metadata.decode_seq_lens,
+                            output[:num_decode_tokens].view(
+                                -1, self.num_heads, self.head_size
+                            ),
+                        )
+                    ):
+                        output[:num_decode_tokens] = flash_attn_with_kvcache(
+                            q=decode_q,
+                            k_cache=key_cache,
+                            v_cache=value_cache,
+                            page_table=attn_metadata.decode_block_table,
+                            cache_seqlens=attn_metadata.decode_seq_lens,
+                            cu_seqlens_q=attn_metadata.decode_query_start_loc,
+                            max_seqlen_q=1,
+                            softmax_scale=self.scale,
+                            causal=attn_metadata.causal,
+                            window_size=sliding_window_size,
+                            softcap=self.logits_soft_cap,
+                            k_descale=layer._k_scale.expand(decode_descale_shape),
+                            v_descale=layer._v_scale.expand(decode_descale_shape),
+                            num_splits=attn_metadata.max_num_splits,
+                        )
                     flash_attn_varlen_func(
                         q=query[num_decode_tokens:num_actual_tokens].view(
                             -1, self.num_heads, self.head_size
