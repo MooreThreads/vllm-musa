@@ -37,6 +37,15 @@ automatically. Set
 `VLLM_USE_V2_MODEL_RUNNER=0` to force V1 or `1` to force V2 when diagnosing a
 model-specific issue.
 
+## Local expert routes
+
+For GLM DSA BF16/FP8 with expert parallelism enabled and expert load
+balancing disabled, per-expert DeepGEMM packs local routes when an expert
+map is available and no precomputed expert token metadata
+(`expert_tokens_meta`) is supplied.
+Set `--kernel-config '{"enable_moe_packed_routes": false}'` to keep the
+original permutation without disabling per-expert GEMM.
+
 ## MoE FP8 activation quantization
 
 On eligible GLM-5.x DSA models with BF16 activations and FP8 weights, batched

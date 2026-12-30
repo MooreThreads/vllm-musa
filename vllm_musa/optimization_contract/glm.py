@@ -32,6 +32,8 @@ def resolve_glm_contract(
         preferred.add(OptimizationFeature.MOE_MASKED_FP8_ROW_SPLIT)
         preferred.add(OptimizationFeature.GLM5_SHARED_EXPERT_OVERLAP)
         preferred.add(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
+        if execution.enable_expert_parallel and not execution.enable_eplb:
+            preferred.add(OptimizationFeature.MOE_PACKED_ROUTES)
         if model.uses_mla:
             preferred.add(OptimizationFeature.SPARSE_MLA_PACK_WEIGHTS)
             preferred.add(OptimizationFeature.SPARSE_MLA_DIRECT_V_UP)
