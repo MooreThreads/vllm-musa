@@ -23,7 +23,7 @@ Generate video with stereo audio from a text prompt using the BF16
 
 | Item | Value |
 |---|---|
-| Hardware | 8x S5000 (80 GiB each), TP1, Ulysses degree 8 |
+| Hardware | 8x S5000, TP1, Ulysses degree 8 |
 | Source install | BF16 development weights, pinned host cache off, 4-second request, 102 frames with stereo audio |
 | Prebuilt image | BF16 development weights, [10-second D05 request](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/MAGI-2-requests.md#text-variations), 250 frames with stereo audio |
 

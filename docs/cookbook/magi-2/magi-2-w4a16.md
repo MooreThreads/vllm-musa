@@ -24,7 +24,7 @@ INT4 weights in groups of 128.
 
 | Item | Value |
 |---|---|
-| Hardware | 8x S5000 (80 GiB each), TP1, Ulysses degree 8 |
+| Hardware | 8x S5000, TP1, Ulysses degree 8 |
 | Prebuilt image | W4A16 checkpoint, [10-second D05 request](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/MAGI-2-requests.md#text-variations), 250 frames with stereo audio |
 
 ## Launching the server
@@ -51,7 +51,7 @@ vllm serve /models/MAGI-2 --omni --model-class-name Magi2BasePipeline \
 ## Generating a video
 
 In a second terminal, use the [four-second request and download steps](magi-2.md#generating-a-video)
-from the BF16 recipe. The request format is the same for all three precisions.
+from the BF16 recipe.
 
 ## Configuration notes
 
