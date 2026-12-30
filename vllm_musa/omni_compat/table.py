@@ -156,7 +156,11 @@ ENTRIES: tuple[ShimEntry, ...] = (
     ),
     ShimEntry(
         module="vllm.model_executor.models.minicpmo5_5",
-        names=("MiniCPMO5_5",),
+        names=(
+            "MiniCPMO5_5",
+            "MiniCPMO5_5MultiModalProcessor",
+            "MiniCPMO5_5ProcessingInfo",
+        ),
         kind=UNSUPPORTED,
         applies_to="<0.37",
         reason=(
@@ -164,7 +168,8 @@ ENTRIES: tuple[ShimEntry, ...] = (
             "lives in a module added after the 0.36.0 pin."
         ),
         remove_when=(
-            "the pin provides vllm.model_executor.models.minicpmo5_5.MiniCPMO5_5."
+            "the pin provides MiniCPMO5_5, MiniCPMO5_5MultiModalProcessor and "
+            "MiniCPMO5_5ProcessingInfo in vllm.model_executor.models.minicpmo5_5."
         ),
         unsupported=(
             "MiniCPM-o 5.5 duplex model (optional model; "

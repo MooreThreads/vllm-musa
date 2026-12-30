@@ -52,9 +52,9 @@ vLLM 0.36.0 pin reports:
 
 | Pass | Result |
 |---|---|
-| imports | 5105 checked, 0 shimmed, 2 declared unsupported, 0 blocking |
+| imports | 5163 checked, 0 shimmed, 4 declared unsupported, 0 blocking |
 | module attributes | 162 checked, 0 shimmed, 3 declared unsupported, 0 missing |
-| calls | 1783 calls to 295 pinned symbols, 0 pin offences, 1 declared upstream Omni bug |
+| calls | 1797 calls to 295 pinned symbols, 0 pin offences, 1 declared upstream Omni bug |
 | staleness | 4 declared unsupported rows still needed, 0 stale |
 | semantics | skipped (no `--target-vllm` in the build gate) |
 
@@ -64,8 +64,9 @@ defects. The four `UNSUPPORTED` rows are:
 
 * `vllm.v1.cudagraph_dispatcher.CudagraphDispatcher` — optional Mammoth MoE
   cudagraph routing;
-* `vllm.model_executor.models.minicpmo5_5.MiniCPMO5_5` — the optional MiniCPM-o
-  5.5 model;
+* `vllm.model_executor.models.minicpmo5_5.MiniCPMO5_5`,
+  `MiniCPMO5_5MultiModalProcessor`, and `MiniCPMO5_5ProcessingInfo` — the
+  optional MiniCPM-o 5.5 model;
 * `vllm.v1.sample.ops.topk_topp_sampler.empty_exponential_noise_like` and
   `sample_with_exponential_noise` — optional batched seeded sampling helpers that
   `vllm_omni/patch.py` feature-detects, keeping the stock fallback;
