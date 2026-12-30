@@ -150,7 +150,8 @@ for the VAE fast-path and image-editing options.
 | MAGI-2 | W4A16 | 16 | 8x S5000, TP1, Ulysses 8 | [Open recipe](magi-2/magi-2-w4a16.md) |
 
 All three recipes use `/v1/videos` to generate video with stereo audio.
-The FP8 and W4A16 examples use the prebuilt MAGI-2 image.
+Each recipe covers the prebuilt MAGI-2 image. The BF16 and FP8 recipes
+also explain how to run from source.
 
 ## Verify a server
 

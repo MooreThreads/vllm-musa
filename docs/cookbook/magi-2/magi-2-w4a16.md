@@ -2,8 +2,8 @@
 
 ## Overview
 
-Generate video with stereo audio using symmetric INT4 weights in groups of 128.
-This recipe uses the prebuilt MAGI-2 image.
+Generate video with stereo audio using a W4A16 checkpoint with symmetric
+INT4 weights in groups of 128.
 
 ## At a glance
 
@@ -29,10 +29,9 @@ This recipe uses the prebuilt MAGI-2 image.
 
 ## Launching the server
 
-This recipe uses the prebuilt image
-`registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2`.
-Start the container with all eight GPUs, host networking and host IPC.
-Mount the assembled W4A16 checkpoint at `/models/MAGI-2`.
+Start `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2` with
+all eight GPUs, host networking and host IPC. Mount the assembled W4A16
+checkpoint at `/models/MAGI-2`.
 
 ```bash
 export VLLM_DLO_ASYNC_PREFETCH=1
@@ -53,3 +52,10 @@ vllm serve /models/MAGI-2 --omni --model-class-name Magi2BasePipeline \
 
 In a second terminal, use the [four-second request and download steps](magi-2.md#generating-a-video)
 from the BF16 recipe. The request format is the same for all three precisions.
+
+## Configuration notes
+
+Use a [prequantized W4A16 checkpoint](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/MAGI-2-MUSA-MTTS5000.md#w4a16-checkpoints)
+and leave online quantization and the BF16 host cache off. The loader detects
+packed INT4 weights in `base/` and unpacks them into BF16 on the host.
+Allow enough host memory for the unpacked weights.
