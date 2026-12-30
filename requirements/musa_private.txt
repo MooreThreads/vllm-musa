@@ -25,4 +25,4 @@ deep_ep==1.1.0+musa5.2.0torch2.13.0.post1
 # release.
 triton==3.2.0
 apache-tvm-ffi==0.1.11.post1+musa.1
-torch-c-dlpack-ext==0.1.5
+torch-c-dlpack-ext==0.1.5+musa.1

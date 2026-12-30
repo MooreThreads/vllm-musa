@@ -98,7 +98,7 @@ def _version_matches(specifier: str) -> bool:
         parsed = Version(version)
     except InvalidVersion:
         return True
-    # Compare on the public segment so a local build tag (0.32.0+musa) keeps the
+    # Compare on the public segment so a local build tag (0.36.0+musa) keeps the
     # version identity of its release.
     return Version(parsed.public) in SpecifierSet(specifier)
 
@@ -270,11 +270,14 @@ def install() -> bool:
         return False
     served = {entry.module: entry for entry in table.importable_entries()}
     adapted = {entry.module: entry for entry in table.adapter_entries()}
-    if adapted:
-        sys.meta_path.insert(0, OmniCompatPathFinder(adapted, "adapt", package_dir))
-    if served:
-        sys.meta_path.append(OmniCompatPathFinder(served, "serve", package_dir))
-    return bool(served or adapted)
+    # Install both finders even when one or both maps are empty. The maps are
+    # the table's current state, while the hooks are the retained framework:
+    # an image built on the 0.36 pin has no served/adapted entries, yet the
+    # startup probe and verify_shim still assert that the framework is active.
+    # An empty finder returns None for every lookup and changes no import.
+    sys.meta_path.insert(0, OmniCompatPathFinder(adapted, "adapt", package_dir))
+    sys.meta_path.append(OmniCompatPathFinder(served, "serve", package_dir))
+    return True
 
 
 install()

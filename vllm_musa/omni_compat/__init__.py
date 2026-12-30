@@ -36,7 +36,12 @@ from vllm_musa.omni_compat._finder import (
     version_matches,
 )
 from vllm_musa.omni_compat._patcher import install_adapters
-from vllm_musa.omni_compat.table import ENTRIES, capability_entries, importable_entries
+from vllm_musa.omni_compat.table import (
+    ENTRIES,
+    capability_entries,
+    importable_entries,
+    unsupported_entries,
+)
 
 __all__ = [
     "ENABLE_ENV",
@@ -168,14 +173,14 @@ def write_pth(purelib: str | Path | None = None) -> Path:
 def unsupported_paths() -> tuple[str, ...]:
     """Feature paths the pin cannot serve for the recorded Omni tree.
 
-    These are the ``CAPABILITY`` entries: nothing is missing at import time, but
-    a pinned API means something different under the same name, so the Omni code
-    path that uses it is wrong rather than absent. An import shim cannot fix
-    them; a caller that needs one of these needs a newer pin.
+    ``CAPABILITY`` entries are semantics that look available but mean something
+    different; ``UNSUPPORTED`` entries are modules or symbols the pin does not
+    provide and the shim deliberately does not synthesize. An import shim cannot
+    fix either; a caller that needs one of these needs a newer pin.
     """
     version = installed_vllm_version()
     paths: list[str] = []
-    for entry in capability_entries():
+    for entry in (*capability_entries(), *unsupported_entries()):
         if version_matches(entry.applies_to, version):
             paths.extend(entry.unsupported)
     return tuple(paths)

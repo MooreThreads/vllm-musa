@@ -371,6 +371,8 @@ ARG MUSA_PIP_INDEX_URL
 COPY third_party/PINS /tmp/vllm-musa-pins/PINS
 COPY docker/build_mate_packages.py docker/install_mate_dependencies.py \
      build_utils/git_proxy.py /tmp/vllm-musa-mate-build/
+# tilelang-musa leaves ml-dtypes unpinned. Install its public dependencies under
+# the image's common constraints so it cannot pull numpy>=2 and break tvm_ffi.
 RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
     VLLM_MUSA_GIT_PROXY="${VLLM_MUSA_GIT_PROXY}" \
     python /tmp/vllm-musa-mate-build/build_mate_packages.py \
@@ -399,6 +401,7 @@ RUN MATE_REPOSITORY="${MATE_REPOSITORY}" \
             --private-requirements /tmp/vllm-runtime-requirements/requirements/musa_private.txt \
             --output /tmp/mate-tilelang-public-dependencies.txt && \
         PIP_INDEX_URL="${PYPI_INDEX_URL}" python -m pip install \
+            -c /tmp/vllm-runtime-requirements/requirements/common.txt \
             --only-binary=:all: \
             -r /tmp/mate-tilelang-public-dependencies.txt; \
     fi && \

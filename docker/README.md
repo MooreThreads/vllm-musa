@@ -367,6 +367,7 @@ python docker/install_mate_dependencies.py \
   --private-requirements requirements/musa_private.txt \
   --output /tmp/mate-tilelang-public-dependencies.txt
 python -m pip install --index-url "${PYPI_INDEX_URL}" \
+  -c requirements/common.txt \
   -r /tmp/mate-tilelang-public-dependencies.txt \
   -r /tmp/mate-build-public-dependencies.txt
 python -m pip install --no-index --force-reinstall --no-deps /tmp/mate-wheels/*.whl
