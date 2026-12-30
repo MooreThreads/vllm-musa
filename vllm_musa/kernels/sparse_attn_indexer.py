@@ -899,6 +899,35 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
         )
         return True
 
+    def _fill_contiguous(fp8_mqa_logits, tile_rows: int) -> bool:
+        from vllm import _custom_ops as ops
+
+        capacity = needed_src_pages * block_size
+        keys = work_q.new_empty((capacity, work_q.shape[-1]))
+        scales = kv_cache.new_empty((capacity, 4))
+        ops.cp_gather_indexer_k_quant_cache(
+            kv_cache,
+            keys[:total_seq_lens],
+            scales[:total_seq_lens],
+            paged_block_table,
+            chunk.cu_seq_lens,
+        )
+        key_cache = keys, scales.view(torch.float32).flatten()
+        for start in range(0, work_rows, tile_rows):
+            end = min(start + tile_rows, work_rows)
+            logits = fp8_mqa_logits(
+                work_q[start:end].contiguous(),
+                key_cache,
+                work_weights[start:end].contiguous(),
+                work_starts[start:end],
+                work_ends[start:end],
+                logits_dtype=_MUSA_INDEXER_LOGITS_DTYPE,
+            )
+            if not _musa_fill_chunk_from_logits(logits, start, end):
+                return False
+            del logits
+        return True
+
     def _musa_fill_with_deep_gemm_provider(_musa_deep_gemm) -> bool:
         get_num_mps = getattr(
             _musa_deep_gemm,
@@ -996,6 +1025,18 @@ def _musa_try_fill_prefill_topk_from_materialized_logits(
             if not _musa_fill_chunk_from_logits(logits, row_start, row_end):
                 return False
         return True
+
+    if chunk.contiguous_tile_rows:
+        try:
+            from mate.deep_gemm import fp8_mqa_logits
+
+            if _fill_contiguous(fp8_mqa_logits, chunk.contiguous_tile_rows):
+                return True
+        except Exception as exc:
+            logger.warning_once(
+                "MUSA contiguous MQA failed (%s); retrying with paged MQA.",
+                type(exc).__name__,
+            )
 
     provider_errors: list[str] = []
     for provider_name in ("mate.deep_gemm", "deep_gemm"):
