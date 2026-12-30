@@ -145,10 +145,12 @@ for the VAE fast-path and image-editing options.
 
 | Model | Precision | Steps | Hardware | Recipe |
 |---|---|---|---|---|
-| MAGI-2 | BF16, W8A8 FP8 | 16 | 8x S5000, TP1, Ulysses 8 | [Open recipe](magi-2/magi-2.md) |
+| MAGI-2 | BF16 | 16 | 8x S5000, TP1, Ulysses 8 | [Open recipe](magi-2/magi-2.md) |
+| MAGI-2 | FP8 | 16 | 8x S5000, TP1, Ulysses 8 | [Open recipe](magi-2/magi-2-fp8.md) |
+| MAGI-2 | W4A16 | 16 | 8x S5000, TP1, Ulysses 8 | [Open recipe](magi-2/magi-2-w4a16.md) |
 
-Use `/v1/videos` to generate a video with stereo audio. The recipe also
-covers W4A16 with the [prebuilt image](magi-2/magi-2.md#prebuilt-image).
+All three recipes use `/v1/videos` to generate video with stereo audio.
+The FP8 and W4A16 examples use the prebuilt MAGI-2 image.
 
 ## Verify a server
 

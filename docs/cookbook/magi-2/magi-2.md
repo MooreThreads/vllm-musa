@@ -1,17 +1,17 @@
-# MAGI-2 on MTT S5000
+# MAGI-2 BF16
 
 ## Overview
 
-Generate a video with stereo audio from a text prompt using
-[`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2) on eight MTT S5000 GPUs.
+Generate video with stereo audio from a text prompt using the BF16
+[`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2) checkpoint.
 
 ## At a glance
 
 | Setting | Value |
 |---|---|
 | Image | vLLM-Omni on vLLM-MUSA |
-| Hardware | 8x S5000 (80 GiB each) |
-| Precision | BF16, W8A8 FP8, W4A16 (prebuilt image only) |
+| Hardware | 8x S5000 |
+| Precision | BF16 |
 | Tensor parallelism | TP1 |
 | Sequence parallelism | Ulysses degree 8 |
 | Offload | Distributed layerwise offload (DLO) |
@@ -23,11 +23,14 @@ Generate a video with stereo audio from a text prompt using
 
 | Item | Value |
 |---|---|
-| Hardware | 8x S5000, TP1, Ulysses degree 8 |
+| Hardware | 8x S5000 (80 GiB each), TP1, Ulysses degree 8 |
 | Source install | BF16 development weights, pinned host cache off, 4-second request, 102 frames with stereo audio |
-| Prebuilt image | BF16 development weights, W8A8 FP8 and W4A16, [10-second D05 request](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/MAGI-2-requests.md#text-variations), 250 frames with stereo audio per run |
+| Prebuilt image | BF16 development weights, [10-second D05 request](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/MAGI-2-requests.md#text-variations), 250 frames with stereo audio |
 
 ## Launching the server
+
+For quantized checkpoints, see [FP8](magi-2-fp8.md) or
+[W4A16](magi-2-w4a16.md).
 
 For the [prebuilt image](#prebuilt-image), set the environment variables and
 change the pipeline class as described there before starting the server.
@@ -82,37 +85,15 @@ The launch command leaves the pinned host cache off. For ten-second BF16
 generation, the [upstream S5000 example](https://github.com/vllm-project/vllm-omni/blob/main/recipes/SandAI/MAGI-2/MAGI-2-MUSA-MTTS5000.md#start-a-server)
 uses 72 GiB of pinned host memory per worker.
 
-### W8A8 FP8 (block size 128)
-
-Mount the assembled FP8 checkpoint at `/models/MAGI-2`. Keep TP1 and append
-this option to the BF16 command.
-
-```text
---diffusion-quantization-config '{"transformer":{"method":"fp8","is_checkpoint_fp8_serialized":true,"activation_scheme":"dynamic","weight_block_size":[128,128]}}'
-```
-
 ### Prebuilt image
 
 With `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2`,
-replace `Magi2VideoPipeline` with `Magi2BasePipeline`
-in the launch command. Before starting the server, set the variables for your
-checkpoint in the same shell.
-
-For BF16 or W4A16 (symmetric INT4, group size 128), mount the corresponding
-checkpoint at `/models/MAGI-2` and use the BF16 command with these settings.
+replace `Magi2VideoPipeline` with `Magi2BasePipeline` in the launch command.
+Before starting the server, set these variables in the same shell.
 
 ```bash
 export VLLM_DLO_ASYNC_PREFETCH=1
 export MAGI2_MUSA_QKV=1 MAGI2_MUSA_ROUTE=1 MAGI2_MUSA_GROUPED_MOE=1
 export MAGI2_MUSA_W8A8_ATTN=0 MAGI2_MUSA_MOE_FUSED=0
 export MAGI2_MUSA_SAGE=0 MAGI2_MUSA_SAGE_SINGLE_QUANT=0
-```
-
-For W8A8 FP8, include the FP8 option and use these settings.
-
-```bash
-export VLLM_DLO_ASYNC_PREFETCH=1
-export MAGI2_MUSA_QKV=0 MAGI2_MUSA_ROUTE=0 MAGI2_MUSA_GROUPED_MOE=0
-export MAGI2_MUSA_W8A8_ATTN=1 MAGI2_MUSA_MOE_FUSED=1
-export MAGI2_MUSA_SAGE=1 MAGI2_MUSA_SAGE_SINGLE_QUANT=1
 ```
