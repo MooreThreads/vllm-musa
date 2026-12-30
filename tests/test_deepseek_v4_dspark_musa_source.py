@@ -62,6 +62,10 @@ def test_mega_and_v41_use_the_v4_expert_dtype_resolver() -> None:
     assert "def _resolve_expert_dtype" not in model_v41
     assert "+    _resolve_expert_dtype," in model_v41
     assert "_resolve_expert_dtype(config, vllm_config.quant_config)" in model_v41
+    assert "+            mega_gate_result = bf16_mega_gate(" in model
+    assert "+            if mega_gate_result is None:" in model
+    assert "+            topk_weights, topk_ids = bf16_mega_gate(" not in model
+    assert "+    if current_platform.is_musa():\n+        return True" in model
 
 
 @pytest.mark.parametrize(

@@ -1,29 +1,38 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: musa <musa@local>
-Date: Sat, 10 Oct 2026 03:42:53 +0000
+From: MUSA <musa@local>
+Date: Wed, 30 Dec 2026 18:37:19 +0800
 Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/model.py.patch
 ---
- vllm/models/deepseek_v4/nvidia/model.py | 161 +++++++++++++++++++-----
- 1 file changed, 132 insertions(+), 29 deletions(-)
+ vllm/models/deepseek_v4/nvidia/model.py | 175 +++++++++++++++++++-----
+ 1 file changed, 141 insertions(+), 34 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/model.py b/vllm/models/deepseek_v4/nvidia/model.py
-index 9a8f7c810e..035a0ae843 100644
+index 9a8f7c810e..9a636a7084 100644
 --- a/vllm/models/deepseek_v4/nvidia/model.py
 +++ b/vllm/models/deepseek_v4/nvidia/model.py
-@@ -125,10 +125,26 @@ def _use_mega_gate(vllm_config: VllmConfig) -> bool:
-     """Whether MegaMoE layers route with `bf16_mega_gate`, which is SM100-only."""
-     return (
-         vllm_config.kernel_config.moe_backend in NATIVE_MEGA_MOE_BACKENDS
+@@ -122,11 +122,29 @@ def prepare_mega_gate_routing_metadata(
+ 
+ 
+ def _use_mega_gate(vllm_config: VllmConfig) -> bool:
+-    """Whether MegaMoE layers route with `bf16_mega_gate`, which is SM100-only."""
+-    return (
+-        vllm_config.kernel_config.moe_backend in NATIVE_MEGA_MOE_BACKENDS
 -        and current_platform.is_device_capability_family(100)
-+        and (
-+            current_platform.is_musa()
-+            or current_platform.is_device_capability_family(100)
-+        )
-     )
- 
- 
+-    )
++    """Whether MegaMoE layers route with `bf16_mega_gate`.
++
++    CUDA uses the SM100 DeepGEMM kernel. MUSA uses MATE and must not be
++    disabled by that CUDA capability check.
++    """
++    if vllm_config.kernel_config.moe_backend not in NATIVE_MEGA_MOE_BACKENDS:
++        return False
++    if current_platform.is_musa():
++        return True
++    return current_platform.is_device_capability_family(100)
++
++
 +def _resolve_expert_dtype(config, quant_config) -> str:
 +    """Resolve routed expert storage independently of dense weight precision."""
 +    if quant_config is not None and quant_config.get_name() == "w4afp8":
@@ -35,12 +44,10 @@ index 9a8f7c810e..035a0ae843 100644
 +    ):
 +        return resolved
 +    return expert_dtype or "fp4"
-+
-+
+ 
+ 
  class DeepseekV4MLP(nn.Module):
-     def __init__(
-         self,
-@@ -173,6 +189,12 @@ class DeepseekV4MLP(nn.Module):
+@@ -173,6 +191,12 @@ class DeepseekV4MLP(nn.Module):
              disable_tp=is_sequence_parallel,
              prefix=f"{prefix}.down_proj",
          )
@@ -53,7 +60,7 @@ index 9a8f7c810e..035a0ae843 100644
          if hidden_act != "silu":
              raise ValueError(
                  f"Unsupported activation: {hidden_act}. Only silu is supported for now."
-@@ -184,6 +206,13 @@ class DeepseekV4MLP(nn.Module):
+@@ -184,6 +208,13 @@ class DeepseekV4MLP(nn.Module):
  
      def forward(self, x):
          gate_up, _ = self.gate_up_proj(x)
@@ -67,7 +74,7 @@ index 9a8f7c810e..035a0ae843 100644
          x = self.act_fn(gate_up)
          x, _ = self.down_proj(x)
          return x
-@@ -265,10 +294,11 @@ class DeepseekV4MoE(nn.Module):
+@@ -265,10 +296,11 @@ class DeepseekV4MoE(nn.Module):
              raise NotImplementedError(
                  "DeepSeek V4 MegaMoE requires normalized top-k probabilities."
              )
@@ -81,7 +88,7 @@ index 9a8f7c810e..035a0ae843 100644
                  f"{moe_backend} for this checkpoint."
              )
  
-@@ -324,6 +354,16 @@ class DeepseekV4MoE(nn.Module):
+@@ -324,6 +356,16 @@ class DeepseekV4MoE(nn.Module):
                  requires_grad=False,
              )
  
@@ -98,7 +105,7 @@ index 9a8f7c810e..035a0ae843 100644
          if config.n_shared_experts is None:
              self.shared_experts = None
          else:
-@@ -379,7 +419,8 @@ class DeepseekV4MoE(nn.Module):
+@@ -379,7 +421,8 @@ class DeepseekV4MoE(nn.Module):
          # tokens. TP=1 is also naturally replicated. With PP+TP the shared MLP
          # remains tensor-sharded, so retain the serial path.
          fuse_shared_experts = bool(
@@ -108,7 +115,7 @@ index 9a8f7c810e..035a0ae843 100644
              and not envs.VLLM_DISABLE_DSV4_MEGAMOE_SHARED_EXPERT_FUSION
              and (self.use_sequence_parallel or self.tp_size == 1)
          )
-@@ -428,9 +469,20 @@ class DeepseekV4MoE(nn.Module):
+@@ -428,9 +471,20 @@ class DeepseekV4MoE(nn.Module):
          self.physical_expert_start = self.experts_start_idx
          self.physical_expert_end = self.experts_end_idx
  
@@ -130,7 +137,7 @@ index 9a8f7c810e..035a0ae843 100644
              gate=self.gate,
              num_experts=self.n_routed_experts,
              top_k=self.n_activated_experts,
-@@ -452,6 +504,12 @@ class DeepseekV4MoE(nn.Module):
+@@ -452,6 +506,12 @@ class DeepseekV4MoE(nn.Module):
              num_redundant_experts=eplb_config.num_redundant_experts,
              is_sequence_parallel=self.use_sequence_parallel,
          )
@@ -143,7 +150,7 @@ index 9a8f7c810e..035a0ae843 100644
  
      def forward(
          self,
-@@ -472,7 +530,43 @@ class DeepseekV4MoE(nn.Module):
+@@ -472,7 +532,43 @@ class DeepseekV4MoE(nn.Module):
          org_shape = hidden_states.shape
          # Small local padded batches favor GateLinear; 128-expert gates cross earlier.
          gate_threshold = 1 if self.gate.weight.shape[0] == 128 else 16
@@ -188,7 +195,7 @@ index 9a8f7c810e..035a0ae843 100644
              router_logits, _ = self.gate(hidden_states)
              topk_weights, topk_ids = fused_topk_bias(
                  hidden_states=hidden_states,
-@@ -487,27 +581,10 @@ class DeepseekV4MoE(nn.Module):
+@@ -487,28 +583,11 @@ class DeepseekV4MoE(nn.Module):
                  input_tokens=input_ids,
                  hash_indices_table=self.gate.tid2eid,
                  routed_scaling_factor=self.routed_scaling_factor,
@@ -214,10 +221,12 @@ index 9a8f7c810e..035a0ae843 100644
 -                ]
 -                fix_routing_mask = mega_gate_metadata.hash_token_mask
 -
-             topk_weights, topk_ids = bf16_mega_gate(
+-            topk_weights, topk_ids = bf16_mega_gate(
++            mega_gate_result = bf16_mega_gate(
                  hidden_states,
                  self.gate.weight,
-@@ -518,11 +595,33 @@ class DeepseekV4MoE(nn.Module):
+                 self.n_activated_experts,
+@@ -518,11 +597,35 @@ class DeepseekV4MoE(nn.Module):
                  bias=self.gate.e_score_correction_bias.data
                  if self.gate.e_score_correction_bias is not None
                  else None,
@@ -228,9 +237,9 @@ index 9a8f7c810e..035a0ae843 100644
                  fix_routing_mask=fix_routing_mask,
                  unmapped_topk_idx=unmapped_topk_idx,
              )
-+            if topk_weights is None:
++            if mega_gate_result is None:
 +                # MATE declined this batch. Route it with the same fused top-k
-+                # the small-batch path uses instead of aborting the forward.
++                # instead of unpacking None or aborting the forward.
 +                router_logits, _ = self.gate(hidden_states)
 +                topk_weights, topk_ids = fused_topk_bias(
 +                    hidden_states=hidden_states,
@@ -250,10 +259,12 @@ index 9a8f7c810e..035a0ae843 100644
 +                    if bias_vl is not None
 +                    else 0,
 +                )
++            else:
++                topk_weights, topk_ids = mega_gate_result
          final_hidden_states = self.experts(
              hidden_states, topk_weights, topk_ids, self.shared_experts
          )
-@@ -880,8 +979,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+@@ -880,8 +983,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
          # DeepseekV4Attention._run_parallel_input_projections
          # (compressor kv_score, indexer.weights_proj, indexer.compressor
          # kv_score). fused_wqa_wkv stays on the default stream.
@@ -268,7 +279,7 @@ index 9a8f7c810e..035a0ae843 100644
          # Reserved topk indices buffer for all Indexer layers to reuse.
          self.topk_indices_buffer = torch.empty(
              vllm_config.scheduler_config.max_num_batched_tokens,
-@@ -1374,7 +1477,7 @@ class DeepseekV4ForCausalLM(
+@@ -1374,7 +1481,7 @@ class DeepseekV4ForCausalLM(
  
          config = vllm_config.model_config.hf_config
          self.config = config
