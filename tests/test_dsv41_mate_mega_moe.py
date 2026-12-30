@@ -316,6 +316,25 @@ def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch
         image_bias=_FakeGateTensor((256,), torch.float32),
         image_token_mask=None,
     )
+    # A present auxiliary tensor still has to match MATE's shape and dtype.
+    assert not backend.can_use_bf16_mega_gate(
+        x=x,
+        weight=w,
+        image_bias=_FakeGateTensor((8,), torch.float32),
+        image_token_mask=_FakeGateTensor((4,), torch.bool),
+    )
+    assert not backend.can_use_bf16_mega_gate(
+        x=x,
+        weight=w,
+        fix_routing_mask=_FakeGateTensor((4,), torch.bool),
+        unmapped_topk_idx=_FakeGateTensor((4, 4), torch.int64),
+    )
+    assert backend.can_use_bf16_mega_gate(
+        x=x,
+        weight=w,
+        fix_routing_mask=_FakeGateTensor((4,), torch.bool),
+        unmapped_topk_idx=_FakeGateTensor((4, 8), torch.int64),
+    )
     for rows in (1, 1 << 20):
         assert backend.can_use_bf16_mega_gate(x=_FakeGateTensor((rows, 5120)), weight=w)
     for rows in (0, (1 << 20) + 1):
@@ -327,9 +346,7 @@ def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch
     unaligned_hidden_experts = SimpleNamespace(
         **{**experts.__dict__, "hidden_size": 5248}
     )
-    assert not adapter.MusaMegaMoE(
-        unaligned_hidden_experts
-    ).supports_bf16_mega_gate()
+    assert not adapter.MusaMegaMoE(unaligned_hidden_experts).supports_bf16_mega_gate()
     too_many_experts = SimpleNamespace(
         **{**experts.__dict__, "num_experts": 1024, "num_logical_experts": 1024}
     )

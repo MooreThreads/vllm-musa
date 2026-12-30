@@ -89,6 +89,26 @@ def _is_16byte_aligned(tensor: torch.Tensor) -> bool:
     return True if data_ptr is None else (int(data_ptr()) & 15) == 0
 
 
+def _mega_gate_aux_ok(
+    name: str,
+    tensor: torch.Tensor | None,
+    *,
+    shape: tuple[int, ...],
+    dtype: torch.dtype,
+    device: Any,
+) -> bool:
+    """Whether an optional MegaGate tensor matches the MATE contract."""
+    if tensor is None:
+        return True
+    return (
+        tuple(tensor.shape) == shape
+        and tensor.dtype == dtype
+        and tensor.device == device
+        and tensor.is_contiguous()
+        and _is_16byte_aligned(tensor)
+    )
+
+
 def normalize_activation(activation: str | None) -> str:
     if activation is None:
         return "swiglu"
@@ -246,7 +266,40 @@ class MusaMegaMoE:
             return False
         if (image_bias is None) != (image_token_mask is None):
             return False
-        return fix_routing_mask is None or unmapped_topk_idx is not None
+        if (fix_routing_mask is None) != (unmapped_topk_idx is None):
+            return False
+        device = x.device
+        if not _mega_gate_aux_ok(
+            "image_bias",
+            image_bias,
+            shape=(self._num_experts,),
+            dtype=torch.float32,
+            device=device,
+        ):
+            return False
+        if not _mega_gate_aux_ok(
+            "image_token_mask",
+            image_token_mask,
+            shape=(rows,),
+            dtype=torch.bool,
+            device=device,
+        ):
+            return False
+        if not _mega_gate_aux_ok(
+            "fix_routing_mask",
+            fix_routing_mask,
+            shape=(rows,),
+            dtype=torch.bool,
+            device=device,
+        ):
+            return False
+        return _mega_gate_aux_ok(
+            "unmapped_topk_idx",
+            unmapped_topk_idx,
+            shape=(rows, self._top_k),
+            dtype=torch.int64,
+            device=device,
+        )
 
     def bf16_mega_gate(self, **routing: Any) -> tuple[torch.Tensor, torch.Tensor]:
         from mate import mega_gate

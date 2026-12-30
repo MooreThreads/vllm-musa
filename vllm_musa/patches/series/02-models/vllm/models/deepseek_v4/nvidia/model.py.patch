@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/model.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/model.py.patch
 ---
- vllm/models/deepseek_v4/nvidia/model.py | 139 +++++++++++++++++++-----
- 1 file changed, 110 insertions(+), 29 deletions(-)
+ vllm/models/deepseek_v4/nvidia/model.py | 161 +++++++++++++++++++-----
+ 1 file changed, 132 insertions(+), 29 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/model.py b/vllm/models/deepseek_v4/nvidia/model.py
-index 9a8f7c810e..047cd8b1dd 100644
+index 9a8f7c810e..035a0ae843 100644
 --- a/vllm/models/deepseek_v4/nvidia/model.py
 +++ b/vllm/models/deepseek_v4/nvidia/model.py
 @@ -125,10 +125,26 @@ def _use_mega_gate(vllm_config: VllmConfig) -> bool:
@@ -217,7 +217,7 @@ index 9a8f7c810e..047cd8b1dd 100644
              topk_weights, topk_ids = bf16_mega_gate(
                  hidden_states,
                  self.gate.weight,
-@@ -518,8 +595,8 @@ class DeepseekV4MoE(nn.Module):
+@@ -518,11 +595,33 @@ class DeepseekV4MoE(nn.Module):
                  bias=self.gate.e_score_correction_bias.data
                  if self.gate.e_score_correction_bias is not None
                  else None,
@@ -228,7 +228,32 @@ index 9a8f7c810e..047cd8b1dd 100644
                  fix_routing_mask=fix_routing_mask,
                  unmapped_topk_idx=unmapped_topk_idx,
              )
-@@ -880,8 +957,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
++            if topk_weights is None:
++                # MATE declined this batch. Route it with the same fused top-k
++                # the small-batch path uses instead of aborting the forward.
++                router_logits, _ = self.gate(hidden_states)
++                topk_weights, topk_ids = fused_topk_bias(
++                    hidden_states=hidden_states,
++                    gating_output=router_logits,
++                    scoring_func=self.scoring_func,
++                    e_score_correction_bias=self.gate.e_score_correction_bias.data
++                    if self.gate.e_score_correction_bias is not None
++                    else None,
++                    topk=self.n_activated_experts,
++                    renormalize=self.renormalize,
++                    indices_type=self.hash_indices_dtype,
++                    input_tokens=input_ids,
++                    hash_indices_table=self.gate.tid2eid,
++                    routed_scaling_factor=self.routed_scaling_factor,
++                    bias_vl=image_bias,
++                    image_sentinel_lo=self.image_sentinel_lo
++                    if bias_vl is not None
++                    else 0,
++                )
+         final_hidden_states = self.experts(
+             hidden_states, topk_weights, topk_ids, self.shared_experts
+         )
+@@ -880,8 +979,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
          # DeepseekV4Attention._run_parallel_input_projections
          # (compressor kv_score, indexer.weights_proj, indexer.compressor
          # kv_score). fused_wqa_wkv stays on the default stream.
@@ -243,7 +268,7 @@ index 9a8f7c810e..047cd8b1dd 100644
          # Reserved topk indices buffer for all Indexer layers to reuse.
          self.topk_indices_buffer = torch.empty(
              vllm_config.scheduler_config.max_num_batched_tokens,
-@@ -1374,7 +1455,7 @@ class DeepseekV4ForCausalLM(
+@@ -1374,7 +1477,7 @@ class DeepseekV4ForCausalLM(
  
          config = vllm_config.model_config.hf_config
          self.config = config

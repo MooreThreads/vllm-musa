@@ -1,14 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: musa <musa@local>
 Date: Sat, 10 Oct 2026 03:42:53 +0000
-Subject: [PATCH] MUSA: adapt vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
+Subject: [PATCH] MUSA: adapt
+ vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
 
 Musa-Series: 01-components/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py.patch
 ---
-.../layers/fused_moe/deep_gemm_mega_moe.py         | 143 +++++++++++++++++++--
+ .../layers/fused_moe/deep_gemm_mega_moe.py    | 140 ++++++++++++++++--
+ 1 file changed, 126 insertions(+), 14 deletions(-)
 
 diff --git a/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py b/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
-index 8ae241ab9c..767ac25d15 100644
+index 8ae241ab9c..7e121aeaaa 100644
 --- a/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
 +++ b/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py
 @@ -254,6 +254,13 @@ def check_deep_gemm_mega_moe_supported(
@@ -190,7 +192,7 @@ index 8ae241ab9c..767ac25d15 100644
                  eplb_state=self.eplb_state,
              )
  
-@@ -1332,17 +1401,63 @@ class DeepGemmMegaMoEExperts(nn.Module):
+@@ -1332,17 +1401,60 @@ class DeepGemmMegaMoEExperts(nn.Module):
              kwargs["x_bf16"] = hidden_states.contiguous()
          kwargs.update(self._post_expert_norm_kwargs())
          y = torch.empty_like(hidden_states, dtype=torch.bfloat16)
@@ -229,22 +231,19 @@ index 8ae241ab9c..767ac25d15 100644
          return y
  
 +    def _finish_musa_weights(self) -> None:
-+        """Expand the loaded MXFP4 experts into the FP8 layout MATE runs and
-+        release the packed checkpoint tensors; runs right after loading."""
-+        l1_weights, l2_weights = self._musa.transform_weights(
++        """Expand the loaded MXFP4 experts into the FP8 layout MATE runs.
++
++        The packed parameters stay registered. v0.36 records their shape and
++        ``weight_loader`` at construction and copies a reload back into that
++        storage, so replacing them with FP8 parameters drops the loader and
++        makes the next checkpoint load fail.
++        """
++        self._musa_weights = self._musa.transform_weights(
 +            w13_weight=self.w13_weight,
 +            w13_weight_scale=self.w13_weight_scale,
 +            w2_weight=self.w2_weight,
 +            w2_weight_scale=self.w2_weight_scale,
 +        )
-+        (l1_weight, l1_scale), (l2_weight, l2_scale) = l1_weights, l2_weights
-+        self._musa_weights = (l1_weights, l2_weights)
-+        # Replace the packed MXFP4 parameters so the checkpoint copies are
-+        # released before the memory profile run.
-+        self.w13_weight = nn.Parameter(l1_weight, requires_grad=False)
-+        self.w13_weight_scale = nn.Parameter(l1_scale, requires_grad=False)
-+        self.w2_weight = nn.Parameter(l2_weight, requires_grad=False)
-+        self.w2_weight_scale = nn.Parameter(l2_scale, requires_grad=False)
 +
 +    def _musa_weights_for_kernel(
 +        self,
