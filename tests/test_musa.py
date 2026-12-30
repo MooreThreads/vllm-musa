@@ -115,6 +115,21 @@ class TestMUSAPlatformBase:
 
         assert MUSAPlatformBase.use_custom_allreduce() is True
 
+    def test_use_custom_op_collectives_returns_true(self):
+        """Test that MUSA platforms opt into custom-op collectives."""
+        from vllm.platforms import current_platform
+
+        from vllm_musa.platform import (
+            MtmlMUSAPlatform,
+            MUSAPlatformBase,
+            NonMtmlMUSAPlatform,
+        )
+
+        assert MUSAPlatformBase.use_custom_op_collectives() is True
+        assert MtmlMUSAPlatform.use_custom_op_collectives() is True
+        assert NonMtmlMUSAPlatform.use_custom_op_collectives() is True
+        assert current_platform.use_custom_op_collectives() is True
+
     def test_fused_add_ir_priority_honors_native_safety_route(self, monkeypatch):
         from vllm.config import CUDAGraphMode
         from vllm.config.compilation import CompilationMode
