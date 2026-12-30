@@ -1,6 +1,6 @@
 # vLLM `v0.36.0` build-time patch series
 
-Currently **158 patches** (+ **2 upstream entries** in `99-upstream/`)
+Currently **158 patches** (+ **3 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`770a0d5eab903ce8c34f7fd24334cb190dabae94`,
 the upstream vLLM `v0.36.0` release commit). Build-time source patches are separate from the runtime
@@ -25,9 +25,9 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
 - `02-models/` (41 single-file patches): model-family adaptations mirroring
   `vllm/models/` and `vllm/model_executor/models/` (DeepSeek-V4/V4.1, Qwen,
   GLM, multimodal).
-- `99-upstream/` (2 entries): `no-repeat-ngram-logits-processor.patch` and
-  `index-cache-dsv4.patch`. The latter adapts IndexCache to the MUSA attention
-  path. On a pin bump, compare local edits with the upstream implementation
+- `99-upstream/` (3 entries): `no-repeat-ngram-logits-processor.patch`,
+  `index-cache-dsv4.patch` and `deepseek-v4-indexer-shardq.patch`.
+  On a pin bump, compare local edits with the upstream implementation
   before retiring a backport marked `review` by `upgrade-plan`.
 
 Do not edit `.patch` files directly. Edit files in `third_party/vllm` and run
@@ -199,3 +199,4 @@ commits directly), then verify with
 | `02-models/vllm/tokenizers/registry.py.patch` | `02-models` | MUSA source adaptation for `vllm/tokenizers/registry.py` |
 | `99-upstream/no-repeat-ngram-logits-processor.patch` | `99-upstream` | Verbatim upstream cherry-pick (`99-upstream/no-repeat-ngram-logits-processor.patch`) |
 | `99-upstream/index-cache-dsv4.patch` | `99-upstream` | MUSA-context port of upstream `vllm-project/vllm#51209` IndexCache for DeepSeek-V4 (`use_index_cache`, `index_topk_freq`, `index_topk_pattern`), applied on top of the untouched `02-models/.../attention.py` adaptation; DBO/ubatching falls back to the full indexer |
+| `99-upstream/deepseek-v4-indexer-shardq.patch` | `99-upstream` | DeepSeek-V4 indexer query projection from `vllm-project/vllm#70007`; the MUSA backend enables ShardQ and restores top-k order |

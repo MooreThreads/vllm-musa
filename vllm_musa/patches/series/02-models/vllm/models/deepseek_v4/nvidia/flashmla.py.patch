@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/nvidia/flashmla.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/nvidia/flashmla.py.patch
 ---
- vllm/models/deepseek_v4/nvidia/flashmla.py | 61 +++++++++++++++++++---
- 1 file changed, 53 insertions(+), 8 deletions(-)
+ vllm/models/deepseek_v4/nvidia/flashmla.py | 65 +++++++++++++++++++---
+ 1 file changed, 57 insertions(+), 8 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/nvidia/flashmla.py b/vllm/models/deepseek_v4/nvidia/flashmla.py
-index e711b6a954..19d19a399d 100644
+index e711b6a954..52c4347284 100644
 --- a/vllm/models/deepseek_v4/nvidia/flashmla.py
 +++ b/vllm/models/deepseek_v4/nvidia/flashmla.py
 @@ -4,7 +4,13 @@
@@ -52,7 +52,7 @@ index e711b6a954..19d19a399d 100644
  
  
  class DeepseekSparseSWAFlashMLABackend(DeepseekSparseSWABackend):
-@@ -51,9 +55,17 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -51,9 +55,21 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
      backend_cls = DeepseekV4FlashMLABackend
      swa_backend_cls = DeepseekSparseSWAFlashMLABackend
  
@@ -60,6 +60,10 @@ index e711b6a954..19d19a399d 100644
 -        super().__init__(*args, **kwargs)
 +    def __init__(self, vllm_config: VllmConfig, *args, **kwargs) -> None:
 +        super().__init__(vllm_config, *args, **kwargs)
++        if current_platform.is_musa() and self.indexer is not None:
++            from vllm_musa.v1.attention.ops.shardq import configure_indexer_shardq
++
++            configure_indexer_shardq(self.indexer, vllm_config)
          self._einsum_recipe, self._tma_aligned_scales = compute_fp8_einsum_recipe()
 +        self._allow_sparse_direct_out = (
 +            current_platform.is_musa() and self.padded_heads == 64
@@ -72,7 +76,7 @@ index e711b6a954..19d19a399d 100644
  
      def _o_proj(self, o: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
          z = self.wo_a.grouped_forward(
-@@ -119,7 +131,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -119,7 +135,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
                  top_k + self.window_size + self.max_image_tokens, 128
              )
              current_workspace_manager().get_simultaneous(
@@ -81,7 +85,7 @@ index e711b6a954..19d19a399d 100644
                  ((self.max_num_batched_tokens, combined_topk), torch.int32),
                  ((self.max_num_batched_tokens,), torch.int32),
              )
-@@ -202,8 +214,18 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -202,8 +218,18 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
                  topk_indices = attn_metadata.c128a_global_decode_topk_indices
                  topk_lens = attn_metadata.c128a_decode_topk_lens
  
@@ -100,7 +104,7 @@ index e711b6a954..19d19a399d 100644
  
          # We treat queries in the same seq as different queries
          # and later we only attend by generated indices.
-@@ -305,7 +327,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -305,7 +331,7 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
              top_k = 0
          chunk_plan = swa_metadata.get_prefill_chunk_plan(
              compress_ratio=self.compress_ratio,
@@ -109,7 +113,7 @@ index e711b6a954..19d19a399d 100644
          )
          assert chunk_plan, "prefill chunk plan must be non-empty when num_prefills > 0"
          workspace_manager = current_workspace_manager()
-@@ -351,6 +373,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -351,6 +377,28 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
              query_end = (
                  query_start_loc_cpu[num_decodes + chunk_end] - prefill_token_base
              )
@@ -138,7 +142,7 @@ index e711b6a954..19d19a399d 100644
              combined_indices_out = combined_indices_out[: query_end - query_start]
              combined_lens_out = combined_lens_out[: query_end - query_start]
  
-@@ -391,4 +435,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
+@@ -391,4 +439,5 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
                  attn_sink=self.attn_sink,
                  topk_length=combined_lens,
                  out=output[query_start:query_end],
