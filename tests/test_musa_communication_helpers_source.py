@@ -26,6 +26,36 @@ def load_function(path, name, *, owner=None, **bindings):
 
 
 @pytest.mark.parametrize(
+    "budget, shards, rows", [(257, 1, 257), (256, 2, 128), (257, 2, 129), (1, 4, 1)]
+)
+def test_deepep_ll_shard_capacity(budget, shards, rows):
+    prepare = Mock()
+    build = load_function(
+        VLLM / "model_executor/layers/fused_moe/all2all_utils.py",
+        "maybe_make_prepare_finalize",
+        cdiv=load_function(VLLM / "utils/math_utils.py", "cdiv"),
+        current_platform=Mock(),
+        DeepEPLLPrepareAndFinalize=prepare,
+    )
+    moe = SimpleNamespace(
+        moe_parallel_config=SimpleNamespace(
+            use_passthrough_all2all=False,
+            use_all2all_kernels=True,
+            sp_size=shards,
+        ),
+        use_deepep_ht_kernels=False,
+        use_deepep_ll_kernels=True,
+        max_num_tokens=budget,
+        hidden_dim=4096,
+        num_experts=64,
+    )
+    manager = Mock(world_size=8)
+    build(moe, SimpleNamespace(quant_dtype=None), all2all_manager=manager)
+    assert manager.get_handle.call_args.args[0]["max_num_tokens_per_dp_rank"] == rows
+    assert prepare.call_args.kwargs["max_tokens_per_rank"] == rows
+
+
+@pytest.mark.parametrize(
     "enabled,supported", [(False, False), (False, True), (True, False), (True, True)]
 )
 def test_deepep_ll_buffer_kwargs(monkeypatch, enabled, supported):
