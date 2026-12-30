@@ -141,9 +141,10 @@ def deepseek_v4_indexer_shardq_enabled(
     attention = vllm_config.attention_config
     return (
         contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
-        and not contract.execution.enable_dbo
+        and contract.execution.tensor_parallel_size > 1
+        and contract.execution.decode_context_parallel_size == 1
+        and contract.execution.prefill_context_parallel_size == 1
         and attention.sparse_mla_shard_q
-        and attention.hisparse_config is None
         and contract.execution.cudagraph_mode != "full"
     )
 
@@ -207,12 +208,15 @@ def select_masked_fp8_quant(moe_config: Any, default: Callable) -> Callable:
 
 
 def use_packed_routes(moe_config: Any) -> bool:
-    """Compatibility hook for the PR435 fused-MoE config on v0.36.
+    if moe_config.per_expert_gemm_token_threshold is None:
+        return False
 
-    v0.36 does not carry the v0.32 GLM packed-route kernel.  Keep this feature
-    disabled so the port preserves v0.36's existing fused-MoE dispatch.
-    """
-    return False
+    from vllm.config import get_current_vllm_config
+
+    config = get_current_vllm_config()
+    return config.kernel_config.enable_moe_packed_routes and prefers_feature(
+        config, OptimizationFeature.MOE_PACKED_ROUTES
+    )
 
 
 def per_expert_fp8_gemm_token_threshold() -> int | None:

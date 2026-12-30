@@ -126,14 +126,15 @@ def test_exact_indexer_materialization_mode_uses_prefill_preference(parallel, ex
     "tp, dcp, pcp, enabled, hisparse, graph, expected",
     [
         (8, 1, 1, True, None, "FULL_DECODE_ONLY", True),
-        (2, 1, 1, True, None, "FULL_DECODE_ONLY", False),
-        (4, 1, 1, True, None, "FULL_DECODE_ONLY", False),
+        (2, 1, 1, True, None, "FULL_DECODE_ONLY", True),
+        (4, 1, 1, True, None, "FULL_DECODE_ONLY", True),
         (1, 1, 1, True, None, "NONE", False),
         (8, 2, 1, True, None, "NONE", False),
         (8, 1, 2, True, None, "NONE", False),
         (8, 1, 1, False, None, "NONE", False),
-        (8, 1, 1, True, object(), "NONE", False),
+        (8, 1, 1, True, object(), "NONE", True),
         (8, 1, 1, True, None, "FULL", False),
+        (8, 1, 1, True, None, "FULL_AND_PIECEWISE", True),
     ],
 )
 def test_indexer_shardq_admission(tp, dcp, pcp, enabled, hisparse, graph, expected):
@@ -167,7 +168,7 @@ def test_flash_base_tp8_resolves_validated_profile() -> None:
     )
 
 
-def test_flash_base_tp4_is_supported_but_not_tp8_preferred() -> None:
+def test_flash_base_tp4_prefers_shardq_without_tp8_preferences() -> None:
     contract = resolve_optimization_contract(_flash_base_config(tp=4))
 
     assert contract.supports(
@@ -180,7 +181,7 @@ def test_flash_base_tp4_is_supported_but_not_tp8_preferred() -> None:
         OptimizationFeature.DEEPSEEK_V4_TP8_FUSED_ADD_RMSNORM_BLOCK256
     )
     assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_NATIVE_SPARSE_INDEXER)
-    assert not contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
+    assert contract.prefers(OptimizationFeature.DEEPSEEK_V4_INDEXER_SHARD_Q)
 
 
 def test_flash_base_multibatch_disables_tp8_single_seq_preferences() -> None:

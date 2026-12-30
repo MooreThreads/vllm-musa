@@ -224,7 +224,7 @@ def _run_impl_forward(monkeypatch, offline_vllm_imports, *, compress_ratio):
     mods = _load_modules()
     mate_mod = import_module("vllm_musa.v1.attention.ops.qsa_mate")
     block_indices = torch.arange(16, dtype=torch.int32).reshape(8, 2)
-    packed_indices = torch.full((8, 11), -1, dtype=torch.int32)
+    token_indices = torch.full((8, 11), -1, dtype=torch.int32)
     captured = {}
 
     monkeypatch.setattr(
@@ -235,13 +235,13 @@ def _run_impl_forward(monkeypatch, offline_vllm_imports, *, compress_ratio):
     monkeypatch.setattr(
         mods.qsa_mod,
         "_expand_musa_qsa_indices",
-        lambda *_args, **_kwargs: packed_indices,
+        lambda *_args, **_kwargs: token_indices,
     )
     monkeypatch.setattr(mods.qsa_mod, "_apply_qsa_output_gate", lambda *_args: None)
     monkeypatch.setattr(mate_mod, "mate_qsa_available", lambda: True)
 
     def fake_mate(*args, **kwargs):
-        captured["packed_indices"] = args[3]
+        captured["token_indices"] = args[3]
         captured["block_indices"] = kwargs.get("block_indices")
         return args[9]
 
@@ -272,8 +272,84 @@ def _run_impl_forward(monkeypatch, offline_vllm_imports, *, compress_ratio):
     )
 
     assert result is output
-    assert captured["packed_indices"] is packed_indices
+    assert captured["token_indices"] is token_indices
     return captured["block_indices"], block_indices
+
+
+def _run_prefill_impl_forward(
+    monkeypatch,
+    offline_vllm_imports,
+    *,
+    max_seq_len: int,
+):
+    offline_vllm_imports()
+    _stub_flashinfer(monkeypatch)
+    mods = _load_modules()
+    mate_mod = import_module("vllm_musa.v1.attention.ops.qsa_mate")
+    fa3_mod = import_module("vllm_musa.v1.attention.ops.qsa_fa3")
+    block_indices = torch.full((8, 512), -1, dtype=torch.int32)
+    token_indices = torch.full((8, 2051), -1, dtype=torch.int32)
+    captured = {"expanded": False}
+
+    monkeypatch.setattr(
+        mods.qsa_mod,
+        "current_platform",
+        SimpleNamespace(is_musa=lambda: True),
+    )
+
+    def fake_expand(*_args, **_kwargs):
+        captured["expanded"] = True
+        return token_indices
+
+    monkeypatch.setattr(mods.qsa_mod, "_expand_musa_qsa_indices", fake_expand)
+    monkeypatch.setattr(mods.qsa_mod, "_apply_qsa_output_gate", lambda *_args: None)
+    monkeypatch.setattr(mate_mod, "mate_qsa_available", lambda: True)
+    monkeypatch.setattr(fa3_mod, "qsa_fa3_available", lambda: True)
+
+    def fake_mate(*args, **kwargs):
+        captured["mate"] = True
+        captured["mate_token_indices"] = args[3]
+        captured["mate_block_indices"] = kwargs.get("block_indices")
+        return args[9]
+
+    def fake_fa3(*args):
+        captured["fa3"] = True
+        captured["fa3_args"] = args
+        return args[-1]
+
+    monkeypatch.setattr(mate_mod, "mate_qsa_attention_with_positions", fake_mate)
+    monkeypatch.setattr(fa3_mod, "qsa_dense_attention", fake_fa3)
+
+    impl = SimpleNamespace(is_nvfp4=False, index_group=None, head_size=256)
+    layer = SimpleNamespace(indexer=SimpleNamespace(compress_ratio=4))
+    query = torch.empty((8, 16, 256), dtype=torch.bfloat16)
+    kv_cache = torch.empty((2, 2, 4, 512), dtype=torch.bfloat16)
+    query_start_loc = torch.tensor([0, 5, 8], dtype=torch.int32)
+    seq_lens = torch.tensor([max_seq_len, max_seq_len - 3], dtype=torch.int32)
+    metadata = SimpleNamespace(
+        num_actual_tokens=8,
+        max_query_len=5,
+        max_seq_len=max_seq_len,
+        query_start_loc=query_start_loc,
+        seq_lens=seq_lens,
+        block_table=torch.zeros((2, 2), dtype=torch.int32),
+    )
+    output = torch.empty_like(query)
+    result = mods.qsa_mod.Qwen4ExpQSAImpl.forward(
+        impl,
+        layer,
+        query,
+        kv_cache,
+        metadata,
+        output,
+        token_to_req=torch.zeros(8, dtype=torch.int32),
+        use_prefill_config=True,
+        output_gate=torch.empty_like(query),
+        block_indices=block_indices,
+        positions=torch.arange(8, dtype=torch.int32),
+    )
+    assert result is output
+    return captured, query_start_loc, seq_lens, token_indices, block_indices
 
 
 def test_impl_forward_forwards_block_indices_for_four_token_blocks(
@@ -300,3 +376,36 @@ def test_impl_forward_omits_block_indices_for_other_compress_ratios(
     )
 
     assert forwarded is None
+
+
+def test_dense_prefill_routes_to_fa3_without_expanding_indices(
+    monkeypatch, offline_vllm_imports
+):
+    captured, query_start_loc, seq_lens, _, _ = _run_prefill_impl_forward(
+        monkeypatch,
+        offline_vllm_imports,
+        max_seq_len=2051,
+    )
+
+    assert captured["fa3"] is True
+    assert captured.get("mate") is None
+    assert captured["expanded"] is False
+    assert captured["fa3_args"][4] is query_start_loc
+    assert captured["fa3_args"][5] is seq_lens
+
+
+def test_long_prefill_routes_to_mate_with_structured_blocks(
+    monkeypatch, offline_vllm_imports
+):
+    captured, _, _, token_indices, block_indices = _run_prefill_impl_forward(
+        monkeypatch,
+        offline_vllm_imports,
+        max_seq_len=2052,
+    )
+
+    assert captured.get("fa3") is None
+    assert captured["mate"] is True
+    assert captured["expanded"] is True
+    assert captured["mate_token_indices"] is token_indices
+    assert captured["mate_block_indices"].data_ptr() == block_indices.data_ptr()
+    assert torch.equal(captured["mate_block_indices"], block_indices)

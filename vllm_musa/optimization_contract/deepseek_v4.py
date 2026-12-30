@@ -198,7 +198,7 @@ def resolve_deepseek_v4_contract(
             )
 
             if (
-                execution.tensor_parallel_size == 8
+                execution.tensor_parallel_size > 1
                 and execution.decode_context_parallel_size == 1
                 and execution.prefill_context_parallel_size == 1
             ):

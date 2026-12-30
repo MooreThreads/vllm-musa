@@ -1,6 +1,6 @@
 # vLLM `v0.36.0` build-time patch series
 
-Currently **157 patches** (+ **3 upstream entries** in `99-upstream/`)
+Currently **158 patches** (+ **3 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`770a0d5eab903ce8c34f7fd24334cb190dabae94`,
 the upstream vLLM `v0.36.0` release commit). Build-time source patches are separate from the runtime
@@ -19,7 +19,7 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (57 single-file patches): shared operator and subsystem
+- `01-components/` (58 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (41 single-file patches): model-family adaptations mirroring
@@ -129,6 +129,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/logits_processor.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/logits_processor.py` |
 | `01-components/vllm/model_executor/layers/mamba/mamba_mixer2.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mamba/mamba_mixer2.py` |
 | `01-components/vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py` |
+| `01-components/vllm/model_executor/layers/mamba/ops/ssd_chunk_state.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mamba/ops/ssd_chunk_state.py` |
 | `01-components/vllm/model_executor/layers/mamba/ops/ssd_combined.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mamba/ops/ssd_combined.py` |
 | `01-components/vllm/model_executor/layers/mhc.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/mhc.py` |
 | `01-components/vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/minimax_rms_norm/lamport_workspace.py` |
