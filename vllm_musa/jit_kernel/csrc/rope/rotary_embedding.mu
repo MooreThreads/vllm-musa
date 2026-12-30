@@ -38,6 +38,11 @@ inline musaStream_t get_stream(DLDevice device) {
 
 #define VLLM_MUSA_ARCH_MP31 (VLLM_MUSA_ARCH == 310)
 
+// Only MP31 supports the hinted vector stores below. Gate both auto
+// and explicit hints per device pass, including multi-arch JIT builds.
+#if !VLLM_MUSA_ARCH_MP31
+#undef VLLM_MUSA_ROPE_STORE_HINT
+#endif
 #ifndef VLLM_MUSA_ROPE_STORE_HINT
 #define VLLM_MUSA_ROPE_STORE_HINT 0
 #endif

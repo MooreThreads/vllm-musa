@@ -103,11 +103,10 @@ def test_check_device_arch_refuses_another_arch(monkeypatch):
     assert "Rebuild vllm-musa with MTGPU_TARGET=mp_22" in message
 
 
-def test_check_device_arch_suggests_a_rebuild_for_a_table_arch(monkeypatch):
-    monkeypatch.setattr(musa_arch, "ARCHS", (musa_arch.MusaArch(2, 2), MP31))
+def test_check_device_arch_reports_targets_for_unsupported_device(monkeypatch):
     monkeypatch.setattr(native_arch, "built_archs", lambda: (MP31,))
-    monkeypatch.setattr(torch.musa, "get_device_capability", _device_capability((2, 2)))
-    with pytest.raises(RuntimeError, match="Rebuild vllm-musa with MTGPU_TARGET=mp_22"):
+    monkeypatch.setattr(torch.musa, "get_device_capability", _device_capability((2, 1)))
+    with pytest.raises(RuntimeError, match=r"vllm-musa builds for \[mp_31, mp_22\]"):
         native_arch.check_device_arch(torch.device("musa:1"))
 
 

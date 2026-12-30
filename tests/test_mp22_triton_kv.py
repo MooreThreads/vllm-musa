@@ -67,8 +67,8 @@ def test_kv_launch(monkeypatch, is_musa, capability, warps):
 
 
 def test_mp22_cache_contents():
-    import torch
-    import torch_musa  # noqa: F401
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch_musa")
     from vllm.v1.attention.ops import triton_reshape_and_cache_flash as ops
 
     import vllm_musa  # noqa: F401
