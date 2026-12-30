@@ -289,9 +289,12 @@ FROM devel AS vllm_musa_deps
 # is installed. Keep them out of base/apt/devel, but retain them in the final
 # image because the vllm-musa JIT uses MATE_MUSA_ARCH_LIST at runtime.
 # torch_musa uses "31"; MATE parses dotted arch tokens such as "3.1".
-ENV MTGPU_TARGET=mp_31 \
-    TORCH_MUSA_ARCH_LIST=31 \
-    MATE_MUSA_ARCH_LIST=3.1
+ARG MTGPU_TARGET=mp_31
+ARG TORCH_MUSA_ARCH_LIST=31
+ARG MATE_MUSA_ARCH_LIST=3.1
+ENV MTGPU_TARGET=${MTGPU_TARGET} \
+    TORCH_MUSA_ARCH_LIST=${TORCH_MUSA_ARCH_LIST} \
+    MATE_MUSA_ARCH_LIST=${MATE_MUSA_ARCH_LIST}
 
 # vllm-musa Python deps, installed before the source copy so the layers cache.
 # Split across two indexes (per the MUSA release_5.2.0 wheel guide):
@@ -366,7 +369,7 @@ ENV VLLM_MUSA_GIT_PROXY=${VLLM_MUSA_GIT_PROXY}
 WORKDIR /vllm-workspace
 COPY . /vllm-workspace
 # Before the native build: the arch variables above must name one arch from
-# torchada's table, each spelled for its reader.
+# the vllm-musa target list, each spelled for its reader.
 RUN python docker/check_musa_arch_env.py
 RUN python -m pip install \
         -e . --no-build-isolation -c requirements/musa_private.txt -v
