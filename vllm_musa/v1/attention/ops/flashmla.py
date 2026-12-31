@@ -189,6 +189,9 @@ def is_flashmla_dense_supported() -> tuple[bool, str | None]:
         return False, reason
     if not current_platform.is_musa():
         return False, "FlashMLA Dense is only supported on MUSA devices."
+    device_capability = current_platform.get_device_capability()
+    if device_capability is None or device_capability[0] != 3:
+        return False, "FlashMLA Dense is only supported on MUSA 3.x devices."
     return True, None
 
 

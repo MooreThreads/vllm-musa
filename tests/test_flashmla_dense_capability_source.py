@@ -3,63 +3,86 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PATCH_PATH = (
-    REPO_ROOT
-    / "vllm_musa/patches/series/01-components/vllm/v1/attention/ops/flashmla.py.patch"
-)
+FLASHMLA_OPS_PATH = REPO_ROOT / "vllm_musa/v1/attention/ops/flashmla.py"
+FLASHMLA_BACKEND_PATH = REPO_ROOT / "vllm_musa/v1/attention/backends/mla/flashmla.py"
+PLATFORM_PATH = REPO_ROOT / "vllm_musa/platform.py"
 
 
-def _extract_patched_is_flashmla_dense_supported() -> str:
-    lines = PATCH_PATH.read_text(encoding="utf-8").splitlines()
-    body_lines: list[str] = [
-        "def is_flashmla_dense_supported() -> tuple[bool, str | None]:"
-    ]
-    in_hunk = False
-    for line in lines:
-        if line.startswith("@@ "):
-            in_hunk = True
-            continue
-        if not in_hunk:
-            continue
-        if line.startswith("-") and not line.startswith("---"):
-            continue
-        if line.startswith("+") and not line.startswith("+++"):
-            body_lines.append(line[1:])
-        elif line.startswith(" "):
-            body_lines.append(line[1:])
-    return "\n".join(body_lines) + "\n"
-
-
-def _run_patched_fn(capability: tuple[int, int] | None) -> tuple[bool, str | None]:
-    src = _extract_patched_is_flashmla_dense_supported()
+def _load_is_flashmla_dense_supported(
+    *,
+    available: tuple[bool, str | None] = (True, None),
+    is_musa: bool = True,
+    capability: tuple[int, int] | None = (3, 1),
+):
+    source = FLASHMLA_OPS_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(FLASHMLA_OPS_PATH))
+    func_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "is_flashmla_dense_supported"
+    )
+    module = ast.Module(body=[func_node], type_ignores=[])
+    ast.fix_missing_locations(module)
     namespace = {
-        "_is_flashmla_available": lambda: (True, None),
+        "_is_flashmla_available": lambda: available,
         "current_platform": SimpleNamespace(
+            is_musa=lambda: is_musa,
             get_device_capability=lambda: capability,
         ),
     }
-    exec(compile(src, str(PATCH_PATH), "exec"), namespace)
-    return namespace["is_flashmla_dense_supported"]()
+    exec(compile(module, str(FLASHMLA_OPS_PATH), "exec"), namespace)
+    return namespace["is_flashmla_dense_supported"]
 
 
-def test_flashmla_dense_handles_none_capability_without_type_error() -> None:
-    supported, reason = _run_patched_fn(None)
-    assert supported is False
-    assert reason is not None
-    assert "MUSA 3.x" in reason
-    assert "Hopper" not in reason
+def test_flashmla_dense_rejects_none_and_s4000_accepts_s5000() -> None:
+    supported_none, reason_none = _load_is_flashmla_dense_supported(capability=None)()
+    assert supported_none is False
+    assert reason_none is not None
+    assert "MUSA 3.x" in reason_none
 
-
-def test_flashmla_dense_rejects_s4000_mp22_and_accepts_s5000_mp31() -> None:
-    supported_s4000, reason_s4000 = _run_patched_fn((2, 2))
+    supported_s4000, reason_s4000 = _load_is_flashmla_dense_supported(
+        capability=(2, 2)
+    )()
     assert supported_s4000 is False
     assert reason_s4000 is not None
     assert "MUSA 3.x" in reason_s4000
 
-    supported_s5000, reason_s5000 = _run_patched_fn((3, 1))
+    supported_s5000, reason_s5000 = _load_is_flashmla_dense_supported(
+        capability=(3, 1)
+    )()
     assert supported_s5000 is True
     assert reason_s5000 is None
+
+
+def test_flashmla_dense_guards_availability_and_platform() -> None:
+    supported_unavail, reason_unavail = _load_is_flashmla_dense_supported(
+        available=(False, "flash_mla is not available."),
+        capability=(3, 1),
+    )()
+    assert supported_unavail is False
+    assert reason_unavail == "flash_mla is not available."
+
+    supported_non_musa, reason_non_musa = _load_is_flashmla_dense_supported(
+        is_musa=False,
+        capability=(3, 1),
+    )()
+    assert supported_non_musa is False
+    assert reason_non_musa is not None
+    assert "MUSA" in reason_non_musa
+
+
+def test_live_callers_use_vllm_musa_flashmla_dense_supported() -> None:
+    backend_src = FLASHMLA_BACKEND_PATH.read_text(encoding="utf-8")
+    platform_src = PLATFORM_PATH.read_text(encoding="utf-8")
+    assert "from vllm_musa.v1.attention.ops.flashmla import (" in backend_src
+    assert "is_flashmla_dense_supported" in backend_src
+    assert (
+        "from vllm_musa.v1.attention.ops.flashmla import is_flashmla_dense_supported"
+        in platform_src
+    )
