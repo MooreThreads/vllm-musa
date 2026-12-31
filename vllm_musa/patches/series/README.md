@@ -1,6 +1,6 @@
 # vLLM v0.32.0 build-time patch series
 
-Currently **190 patches** (+ **8 upstream entries** in `99-upstream/`)
+Currently **191 patches** (+ **8 upstream entries** in `99-upstream/`)
 apply, in `series/series` manifest order, to the immutable vLLM commit named by
 `VLLM_COMMIT` in `third_party/PINS` (`5df63a7203cdb9328d824a27b682e77c7b9928be`,
 release `v0.32.0`). Build-time source patches are separate from the runtime
@@ -19,7 +19,7 @@ upstream file path (`<tier>/<vllm-relpath>.patch`):
   Zero model-family names appear in `00-foundation/` Python additions;
   model-specific policies live in `vllm_musa/optimization_contract/` and
   `vllm_musa/v1/`.
-- `01-components/` (76 single-file patches): shared operator and subsystem
+- `01-components/` (77 single-file patches): shared operator and subsystem
   adaptations mirroring `vllm/` paths (attention, MLA, fused MoE, FP8/INT8
   quantization, Mamba/GDN, speculative decoding, KV connectors).
 - `02-models/` (46 single-file patches): model-family adaptations mirroring
@@ -164,6 +164,7 @@ commits directly), then verify with
 | `01-components/vllm/model_executor/layers/quantization/utils/fp8_utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/quantization/utils/fp8_utils.py` |
 | `01-components/vllm/model_executor/layers/rotary_embedding/mrope.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/rotary_embedding/mrope.py` |
 | `01-components/vllm/model_executor/layers/sparse_attn_indexer.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/sparse_attn_indexer.py` |
+| `01-components/vllm/model_executor/layers/utils.py.patch` | `01-components` | MUSA source adaptation for `vllm/model_executor/layers/utils.py` |
 | `01-components/vllm/parser/engine/registered_adapters.py.patch` | `01-components` | MUSA source adaptation for `vllm/parser/engine/registered_adapters.py` |
 | `01-components/vllm/reasoning/__init__.py.patch` | `01-components` | MUSA source adaptation for `vllm/reasoning/__init__.py` |
 | `01-components/vllm/renderers/registry.py.patch` | `01-components` | MUSA source adaptation for `vllm/renderers/registry.py` |

@@ -33,7 +33,9 @@ void musa_fused_gemv(
     bool use_swigelu,
     bool use_rms_norm,
     const c10::optional<torch::Tensor> &gamma,
-    double eps);
+    double eps,
+    int64_t rows_per_block,
+    int64_t threads);
 
 void musa_fused_add_rms_norm(
     torch::Tensor &input,

@@ -17,7 +17,7 @@ TORCH_LIBRARY_EXPAND(CONCAT(TORCH_EXTENSION_NAME, _musa_ops), musa_ops) {
   musa_ops.def(
       "musa_fused_gemv(Tensor! A, Tensor! B, Tensor! C, Tensor? A_scale, Tensor? B_scale,"
       "bool use_int4_w4a16, bool use_swigelu, bool use_rms_norm, Tensor? gamma,"
-      "float eps) -> ()");
+      "float eps, int rows_per_block=0, int threads=0) -> ()");
   musa_ops.impl("musa_fused_gemv", torch::kMUSA, &musa_fused_gemv);
 
   musa_ops.def(

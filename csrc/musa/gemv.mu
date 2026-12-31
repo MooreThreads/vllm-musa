@@ -714,6 +714,13 @@ int get_cached_musa_mp_count() {
 
 }  // namespace
 
+void musa_bf16_gemv(
+    torch::Tensor &A,
+    torch::Tensor &B,
+    torch::Tensor &C,
+    int64_t rows_per_block,
+    int64_t threads);
+
 void musa_fused_gemv(
     torch::Tensor &A,
     torch::Tensor &B,
@@ -724,7 +731,9 @@ void musa_fused_gemv(
     bool use_swigelu,
     bool use_rms_norm,
     const c10::optional<torch::Tensor> &gamma,
-    double eps) {
+    double eps,
+    int64_t rows_per_block,
+    int64_t threads) {
 
     const float swiglu_limit = 0.f;
     TORCH_CHECK(A.dim() == 2, "A must be dim 2.")
@@ -754,6 +763,20 @@ void musa_fused_gemv(
 
     const at::musa::OptionalMUSAGuard device_guard(device_of(A));
     musaStream_t stream = at::musa::getCurrentMUSAStream();
+
+    // Fast path: dense BF16 M=1 GEMV, selected by the caller with a nonzero
+    // (rows_per_block, threads). The tuned shape table lives in
+    // bf16_gemv.py; direct callers that pass the defaults (0, 0) keep the
+    // general block-config path below. Everything else falls through.
+    if (rows_per_block > 0 && threads > 0 &&
+        !use_int4_w4a16 && !use_swigelu && !use_rms_norm && !is_fp8 &&
+        !A_scale.has_value() && !B_scale.has_value() &&
+        A.size(0) == 1 && B.dim() == 2 && C.is_contiguous() &&
+        A.scalar_type() == at::kBFloat16 && B.scalar_type() == at::kBFloat16 &&
+        A.is_contiguous() && B.is_contiguous() && current_arch < 300) {
+        musa_bf16_gemv(A, B, C, rows_per_block, threads);
+        return;
+    }
 
     void *topk_ids_ptr = nullptr;
     void *topk_weights_ptr = nullptr;
@@ -1138,4 +1161,127 @@ void musa_fused_gemv_moe(
     }
 
     launch_kernel();
+}
+
+namespace {
+
+__device__ __forceinline__ float gemv_bf16_bits_to_float(uint32_t bits) {
+    return __uint_as_float(bits << 16);
+}
+
+__device__ __forceinline__ uint16_t gemv_float_to_bf16_bits(float v) {
+    uint32_t u = __float_as_uint(v);
+    u += 0x7FFFu + ((u >> 16) & 1u);
+    return static_cast<uint16_t>(u >> 16);
+}
+
+__device__ __forceinline__ float gemv_dot8_bf16(uint4 a, uint4 b) {
+    float acc = 0.f;
+    uint32_t aw[4] = {a.x, a.y, a.z, a.w};
+    uint32_t bw[4] = {b.x, b.y, b.z, b.w};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        acc += gemv_bf16_bits_to_float(aw[j] & 0xFFFFu) *
+               gemv_bf16_bits_to_float(bw[j] & 0xFFFFu);
+        acc += gemv_bf16_bits_to_float(aw[j] >> 16) *
+               gemv_bf16_bits_to_float(bw[j] >> 16);
+    }
+    return acc;
+}
+
+template <int ROWS_PER_BLOCK, int THREADS>
+__global__ void musa_dense_bf16_gemv_kernel(
+    const uint16_t* __restrict__ x,
+    const uint16_t* __restrict__ w,
+    uint16_t* __restrict__ y,
+    int N, int K) {
+    constexpr int NUM_WARPS = THREADS / 32;
+    const int tid = threadIdx.x;
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int row0 = blockIdx.x * ROWS_PER_BLOCK;
+    const int K4 = K >> 3;
+    float acc[ROWS_PER_BLOCK];
+#pragma unroll
+    for (int r = 0; r < ROWS_PER_BLOCK; ++r) acc[r] = 0.f;
+    const uint4* x4 = reinterpret_cast<const uint4*>(x);
+    for (int i = tid; i < K4; i += THREADS) {
+        uint4 xv = x4[i];
+#pragma unroll
+        for (int r = 0; r < ROWS_PER_BLOCK; ++r) {
+            int row = row0 + r;
+            if (row < N) {
+                const uint4* w4 =
+                    reinterpret_cast<const uint4*>(w + (long long)row * K);
+                acc[r] += gemv_dot8_bf16(w4[i], xv);
+            }
+        }
+    }
+    __shared__ float red[NUM_WARPS * ROWS_PER_BLOCK];
+#pragma unroll
+    for (int r = 0; r < ROWS_PER_BLOCK; ++r) {
+        float v = acc[r];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1)
+            v += __shfl_down_sync(0xffffffffu, v, off);
+        if (lane == 0) red[warp * ROWS_PER_BLOCK + r] = v;
+    }
+    __syncthreads();
+    if (tid < ROWS_PER_BLOCK) {
+        float sum = 0.f;
+#pragma unroll
+        for (int wi = 0; wi < NUM_WARPS; ++wi)
+            sum += red[wi * ROWS_PER_BLOCK + tid];
+        int row = row0 + tid;
+        if (row < N) y[row] = gemv_float_to_bf16_bits(sum);
+    }
+}
+
+}  // namespace
+
+void musa_bf16_gemv(
+    torch::Tensor &A,
+    torch::Tensor &B,
+    torch::Tensor &C,
+    int64_t rows_per_block,
+    int64_t threads) {
+    TORCH_CHECK(A.dim() == 2, "A must be dim 2.");
+    TORCH_CHECK(B.dim() == 2, "B must be dim 2.");
+    TORCH_CHECK(C.dim() == 2, "C must be dim 2.");
+    TORCH_CHECK(A.size(0) == 1, "musa_bf16_gemv requires A.size(0) == 1.");
+    const int K = static_cast<int>(A.size(1));
+    const int N = static_cast<int>(B.size(0));
+    TORCH_CHECK(B.size(1) == K, "B.size(1) must match A.size(1).");
+    TORCH_CHECK(C.size(0) == 1 && C.size(1) == N, "C must have shape [1, N].");
+    TORCH_CHECK(
+        A.scalar_type() == at::kBFloat16 &&
+        B.scalar_type() == at::kBFloat16 &&
+        C.scalar_type() == at::kBFloat16,
+        "musa_bf16_gemv requires bfloat16 tensors.");
+    TORCH_CHECK(
+        A.is_contiguous() && B.is_contiguous() && C.is_contiguous(),
+        "musa_bf16_gemv requires contiguous tensors.");
+    TORCH_CHECK(K % 8 == 0, "musa_bf16_gemv requires K % 8 == 0.");
+
+    const at::musa::OptionalMUSAGuard device_guard(device_of(A));
+    musaStream_t stream = at::musa::getCurrentMUSAStream();
+    const uint16_t* xp = reinterpret_cast<const uint16_t*>(A.data_ptr());
+    const uint16_t* wp = reinterpret_cast<const uint16_t*>(B.data_ptr());
+    uint16_t* yp = reinterpret_cast<uint16_t*>(C.data_ptr());
+
+    if (threads == 512 && rows_per_block == 2) {
+        musa_dense_bf16_gemv_kernel<2, 512>
+            <<<(N + 1) / 2, 512, 0, stream>>>(xp, wp, yp, N, K);
+    } else if (threads == 256 && rows_per_block == 4) {
+        musa_dense_bf16_gemv_kernel<4, 256>
+            <<<(N + 3) / 4, 256, 0, stream>>>(xp, wp, yp, N, K);
+    } else {
+        TORCH_CHECK(
+            false,
+            "musa_bf16_gemv supports (rows_per_block=2, threads=512) or "
+            "(rows_per_block=4, threads=256), got rows_per_block=",
+            rows_per_block,
+            ", threads=",
+            threads);
+    }
 }
