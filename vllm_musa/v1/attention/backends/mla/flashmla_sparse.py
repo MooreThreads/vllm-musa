@@ -143,7 +143,11 @@ def _musa_backend_sparse_fwd(
         if isinstance(result, tuple):
             result, max_logits, lse = result
         else:
-            max_logits = lse = q.new_empty(0)
+            # FlashMLASparseImpl._bf16_flash_mla_kernel slices
+            # lse[:, :actual_num_heads], which requires a 2D tensor rather
+            # than a 1D (0,) tensor; (0, num_heads) allocates zero bytes
+            # while remaining 2D-sliceable.
+            max_logits = lse = q.new_empty((0, q.shape[1]))
         if out is not None:
             out.copy_(result)
             result = out

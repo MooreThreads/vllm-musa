@@ -80,6 +80,117 @@ def test_sparse_mla_tilelang_predicate_rejects_empty_kv_offline() -> None:
     assert pred(q_zero_heads, kv_ok, indices, 512, None, None) is False
 
 
+@pytest.mark.parametrize("num_heads,actual_heads", [(16, 8), (32, 16), (64, 32), (96, 64)])
+@pytest.mark.parametrize("with_prealloc_out", [False, True])
+def test_musa_backend_sparse_fwd_returns_2d_lse_for_single_tensor_tilelang(
+    monkeypatch,
+    num_heads: int,
+    actual_heads: int,
+    with_prealloc_out: bool,
+) -> None:
+    import sys
+    import types
+
+    torch = pytest.importorskip("torch")
+    fake_ops = types.ModuleType("vllm_musa.v1.attention.ops.sparse_mla_tilelang")
+    fake_ops.sparse_mla_fwd_bf16 = lambda q, kv, indices, sm_scale, d_v=512, topk_length=None: (
+        torch.full((q.shape[0], q.shape[1], d_v), 1.5, dtype=q.dtype, device=q.device)
+    )
+    monkeypatch.setitem(
+        sys.modules, "vllm_musa.v1.attention.ops.sparse_mla_tilelang", fake_ops
+    )
+
+    fn = _load_isolated_function(
+        SPARSE_BACKEND,
+        "_musa_backend_sparse_fwd",
+        {
+            "torch": torch,
+            "logger": SimpleNamespace(info_once=lambda *_a, **_kw: None),
+            "_can_use_glm_mate_sparse_prefill": lambda *_a, **_kw: False,
+            "_can_use_tilelang_sparse_prefill": lambda *_a, **_kw: True,
+            "_musa_flash_mla_sparse_fwd": lambda **_kw: (_ for _ in ()).throw(
+                AssertionError("unexpected fallback")
+            ),
+        },
+    )
+
+    q = torch.zeros((4, num_heads, 576), dtype=torch.bfloat16)
+    kv = torch.zeros((8, 1, 576), dtype=torch.bfloat16)
+    indices = torch.zeros((4, 1, 2048), dtype=torch.int32)
+    prealloc = torch.empty((4, num_heads, 512), dtype=torch.bfloat16) if with_prealloc_out else None
+
+    # Negative control: legacy 1D `q.new_empty(0)` crashes on 2D head slicing.
+    legacy_1d_lse = q.new_empty(0)
+    with pytest.raises(IndexError):
+        _ = legacy_1d_lse[:, :actual_heads]
+
+    out, max_logits, lse = fn(q, kv, indices, 0.25, d_v=512, out=prealloc)
+    if with_prealloc_out:
+        assert out is prealloc
+    assert out.shape == (4, num_heads, 512)
+    assert torch.all(out == 1.5)
+    assert max_logits.shape == (0, num_heads)
+    assert lse.shape == (0, num_heads)
+    assert lse.dtype == q.dtype
+    assert lse.device == q.device
+    assert lse.numel() == 0
+    # Must satisfy FlashMLASparseImpl._bf16_flash_mla_kernel head slicing.
+    assert out[:, :actual_heads, :].shape == (4, actual_heads, 512)
+    assert lse[:, :actual_heads].shape == (0, actual_heads)
+
+
+def test_musa_backend_sparse_fwd_musa_end_to_end_head_slice() -> None:
+    torch = pytest.importorskip("torch")
+    if not (hasattr(torch, "musa") and torch.musa.is_available()):
+        pytest.skip("MUSA hardware required")
+
+    pred = _load_isolated_function(
+        SPARSE_BACKEND,
+        "_can_use_tilelang_sparse_prefill",
+        {
+            "torch": torch,
+            "getenv": lambda _k, default="1": default,
+            "_is_power_of_two": lambda v: v > 0 and (v & (v - 1)) == 0,
+        },
+    )
+    fn = _load_isolated_function(
+        SPARSE_BACKEND,
+        "_musa_backend_sparse_fwd",
+        {
+            "torch": torch,
+            "logger": SimpleNamespace(info_once=lambda *_a, **_kw: None),
+            "_can_use_glm_mate_sparse_prefill": lambda *_a, **_kw: False,
+            "_can_use_tilelang_sparse_prefill": pred,
+            "_musa_flash_mla_sparse_fwd": lambda **_kw: (_ for _ in ()).throw(
+                AssertionError("unexpected fallback on valid MUSA TileLang input")
+            ),
+        },
+    )
+
+    torch.manual_seed(7)
+    device = "musa"
+    seq_len, num_heads, actual_heads, kv_len, dim, d_v, topk = 4, 32, 24, 64, 576, 512, 2048
+    sm_scale = dim**-0.5
+    q = torch.randn((seq_len, num_heads, dim), dtype=torch.bfloat16, device=device)
+    kv = torch.randn((kv_len, 1, dim), dtype=torch.bfloat16, device=device)
+    indices = torch.full((seq_len, 1, topk), -1, dtype=torch.int32, device=device)
+    indices[:, 0, :16] = torch.arange(16, device=device, dtype=torch.int32)
+    topk_length = torch.tensor([0, 8, 16, 12], dtype=torch.int32, device=device)
+    prealloc_out = torch.empty((seq_len, num_heads, d_v), dtype=torch.bfloat16, device=device)
+
+    out, max_logits, lse = fn(
+        q, kv, indices, sm_scale, d_v=d_v, topk_length=topk_length, out=prealloc_out
+    )
+    assert out is prealloc_out
+    assert not torch.isnan(out).any()
+    assert torch.equal(out[0], torch.zeros_like(out[0]))
+    assert max_logits.device.type == "musa"
+    assert lse.device.type == "musa"
+    assert lse.shape == (0, num_heads)
+    assert out[:, :actual_heads, :].shape == (seq_len, actual_heads, d_v)
+    assert lse[:, :actual_heads].shape == (0, actual_heads)
+
+
 @pytest.mark.parametrize(
     "num_heads,expected_padded", [(16, 64), (32, 64), (64, 64), (96, 128)]
 )
