@@ -872,6 +872,17 @@ class MUSAPlatformBase(Platform):
         return True
 
     @classmethod
+    def use_custom_op_collectives(cls) -> bool:
+        """Route TP collectives through torch.ops.vllm.* custom ops.
+
+        Upstream vLLM 0.32+ only takes the Dynamo-opaque custom-op collective
+        path for platforms that opt in (CUDA/ROCm/XPU). Without this, mode=3
+        fullgraph compilation traces PyNccl's ctypes calls (e.g. the MTP
+        eh_proj all_gather at TP>1) and raises torch._dynamo.exc.Unsupported.
+        """
+        return True
+
+    @classmethod
     def opaque_attention_op(cls) -> bool:
         return True
 
