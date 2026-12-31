@@ -5,8 +5,8 @@ Subject: [PATCH] MUSA: adapt vllm/models/deepseek_v4/quant_config.py
 
 Musa-Series: 02-models/vllm/models/deepseek_v4/quant_config.py.patch
 ---
- vllm/models/deepseek_v4/quant_config.py | 88 ++++++++++++++++++++++++-
- 1 file changed, 86 insertions(+), 2 deletions(-)
+ vllm/models/deepseek_v4/quant_config.py | 94 ++++++++++++++++++++++++-
+ 1 file changed, 92 insertions(+), 2 deletions(-)
 
 diff --git a/vllm/models/deepseek_v4/quant_config.py b/vllm/models/deepseek_v4/quant_config.py
 index f3aaf72d9b..3e07d5f047 100644
@@ -91,13 +91,19 @@ index f3aaf72d9b..3e07d5f047 100644
      def get_quant_method(self, layer, prefix):
          if isinstance(layer, RoutedExperts):
              if is_layer_skipped(
-@@ -193,7 +232,52 @@ class DeepseekV4FP8Config(Fp8Config):
+@@ -193,7 +232,58 @@ class DeepseekV4FP8Config(Fp8Config):
                          quant_config=self._get_nvfp4_config(),
                          moe_config=layer.moe_config,
                      )
 +                from vllm.platforms import current_platform
 +
 +                if current_platform.is_musa():
++                    if not current_platform.supports_fp8():
++                        raise NotImplementedError(
++                            "MUSA MXFP4 MoE (MATE FP4FP8) requires an "
++                            "FP8-capable MUSA GPU (e.g. mp_31 / MTT S5000); "
++                            "current device does not support FP8."
++                        )
 +                    from vllm_musa.model_executor.layers.quantization.mxfp4 import (
 +                        MusaMxfp4MoEMethod,
 +                    )
