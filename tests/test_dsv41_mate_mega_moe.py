@@ -3,6 +3,7 @@
 
 import ast
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -355,10 +356,10 @@ def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch
 
 
 def _applied_source(relative_patch: str, relative_source: str) -> str:
-    upstream = (
-        Path("/home/user/Documents/develop/vllm-workspace-1123/vllm-v036")
-        / relative_source
-    )
+    pin = os.environ.get("PIN_REPO")
+    if not pin:
+        pytest.skip("PIN_REPO is not set")
+    upstream = Path(pin) / relative_source
     if not upstream.is_file():
         pytest.skip("clean v0.36 source is not available")
     import subprocess
