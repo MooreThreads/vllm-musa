@@ -66,6 +66,7 @@ def test_mega_and_v41_use_the_v4_expert_dtype_resolver() -> None:
     assert "+            if mega_gate_result is None:" in model
     assert "+            topk_weights, topk_ids = bf16_mega_gate(" not in model
     assert "+            if current_platform.is_musa():" in model
+    assert "+    if current_platform.is_musa():\n+        return True" in model
 
 
 @pytest.mark.parametrize(

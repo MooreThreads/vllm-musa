@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU reference checks for the DeepSeek-V4.1 MATE MegaMoE and MegaGate adapter."""
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -351,3 +352,144 @@ def test_redundant_eplb_and_mega_gate_eligibility_contracts(adapter, monkeypatch
         **{**experts.__dict__, "num_experts": 1024, "num_logical_experts": 1024}
     )
     assert not adapter.MusaMegaMoE(too_many_experts).supports_bf16_mega_gate()
+
+
+def _applied_source(relative_patch: str, relative_source: str) -> str:
+    upstream = (
+        Path("/home/user/Documents/develop/vllm-workspace-1123/vllm-v036")
+        / relative_source
+    )
+    if not upstream.is_file():
+        pytest.skip("clean v0.36 source is not available")
+    import subprocess
+    import tempfile
+
+    patch = (
+        Path(__file__).resolve().parents[1]
+        / "vllm_musa/patches/series"
+        / relative_patch
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dest = root / relative_source
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(upstream.read_bytes())
+        subprocess.run(
+            ["git", "apply", "--recount", "-p1", str(patch)], cwd=root, check=True
+        )
+        return dest.read_text()
+
+
+def test_declined_mega_gate_uses_fused_topk_with_the_same_arguments() -> None:
+    source = _applied_source(
+        "02-models/vllm/models/deepseek_v4/nvidia/model.py.patch",
+        "vllm/models/deepseek_v4/nvidia/model.py",
+    )
+    tree = ast.parse(source)
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "forward"
+        and any(
+            isinstance(d, ast.arg) and d.arg == "mega_gate_metadata"
+            for d in node.args.args
+        )
+    )
+    tree.body = [fn]
+    calls = {}
+
+    def bf16_mega_gate(*args, **kwargs):
+        calls["mega"] = kwargs
+        return None
+
+    def fused_topk_bias(**kwargs):
+        calls["fallback"] = kwargs
+        return ("weights", "ids")
+
+    hidden = SimpleNamespace(shape=(4, 5120))
+    weight = SimpleNamespace(shape=(256, 5120))
+    bias = object()
+    metadata = SimpleNamespace(
+        image_token_mask=None, safe_hash_input_ids=None, hash_token_mask=None
+    )
+
+    class Gate:
+        def __init__(self):
+            self.weight = weight
+            self.e_score_correction_bias = SimpleNamespace(data=bias)
+            self.tid2eid = None
+
+        def __call__(self, hidden_states):
+            return hidden_states, None
+
+    layer = SimpleNamespace(
+        gate=Gate(),
+        experts=type(
+            "Experts",
+            (),
+            {
+                "can_use_bf16_mega_gate": staticmethod(lambda **kwargs: True),
+                "__call__": lambda self, *args: SimpleNamespace(
+                    view=lambda shape: "out"
+                ),
+            },
+        )(),
+        shared_experts=object(),
+        n_activated_experts=6,
+        scoring_func="sqrtsoftplus",
+        renormalize=True,
+        hash_indices_dtype=torch.int64,
+        routed_scaling_factor=1.5,
+        image_sentinel_lo=0,
+        ep_rank=3,
+        n_experts=256,
+        use_native_mega_moe=True,
+        use_mega_gate=True,
+    )
+    namespace = {
+        "MegaGateRoutingMetadata": object,
+        "bf16_mega_gate": bf16_mega_gate,
+        "fused_topk_bias": fused_topk_bias,
+        "current_platform": SimpleNamespace(is_musa=lambda: True),
+        "torch": torch,
+    }
+    exec(compile(tree, "applied-model", "exec"), namespace)
+    namespace["forward"](layer, hidden, mega_gate_metadata=metadata, input_ids=None)
+    assert calls["fallback"]["hidden_states"] is hidden
+    assert calls["fallback"]["e_score_correction_bias"] is bias
+    assert calls["fallback"]["topk"] == 6
+    assert calls["fallback"]["indices_type"] is torch.int64
+    assert calls["fallback"]["routed_scaling_factor"] == 1.5
+    assert calls["fallback"]["bias_vl"] is None
+
+
+def test_musa_weight_finish_keeps_the_packed_parameters() -> None:
+    source = _applied_source(
+        "01-components/vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py.patch",
+        "vllm/model_executor/layers/fused_moe/deep_gemm_mega_moe.py",
+    )
+    tree = ast.parse(source)
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_finish_musa_weights"
+    )
+    tree.body = [fn]
+    packed = {
+        name: object()
+        for name in ("w13_weight", "w13_weight_scale", "w2_weight", "w2_weight_scale")
+    }
+    transformed = object()
+
+    class Backend:
+        def transform_weights(self, **kwargs):
+            return transformed
+
+    layer = SimpleNamespace(_musa=Backend(), _musa_weights=None, **packed)
+    namespace = {}
+    exec(compile(tree, "applied-moe", "exec"), namespace)
+    namespace["_finish_musa_weights"](layer)
+    assert layer._musa_weights is transformed
+    for name, value in packed.items():
+        assert getattr(layer, name) is value
