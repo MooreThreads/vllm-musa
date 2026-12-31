@@ -29,10 +29,10 @@
 **vLLM-Omni**
 
 - [FLUX.3-Image-Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:flux3`
-- [MAGI-2 Preview](https://huggingface.co/sand-ai/MAGI-2-preview) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2-preview`
+- [MAGI-2](https://huggingface.co/sand-ai/MAGI-2) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2`
 
-关于 MAGI-2 Preview 在 S5000 上的测量数据、各项 PR 的收益与复现步骤，请阅读
-[博客：MAGI-2 Preview on vLLM-Omni](https://vllm.ai/blog/2026-10-12-magi2-preview-musa)。
+参照 [MAGI-2 部署指南](https://moorethreads.github.io/vllm-musa/magi-2/index.html)，在八张 MTT S5000 上生成带音频的视频。
+有关 vLLM-Omni 的支持情况，请阅读 [MAGI-2 发布博客](https://vllm.ai/blog/2026-12-29-magi2-day0)。
 
 这些模型专用标签独立于当前分支维护；不建议在未核对确切镜像和模型版本的情况下用于生产。
 
@@ -43,12 +43,11 @@
 vLLM-MUSA 是摩尔线程为 [vLLM](https://github.com/vllm-project/vllm) 提供的后端，
 为 MUSA GPU 提供 OpenAI 兼容接口的推理服务引擎。
 
-- 基于 `releases/v0.36.0` 分支快照，采用 vLLM V1 引擎及模型运行器 V2。
+- 基于上游 vLLM `v0.36.0` 发布版本，采用 vLLM V1 引擎及模型运行器 V2。
 - 使用固定的 MUSA 软件栈：PyTorch/torch_musa 2.13.0.post1（MUSA 5.2.0）、
   MATE 0.2.9 及其 `0.2.9+musa` 兼容包。MUSA wheel 版本见
   [requirements/musa_private.txt](requirements/musa_private.txt)，torchada 和
   mthreads-ml-py 版本见 [requirements/common.txt](requirements/common.txt)。
-  当前分支仍属于升级候选版本。
 - 提供 MUSA 原生注意力机制、通信、自定义算子和编译支持。
 - 针对 S5000 上 Qwen、DeepSeek-V4-Flash、Nemotron-3.5 和 DiffusionGemma 的各个模型检查点提供配置示例。
 
@@ -102,9 +101,8 @@ OpenAI 兼容接口地址为 `http://localhost:8000/v1`。
 |---|---|---|---|
 | v0.36.0-dev | 2.13.x | V1 引擎；模型运行器 V2 | 开发快照 |
 
-正式版 v0.36.0 发布前，`third_party/PINS` 固定上游 `releases/v0.36.0` 的具体提交，
-不使用浮动分支或 RC 标签。当前分支使用 CPython 3.12 上的 MUSA
-PyTorch 2.13.x 软件栈；只有完成构建和模型冒烟测试后，才能将其提升为正式支持版本。
+`third_party/PINS` 固定上游 vLLM `v0.36.0` 发布 tag 对应的不可变提交（`770a0d5eab`）。
+当前分支使用 CPython 3.12 上的 MUSA PyTorch 2.13.x 软件栈；只有完成构建和模型冒烟测试后，才能将其提升为正式支持版本。
 
 ## 贡献
 

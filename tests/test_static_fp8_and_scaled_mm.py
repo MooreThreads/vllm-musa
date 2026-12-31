@@ -150,23 +150,35 @@ def test_patch_0051_registers_rowwise_fp8_musa_int8_and_subclass_backend_filter(
     assert rowwise_pos < channel_pos
 
 
-def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    torch = pytest.importorskip("torch")
+@pytest.fixture(name="torch_scaled_mm")
+def musa_scaled_mm(monkeypatch: pytest.MonkeyPatch, offline_torchada_stub):
+    pytest.importorskip("torch")
     pytest.importorskip("vllm")
-    from vllm.model_executor.kernels.linear.scaled_mm.ScaledMMLinearKernel import (
-        FP8ScaledMMLinearLayerConfig,
-    )
+    from vllm.platforms import current_platform
+
+    # The applied quantization package queries is_musa() during import.
+    if not hasattr(type(current_platform), "is_musa"):
+        monkeypatch.setattr(
+            type(current_platform), "is_musa", lambda self: False, raising=False
+        )
+
+    from vllm_musa.model_executor.kernels.linear.scaled_mm import torch_scaled_mm
+
+    monkeypatch.setattr(type(current_platform), "is_musa", lambda self: True)
+    return torch_scaled_mm
+
+
+def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
+    monkeypatch: pytest.MonkeyPatch, torch_scaled_mm
+) -> None:
+    import torch
+    from vllm.model_executor.kernels.linear.fp8.base import Fp8LinearLayerConfig
     from vllm.model_executor.layers.quantization.utils.quant_utils import (
         kFp8DynamicTokenSym,
         kFp8StaticChannelSym,
         kFp8StaticTensorSym,
     )
 
-    from vllm_musa.model_executor.kernels.linear.scaled_mm import torch_scaled_mm
-
-    monkeypatch.setattr(torch_scaled_mm.current_platform, "is_musa", lambda: True)
     assert torch_scaled_mm.MUSARowWiseTorchFP8ScaledMMLinearKernel.is_supported() == (
         True,
         None,
@@ -176,7 +188,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
         is None
     )
 
-    cfg_rowwise_bf16 = FP8ScaledMMLinearLayerConfig(
+    cfg_rowwise_bf16 = Fp8LinearLayerConfig(
         weight_quant_key=kFp8StaticChannelSym,
         activation_quant_key=kFp8DynamicTokenSym,
         input_dtype=torch.bfloat16,
@@ -190,7 +202,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
         is True
     )
 
-    cfg_mixed_static = FP8ScaledMMLinearLayerConfig(
+    cfg_mixed_static = Fp8LinearLayerConfig(
         weight_quant_key=kFp8StaticChannelSym,
         activation_quant_key=kFp8StaticTensorSym,
         input_dtype=torch.bfloat16,
@@ -270,7 +282,11 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
     ptr2 = calls[-1][5]
     assert ptr1 == ptr2
 
-    # Verify MUSATorchInt8ScaledMMLinearKernel (sym + asym + FP16 non-overflow).
+
+def test_musa_int8_scaled_mm(monkeypatch: pytest.MonkeyPatch, torch_scaled_mm) -> None:
+    import torch
+    from vllm.model_executor.kernels.linear.int8.base import Int8LinearLayerConfig
+
     def fake_scaled_int8_quant(x_in, i_s=None, i_zp=None, symmetric=True):
         if i_s is None:
             if symmetric:
@@ -290,9 +306,6 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
         return q, i_s, i_zp
 
     real_scaled_int8_quant = torch_scaled_mm.ops.scaled_int8_quant
-    from vllm.model_executor.kernels.linear.scaled_mm.ScaledMMLinearKernel import (
-        Int8ScaledMMLinearLayerConfig,
-    )
 
     torch.manual_seed(0)
     int8_devices = ["cpu"]
@@ -303,7 +316,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
         monkeypatch.setattr(torch_scaled_mm.ops, "scaled_int8_quant", quant_fn)
         for sym in (True, False):
             i8_kern = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
-                Int8ScaledMMLinearLayerConfig(
+                Int8LinearLayerConfig(
                     is_channelwise=True,
                     is_static_input_scheme=False,
                     input_symmetric=sym,
@@ -326,6 +339,8 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
             layer.weight_scale = torch.nn.Parameter(w_s, requires_grad=False)
             layer.input_scale = None
             layer.input_zero_point = None
+            # Match CompressedTensorsW8A8Int8.create_weights before repacking.
+            layer.register_parameter("azp_adj", None)
             i8_kern.process_weights_after_loading(layer)
 
             # Use float16 with large magnitudes so unscaled int8 dot > 65504 tests
@@ -383,7 +398,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
 
         for is_static in (False, True):
             kern_asym = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
-                Int8ScaledMMLinearLayerConfig(
+                Int8LinearLayerConfig(
                     is_channelwise=True,
                     is_static_input_scheme=is_static,
                     input_symmetric=False,
@@ -398,6 +413,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
             )
             layer_asym = torch.nn.Module()
             layer_asym.logical_widths = [1]
+            layer_asym.register_parameter("azp_adj", None)
             layer_asym.weight = torch.nn.Parameter(
                 w_q_asym.clone(), requires_grad=False
             )
@@ -412,25 +428,14 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
                     torch.tensor([126], dtype=torch.int8, device=dev),
                     requires_grad=False,
                 )
-                # Static process_weights_after_loading reconstructs scale/azp from
-                # range; set exact post-processed parameters directly to test kernel.
-                kern_asym.process_weights_after_loading(layer_asym)
-                layer_asym.input_scale = torch.nn.Parameter(
-                    torch.tensor(1.0, dtype=torch.float32, device=dev),
-                    requires_grad=False,
-                )
-                layer_asym.input_zero_point = torch.nn.Parameter(
-                    torch.tensor(126, dtype=torch.int32, device=dev),
-                    requires_grad=False,
-                )
-                layer_asym.azp_adj = torch.nn.Parameter(
-                    126 * layer_asym.weight.sum(dim=0, keepdim=True, dtype=torch.int32),
-                    requires_grad=False,
-                )
             else:
                 layer_asym.input_scale = None
                 layer_asym.input_zero_point = None
-                kern_asym.process_weights_after_loading(layer_asym)
+            kern_asym.process_weights_after_loading(layer_asym)
+            if is_static:
+                assert layer_asym.input_scale.item() == 1.0
+                assert layer_asym.input_zero_point.item() == 126
+                assert layer_asym.azp_adj.item() == 126 * (1 + 127 * (k_cancel - 1))
 
             y_asym = kern_asym.apply_weights(
                 layer_asym,
@@ -464,7 +469,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
 
         monkeypatch.setattr(torch_scaled_mm.ops, "scaled_int8_quant", _quant_sym)
         kern_sym = torch_scaled_mm.MUSATorchInt8ScaledMMLinearKernel(
-            Int8ScaledMMLinearLayerConfig(
+            Int8LinearLayerConfig(
                 is_channelwise=True,
                 is_static_input_scheme=False,
                 input_symmetric=True,
@@ -485,6 +490,7 @@ def test_musa_rowwise_and_channelwise_torch_fp8_kernels(
         )
         layer_sym.input_scale = None
         layer_sym.input_zero_point = None
+        layer_sym.register_parameter("azp_adj", None)
         kern_sym.process_weights_after_loading(layer_sym)
         y_sym = kern_sym.apply_weights(
             layer_sym,

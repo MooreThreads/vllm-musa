@@ -175,12 +175,13 @@ jobs:
         run: |
           python -m pytest -q tests/test_*source.py tests/test_build_source_manifest.py \
             tests/test_eagle3_draft_full_cudagraph.py \
-            tests/test_qwen4_exp_qsa_prewarm_scope.py \
+            tests/test_qwen4_exp_qsa_prepare.py \
             tests/test_multi_connector_prom_metrics_patch.py \
             tests/test_deepseek_v4_long_prefill_indexer_patch.py \
             tests/test_sparse_mqa_candidates.py tests/test_sparse_mqa_dispatch.py \
             tests/test_deep_select_musa.py tests/test_glm53_prefill_deepselect.py \
-            tests/test_glm_optimization_contract.py tests/test_mhc_delayed_fusion.py \
+            tests/test_glm_optimization_contract.py tests/test_packed_routes.py \
+            tests/test_mhc_delayed_fusion.py \
             tests/test_deepseek_v41_mhc_first_layer.py
       - name: Check shared-expert overlap policies
         run: python -m pytest -q tests/test_musa_shared_experts_overlap.py
@@ -220,7 +221,7 @@ jobs:
           python -m pip install -c third_party/vllm/requirements/test/cpu.txt cbor2
           python -m pytest -q tests/test_platform_physical_capability.py \
             tests/test_p0_p1_scan_bugfixes.py
-      - name: Check FP8 graph policy, DeepSeek-V4 IndexCache, adaptive verification and QSA on CPU
+      - name: Check FP8 graph policy, DeepSeek IndexCache selection and MoE layout, adaptive verification and QSA on CPU
         env:
           PYTHONPATH: third_party/vllm:.
         run: |
@@ -231,6 +232,10 @@ jobs:
             tests/test_deepseek_v4_index_cache_selection.py \
             tests/test_dsv41_adaptive_verification.py \
             tests/test_qsa_musa_topk.py
+          python tools/run_applied_tests.py -q --noconftest \
+            third_party/vllm/tests/model_executor/test_deepseek_v2_sequence_parallel.py \
+            third_party/vllm/tests/model_executor/test_mistral_large_3_eagle.py \
+            -k "not loads_weights and not preserves_target_config"
       - name: Check FP8 TP loading, logits, sequence parallelism and graph registration on CPU
         env:
           PYTHONPATH: third_party/vllm:.
@@ -250,6 +255,9 @@ jobs:
           python tools/run_applied_tests.py -q -rs \
             tests/test_qsa_musa_mqa_dispatch.py \
             tests/test_qsa_mate_availability.py \
+            tests/test_qsa_fa3.py \
+            tests/test_qsa_indexer_block_return.py \
+            tests/test_qsa_mate_structured_blocks.py \
             tests/test_qwen4_shared_expert_fold.py \
             tests/test_fused_moe_chunking.py \
             tests/test_qwen_optimization_contract.py \
@@ -258,6 +266,7 @@ jobs:
             tests/test_flash_attn_scheduler_fast_path.py \
             tests/test_fp8_block_moe_gemv_native.py \
             tests/test_fp8_group_quant_fast_paths.py \
+            tests/test_static_fp8_and_scaled_mm.py \
             tests/test_moe_fused_shared_topk_router.py \
             tests/test_musa_rms_norm_gated_sigmoid.py
       - name: Check RoPE cache fusion against the applied FX operator schema

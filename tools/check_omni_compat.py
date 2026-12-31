@@ -7,12 +7,15 @@ commit. This tool answers two questions about a candidate Omni commit:
 
 ``imports``
     Which vLLM symbols does Omni import that the pin does not have? Each is
-    reported as **shimmed** when :mod:`vllm_musa.omni_compat` covers it or
-    **unshimmed** when nothing does. Only unshimmed misses fail.
+    reported as **shimmed** when :mod:`vllm_musa.omni_compat` covers it,
+    **declared unsupported** when the table records the gap, or **unshimmed**
+    when nothing accounts for it. Imports behind ``try/except ImportError`` and
+    ``if TYPE_CHECKING:`` do not fail; only reaches the running path would.
 
 ``attrs``
     Which attributes does Omni read off a vLLM module that the pin's module does
-    not have? The import resolves, so an import-only check sees nothing.
+    not have? The import resolves, so an import-only check sees nothing. Writes
+    and deletes are not reads and are ignored.
 
 ``staleness``
     Is every entry in the shim table still needed on this pin, or has the pin
@@ -37,8 +40,8 @@ install step, so this runs in CI on a candidate Omni commit in seconds.
     # against extracted sources, with the semantic diff
     python3 tools/check_omni_compat.py \\
         --omni-root ./vllm-omni \\
-        --vllm-root ./vllm-0.32/vllm --vllm-version 0.32.0 \\
-        --target-vllm ./vllm-0.33/vllm \\
+        --vllm-root ./vllm-0.36.0/vllm --vllm-version 0.36.0 \\
+        --target-vllm ./vllm-0.37.0/vllm \\
         --report report.json
 
 Exit code 0 means the pin can serve this Omni tree's imports; 1 means it cannot.
@@ -54,7 +57,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA = 3
+SCHEMA = 4
 SKIP_DIRS = {"__pycache__", "build", "dist", ".git", ".venv", "tests"}
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -304,6 +307,7 @@ class OmniImport:
     omni_file: str
     lineno: int
     type_checking: bool
+    import_error_guarded: bool = False
 
 
 def collect_omni_imports(omni_root: Path) -> list[OmniImport]:
@@ -320,7 +324,8 @@ def collect_omni_imports(omni_root: Path) -> list[OmniImport]:
             if omni_root in path.parents or path.parent == omni_root
             else str(path)
         )
-        guarded = _type_checking_lines(tree)
+        type_checking = _type_checking_lines(tree)
+        import_error_guarded = _import_error_guarded_lines(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 if node.level or not node.module or not _is_vllm(node.module):
@@ -334,7 +339,8 @@ def collect_omni_imports(omni_root: Path) -> list[OmniImport]:
                             alias.name,
                             rel,
                             node.lineno,
-                            node.lineno in guarded,
+                            node.lineno in type_checking,
+                            node.lineno in import_error_guarded,
                         )
                     )
             elif isinstance(node, ast.Import):
@@ -346,7 +352,8 @@ def collect_omni_imports(omni_root: Path) -> list[OmniImport]:
                                 None,
                                 rel,
                                 node.lineno,
-                                node.lineno in guarded,
+                                node.lineno in type_checking,
+                                node.lineno in import_error_guarded,
                             )
                         )
     return found
@@ -355,11 +362,10 @@ def collect_omni_imports(omni_root: Path) -> list[OmniImport]:
 def collect_module_attribute_uses(omni_root: Path) -> list[dict]:
     """Attributes Omni reads off a vLLM **module** it imported as a module.
 
-    The class the import audit alone cannot see. ``vllm_omni/utils/mm_prefix.py``
-    does ``from vllm.v1.attention.backends import utils`` -- which resolves on
-    any pin, because the module exists -- and then reads
-    ``utils.compute_mm_prefix_ranges``, which 0.33 added. The import check
-    reports nothing and ``import vllm_omni`` dies with an AttributeError.
+    The class the import audit alone cannot see. Omni can import a vLLM module
+    that resolves on any pin and then read an attribute a newer vLLM added to
+    it. The import check reports nothing and ``import vllm_omni`` dies with an
+    AttributeError.
     """
     package = omni_root / "vllm_omni"
     scan_root = package if package.is_dir() else omni_root
@@ -396,6 +402,9 @@ def collect_module_attribute_uses(omni_root: Path) -> list[dict]:
                 node.value, ast.Name
             ):
                 continue
+            # An assignment or `del` target is not a read of a pinned symbol.
+            if not isinstance(node.ctx, ast.Load):
+                continue
             target = bound.get(node.value.id)
             if target is None or node.attr.startswith("__"):
                 continue
@@ -414,6 +423,7 @@ def audit_module_attributes(uses: list[dict], index: VllmIndex, table) -> dict:
     """Whether each attribute read off a pinned vLLM module exists on this pin."""
     missing: list[dict] = []
     shimmed: list[dict] = []
+    declared_unsupported: list[dict] = []
     checked = 0
     for use in uses:
         module, attr = use["module"], use["attr"]
@@ -425,16 +435,19 @@ def audit_module_attributes(uses: list[dict], index: VllmIndex, table) -> dict:
         if index.has_symbol(module, attr):
             continue
         cover = shim_covers(table, index, module, attr)
-        if cover is None:
-            for entry in table.adapter_entries():
-                if entry.module == module and attr in entry.names:
-                    cover = {"kind": entry.kind, "adapter": entry.adapter}
-                    break
-        (shimmed if cover else missing).append({**use, "shim": cover})
+        if cover:
+            shimmed.append({**use, "shim": cover})
+            continue
+        gap = unsupported_covers(table, index, module, attr)
+        if gap:
+            declared_unsupported.append({**use, "unsupported": gap})
+        else:
+            missing.append({**use, "shim": None})
     return {
         "status": "pass" if not missing else "fail",
         "checked": checked,
         "shimmed": shimmed,
+        "declared_unsupported": declared_unsupported,
         "missing": missing,
     }
 
@@ -458,6 +471,47 @@ def _type_checking_lines(tree: ast.Module) -> set[int]:
                 if hasattr(sub, "lineno"):
                     lines.add(sub.lineno)
     return lines
+
+
+def _import_error_guarded_lines(tree: ast.Module) -> set[int]:
+    """Lines inside a ``try`` whose ``except`` catches an import failure.
+
+    Optional vLLM integrations import a module the current pin may not have and
+    fall back when it is absent::
+
+        try:
+            import vllm.v1.sample.rejection_sampler as rs
+        except ImportError:
+            return
+
+    The import cannot break the run. A broad ``except Exception`` is error
+    handling, not an optional dependency, and does not count; neither does a
+    ``try/finally`` without an import handler.
+    """
+    guarded: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        catches_import_error = False
+        for handler in node.handlers:
+            caught = handler.type
+            if isinstance(caught, ast.Name):
+                names = {caught.id}
+            elif isinstance(caught, ast.Tuple):
+                names = {e.id for e in caught.elts if isinstance(e, ast.Name)}
+            elif isinstance(caught, ast.Attribute):
+                names = {caught.attr}
+            else:
+                continue
+            if names & {"ImportError", "ModuleNotFoundError"}:
+                catches_import_error = True
+                break
+        if not catches_import_error:
+            continue
+        for statement in node.body:
+            end = getattr(statement, "end_lineno", statement.lineno)
+            guarded.update(range(statement.lineno, end + 1))
+    return guarded
 
 
 def _typeerror_guarded_lines(tree: ast.Module) -> set[int]:
@@ -635,6 +689,35 @@ def shim_covers(table, index: VllmIndex, module: str, name: str | None) -> dict 
     return None
 
 
+def _unsupported_entries(table):
+    getter = getattr(table, "unsupported_entries", None)
+    return getter() if getter is not None else ()
+
+
+def unsupported_covers(
+    table, index: VllmIndex, module: str, name: str | None
+) -> dict | None:
+    """The ``UNSUPPORTED`` entry declaring this missing symbol, if any.
+
+    These rows are not shims: they tell the audit that the gap is known and
+    accepted for this pin. They only count when the version is active, so a pin
+    bump re-opens the question instead of silently inheriting the old waiver.
+    """
+    for entry in _unsupported_entries(table):
+        if entry.module != module or not _version_ok(entry.applies_to, index.version):
+            continue
+        # An empty names tuple declares the module itself absent, so every
+        # from-import is covered; a named row covers only its declared symbols.
+        covered = name is None or not entry.names or name in entry.names
+        if covered:
+            return {
+                "kind": entry.kind,
+                "unsupported": list(entry.unsupported),
+                "remove_when": entry.remove_when,
+            }
+    return None
+
+
 def _version_ok(specifier: str, version: str | None) -> bool:
     if version is None:
         return True
@@ -655,6 +738,7 @@ def _version_ok(specifier: str, version: str | None) -> bool:
 def audit_imports(omni_imports: list[OmniImport], index: VllmIndex, table) -> dict:
     shimmed: list[dict] = []
     unshimmed: list[dict] = []
+    declared_unsupported: list[dict] = []
     checked = 0
     for item in omni_imports:
         checked += 1
@@ -673,15 +757,27 @@ def audit_imports(omni_imports: list[OmniImport], index: VllmIndex, table) -> di
             "omni_file": item.omni_file,
             "lineno": item.lineno,
             "type_checking": item.type_checking,
+            "import_error_guarded": item.import_error_guarded,
             "shim": cover,
         }
-        (shimmed if cover else unshimmed).append(record)
-    # A TYPE_CHECKING-only import never executes, so it cannot break a run.
-    blocking = [r for r in unshimmed if not r["type_checking"]]
+        if cover:
+            shimmed.append(record)
+            continue
+        gap = unsupported_covers(table, index, item.module, item.name)
+        if gap:
+            declared_unsupported.append({**record, "unsupported": gap})
+        else:
+            unshimmed.append(record)
+    # A TYPE_CHECKING-only import never executes, and a try/except ImportError
+    # import is an explicit optional dependency. Neither can break the run.
+    blocking = [
+        r for r in unshimmed if not r["type_checking"] and not r["import_error_guarded"]
+    ]
     return {
         "status": "pass" if not blocking else "fail",
         "checked": checked,
         "shimmed": shimmed,
+        "declared_unsupported": declared_unsupported,
         "unshimmed": unshimmed,
         "blocking": len(blocking),
     }
@@ -724,27 +820,17 @@ def _risk(pin_sig: dict, target_sig: dict, calls: list[dict]) -> tuple[str, list
 
 # Omni call sites that the pin cannot accept and no shim entry can fix: the
 # same call breaks on the vLLM that Omni targets, because Omni's call predates
-# a vLLM refactor that landed before the pin. Verified by reading the symbol in
-# the 0.32.0 pin and in 0.33 -- the signatures are identical, so the pin is not
-# the cause. Each is keyed by what the call actually passes, so a *different*
-# unaccepted argument to the same symbol still fails the gate.
+# a vLLM refactor that landed before the pin. Each is keyed by what the call
+# actually passes, so a *different* unaccepted argument to the same symbol
+# still fails the gate.
 OMNI_STALE_CALLS: dict[str, dict] = {
     "vllm.model_executor.models.utils._merge_multimodal_embeddings": {
         "unknown_keywords": (),
         "positional": 4,
         "why": (
             "step_audio2's thinker passes the pre-refactor (input_ids, inputs_embeds, "
-            "multimodal_embeddings, placeholder_token_id) argument list; both the pin "
-            "and 0.33 take (inputs_embeds, multimodal_embeddings, is_multimodal)."
-        ),
-    },
-    "vllm.tool_parsers.streaming.extract_required_tool_call_streaming": {
-        "unknown_keywords": ("delta_text", "function_name_returned"),
-        "positional": None,
-        "why": (
-            "serving_chat passes delta_text and function_name_returned, which neither "
-            "the pin nor 0.33 declares; it reaches only tool_choice='required' "
-            "streaming."
+            "multimodal_embeddings, placeholder_token_id) argument list; the pin "
+            "takes (inputs_embeds, multimodal_embeddings, is_multimodal)."
         ),
     },
 }
@@ -871,15 +957,13 @@ def audit_semantics(
     """Signature drift for symbols Omni uses that exist in both vLLM trees.
 
     This is the class an import check cannot see: a function whose name still
-    resolves but whose contract moved. The pinned
-    ``VllmConfig.adjust_dcp_kv_cache_interleave_size`` is the worked example --
-    0.32 takes a ``KVCacheConfig`` and reads ``.kv_cache_groups`` off it, 0.33
-    takes the group list itself, so Omni main's call raises AttributeError on
-    the pin, but only on the decode-context-parallel path.
+    resolves but whose contract moved. A refactor can change one parameter from
+    a config object to a list, for example, so the call raises on the pin even
+    though the name and arity still match.
 
     Each difference is classified by what an Omni call site actually passes, so
-    a parameter 0.33 merely *added* is not reported as a problem unless Omni
-    passes it.
+    a parameter that a newer vLLM merely *added* is not reported as a problem
+    unless Omni passes it.
     """
     # Covered means "the table has an answer for this": a CAPABILITY entry
     # declares the path unsupported, an ADAPTER actually fixes it. Either way a
@@ -1017,6 +1101,25 @@ def audit_staleness(pin: VllmIndex, table, target: VllmIndex | None = None) -> d
                     matched.append(pin_sig["positional"] == target_sig["positional"])
             if matched and all(matched):
                 reason = f"the pin's {entry.module} already matches the targeted vLLM"
+        elif entry.kind == getattr(table, "UNSUPPORTED", "unsupported"):
+            # A nameless row declares the module itself absent and is stale as
+            # soon as the pin grows that module. A named row is stale only when
+            # every declared symbol appears; a subset still leaves a real gap.
+            if not entry.names and pin.has_module(entry.module):
+                reason = f"the pin provides {entry.module}"
+            elif (
+                entry.names
+                and pin.has_module(entry.module)
+                and all(
+                    pin.has_symbol(entry.module, name)
+                    or pin.has_module(f"{entry.module}.{name}")
+                    for name in entry.names
+                )
+            ):
+                reason = (
+                    "the pin now provides all declared unsupported symbols in "
+                    f"{entry.module}"
+                )
         record = {
             "module": entry.module,
             "kind": entry.kind,
@@ -1141,15 +1244,27 @@ def main(argv: list[str] | None = None) -> int:
     imports = audit_imports(omni_imports, pin, table)
     print(
         f"[imports]   {imports['status']}: {imports['checked']} vllm imports, "
-        f"{len(imports['shimmed'])} shimmed, {imports['blocking']} unshimmed"
+        f"{len(imports['shimmed'])} shimmed, "
+        f"{len(imports['declared_unsupported'])} declared unsupported, "
+        f"{imports['blocking']} blocking unshimmed"
     )
     for record in imports["shimmed"]:
         print(
             f"  SHIMMED  {record['module']}.{record['name']} <- "
             f"{record['shim']['kind']} ({record['omni_file']})"
         )
+    for record in imports["declared_unsupported"]:
+        print(
+            f"  DECLARED {record['module']}.{record['name']} "
+            f"({record['omni_file']}:{record['lineno']})"
+        )
     for record in imports["unshimmed"]:
-        mark = "TYPING " if record["type_checking"] else "MISSING"
+        if record["type_checking"]:
+            mark = "TYPING "
+        elif record["import_error_guarded"]:
+            mark = "GUARDED"
+        else:
+            mark = "MISSING"
         print(
             f"  {mark}  {record['module']}.{record['name']} "
             f"({record['omni_file']}:{record['lineno']})"
@@ -1164,13 +1279,20 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[attrs]     {attributes['status']}: {attributes['checked']} module "
         f"attributes used, "
-        f"{len(attributes['shimmed'])} shimmed, {len(attributes['missing'])} missing"
+        f"{len(attributes['shimmed'])} shimmed, "
+        f"{len(attributes['declared_unsupported'])} declared unsupported, "
+        f"{len(attributes['missing'])} missing"
     )
     for record in attributes["shimmed"]:
         kind = record["shim"].get("kind")
         print(
             f"  SHIMMED  {record['module']}.{record['attr']} <- {kind} "
             f"({record['omni_file']})"
+        )
+    for record in attributes["declared_unsupported"]:
+        print(
+            f"  DECLARED {record['module']}.{record['attr']} "
+            f"({record['omni_file']}:{record['lineno']})"
         )
     for record in attributes["missing"]:
         print(
@@ -1253,7 +1375,7 @@ def main(argv: list[str] | None = None) -> int:
 
     unsupported = [
         path
-        for entry in table.capability_entries()
+        for entry in (*table.capability_entries(), *table.unsupported_entries())
         if _version_ok(entry.applies_to, pin.version)
         for path in entry.unsupported
     ]

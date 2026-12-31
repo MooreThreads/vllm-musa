@@ -122,8 +122,8 @@ Text-to-image and image-editing recipes served through vLLM-Omni. See the
 | Qwen-Image-2.1-Turbo | BF16 | 8 | 1x S5000, TP1 | [Open recipe](qwen-image/qwen-image-2.1-turbo-bf16.md) |
 | Qwen-Image-2.1-Turbo | FP8 | 8 | 1x S5000, TP1 | [Open recipe](qwen-image/qwen-image-2.1-turbo-fp8.md) |
 
-These differ from every other recipe here: the server takes `--omni`, one
-instance answers both text-to-image (`/v1/images/generations`) and image-editing
+The Qwen-Image server takes `--omni`. One instance answers both
+text-to-image (`/v1/images/generations`) and image-editing
 (`/v1/images/edits` or multimodal `/v1/chat/completions`) requests, and the
 image is built rather than pulled as a `vllm-openai` tag. All four run in the
 same image, built once from a vLLM-MUSA base image:
@@ -140,6 +140,18 @@ four recipes serve with `--vae-fast-path channels_last` and leave
 `--vae-encode-fast-path` at its default `lossless`; see the
 [reference BF16 recipe](qwen-image/qwen-image-2.1-bf16.md#configuration-notes)
 for the VAE fast-path and image-editing options.
+
+## MAGI-2
+
+| Model | Precision | Steps | Hardware | Recipe |
+|---|---|---|---|---|
+| MAGI-2 | BF16 | 16 | 8x S5000, TP1, Ulysses degree 8 | [Open recipe](magi-2/magi-2.md) |
+| MAGI-2 | FP8 | 16 | 8x S5000, TP1, Ulysses degree 8 | [Open recipe](magi-2/magi-2-fp8.md) |
+| MAGI-2 | W4A16 | 16 | 8x S5000, TP1, Ulysses degree 8 | [Open recipe](magi-2/magi-2-w4a16.md) |
+
+All three recipes use `/v1/videos` to generate video with stereo audio.
+Each recipe covers the prebuilt MAGI-2 image. The BF16 and FP8 recipes
+also explain how to run from source.
 
 ## Verify a server
 

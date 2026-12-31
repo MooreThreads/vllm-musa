@@ -29,10 +29,10 @@
 **vLLM-Omni**
 
 - [FLUX.3-Image-Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:flux3`
-- [MAGI-2 Preview](https://huggingface.co/sand-ai/MAGI-2-preview) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2-preview`
+- [MAGI-2](https://huggingface.co/sand-ai/MAGI-2) — `registry.mthreads.com/mcconline/inference/vllm/vllm-omni:magi-2`
 
-Read the [MAGI-2 Preview on vLLM-Omni blog post](https://vllm.ai/blog/2026-10-12-magi2-preview-musa)
-for the S5000 measurements, the individual PR gains, and the reproduction steps.
+Choose a [MAGI-2 serving recipe](https://moorethreads.github.io/vllm-musa/magi-2/index.html) to generate a video with audio on eight MTT S5000 GPUs.
+For an overview of vLLM-Omni support, see the [MAGI-2 release post](https://vllm.ai/blog/2026-12-29-magi2-day0).
 
 These model-specific tags are maintained independently of the release line; we
 do not recommend production use without verifying the exact image and model
@@ -45,12 +45,11 @@ revision.
 vLLM-MUSA is the Moore Threads backend for [vLLM](https://github.com/vllm-project/vllm),
 providing an OpenAI-compatible inference and serving engine for MUSA GPUs.
 
-- Snapshot of `releases/v0.36.0` with the vLLM V1 engine and Model Runner V2.
+- Snapshot of upstream vLLM `v0.36.0` with the vLLM V1 engine and Model Runner V2.
 - Uses the pinned MUSA stack: PyTorch/torch_musa 2.13.0.post1 (MUSA 5.2.0),
   MATE 0.2.9 and its `0.2.9+musa` wrappers. See
   [requirements/musa_private.txt](requirements/musa_private.txt) for the MUSA wheels
   and [requirements/common.txt](requirements/common.txt) for torchada and mthreads-ml-py.
-  This branch remains an upgrade candidate.
 - MUSA-native attention, communication, custom ops, and compilation support.
 - Per-checkpoint recipes for Qwen, DeepSeek-V4-Flash, Nemotron-3.5, and
   DiffusionGemma on S5000.
@@ -108,10 +107,10 @@ page sources live in [`docs/cookbook/`](docs/cookbook/README.md).
 |---|---|---|---|
 | v0.36.0-dev | 2.13.x | V1 engine; Model Runner V2 | Development snapshot |
 
-Until the final v0.36.0 tag, `third_party/PINS` pins a specific commit from
-`releases/v0.36.0`, not a moving branch or an RC tag. This branch
-uses the MUSA PyTorch 2.13.x stack on CPython 3.12; promote it to a supported
-release only after build and model-smoke validation.
+`third_party/PINS` pins the immutable commit of the upstream vLLM `v0.36.0`
+release tag (`770a0d5eab`). This branch uses the MUSA PyTorch 2.13.x stack on
+CPython 3.12; promote it to a supported release only after build and
+model-smoke validation.
 
 ## Contributing
 

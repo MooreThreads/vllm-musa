@@ -67,8 +67,8 @@ def _try_qwen2_rope_kv_presplit(backend, graph) -> int:
 
     compilation_config.traced_files.update(
         {
-            str(Path(__file__).resolve()),
-            str(Path(presplit.__file__).resolve()),
+            Path(__file__).resolve(),
+            Path(presplit.__file__).resolve(),
         }
     )
     logger.info_once(
@@ -137,8 +137,8 @@ def _try_qwen3_qk_rope_kv_presplit(backend, graph) -> int:
         ]
     compilation_config.traced_files.update(
         {
-            str(Path(__file__).resolve()),
-            str(Path(presplit.__file__).resolve()),
+            Path(__file__).resolve(),
+            Path(presplit.__file__).resolve(),
         }
     )
     logger.info_once(

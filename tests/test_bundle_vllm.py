@@ -18,7 +18,7 @@ from build_utils.bundle_vllm import (
 )
 
 VLLM_TAG = "v0.36.0"
-VLLM_REVISION = "452a79aa358b36db10e29bd7b6698d81c4bba8c6"
+VLLM_REVISION = "770a0d5eab903ce8c34f7fd24334cb190dabae94"
 EXT_SUFFIX = get_config_var("EXT_SUFFIX")
 
 

@@ -4,13 +4,11 @@
 The import shim in :mod:`vllm_musa.omni_compat._finder` handles modules and
 symbols the pin does not have. A harder class remains: the symbol **is** there,
 Omni imports it successfully, and then calls it with an argument the pinned
-signature cannot take. ``apply_top_k_top_p(logits, k, p, has_topp_only_rows=...)``
-is the worked example -- vLLM 0.33 added that parameter, Omni's Qwen3-Omni talker
-sampler passes it by keyword, and the pinned three-parameter function raises
-``TypeError`` the first time a talker samples. No import-level check sees it.
+signature cannot take. The pinned function raises ``TypeError`` at runtime, and
+no import-level check sees it.
 
 Timing is the whole problem. Omni binds the function into its own module
-namespace at import time (``from vllm... import apply_top_k_top_p``), so a patch
+namespace at import time (``from vllm... import some_function``), so a patch
 applied afterwards is invisible to it. The adapter therefore has to be in place
 before Omni's modules are imported, which is also too early to import vLLM.
 
@@ -120,15 +118,15 @@ class OmniAdapterFinder(MetaPathFinder):
 def install_adapters() -> bool:
     """Put the adapter finder first in ``sys.meta_path``. Idempotent.
 
-    Returns whether an adapter finder is active. A module that was already
-    imported cannot be hooked, so this warns rather than pretending.
+    Returns whether an adapter finder is active. The finder is installed even
+    when the table currently has no ADAPTER rows: the image keeps the framework
+    live, and the finder's empty entry map makes it a no-op. A module that was
+    already imported cannot be hooked, so this warns rather than pretending.
     """
     for finder in sys.meta_path:
         if isinstance(finder, OmniAdapterFinder):
             return True
     finder = OmniAdapterFinder()
-    if not finder.modules:
-        return False
     already = sorted(name for name in finder.modules if name in sys.modules)
     if already:
         logger.warning(

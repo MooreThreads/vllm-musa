@@ -89,6 +89,7 @@ VENDOR_LABELS = {
     "kimi": "Kimi",
     "ocr": "OCR",
     "diffusiongemma": "DiffusionGemma",
+    "magi-2": "MAGI-2",
 }
 
 VENDOR_BLURB = {
@@ -105,6 +106,8 @@ VENDOR_BLURB = {
     "ocr": "Document, chart and scene-text extraction models served through vLLM.",
     "diffusiongemma": "Block-diffusion text generation: parallel denoising instead of "
     "one token at a time.",
+    "magi-2": "Text-to-video generation with stereo audio served through "
+    "vLLM-Omni on eight S5000 GPUs.",
 }
 
 # Sections whose first code block is the command the "Copy launch command"

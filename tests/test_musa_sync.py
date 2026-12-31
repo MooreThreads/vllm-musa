@@ -114,7 +114,7 @@ def test_probe_upstream(ms, tmp_path):
 
 def test_read_pin(ms):
     assert ms.read_pin("VLLM_TAG") == "v0.36.0"
-    assert ms.read_pin("VLLM_COMMIT") == "452a79aa358b36db10e29bd7b6698d81c4bba8c6"
+    assert ms.read_pin("VLLM_COMMIT") == "770a0d5eab903ce8c34f7fd24334cb190dabae94"
     assert ms.read_pin("DOES_NOT_EXIST", "fallback") == "fallback"
 
 
@@ -3705,13 +3705,16 @@ def test_sync_files_ignores_editable_build_artifacts_and_refuses_upstream_owned_
     assert ms.main(["regen"]) == 0
     capsys.readouterr()
 
-    # 1. Editable install dirties pyproject.toml + requirements/common.txt, while
-    #    developer edits gpu_worker.py: sync-files must export ONLY gpu_worker.py.
+    # 1. Export the worker edit and a new op under an untracked directory,
+    #    ignoring editable-install changes to pyproject.toml and requirements.
     (workdir / "pyproject.toml").write_text("# dirtied by use_existing_torch\n")
     (workdir / "requirements" / "common.txt").write_text("# dirtied by setup.py\n")
     (workdir / "vllm" / "v1" / "worker" / "gpu_worker.py").write_text("WORKER = 2\n")
-
+    op = workdir / "vllm/v1/attention/ops/custom.py"
+    op.parent.mkdir(parents=True)
+    op.write_text("OP = 1\n")
     assert ms.main(["sync-files"]) == 0
+    assert op.read_text() == "OP = 1\n"
     capsys.readouterr()
     entries = [
         line.strip()
@@ -3720,6 +3723,7 @@ def test_sync_files_ignores_editable_build_artifacts_and_refuses_upstream_owned_
     ]
     assert entries == [
         "00-foundation/vllm/v1/worker/gpu_worker.py.patch",
+        "01-components/vllm/v1/attention/ops/custom.py.patch",
         "99-upstream/upstream-util-fix-999.patch",
     ]
 
@@ -3735,3 +3739,43 @@ def test_sync_files_ignores_editable_build_artifacts_and_refuses_upstream_owned_
         "MUSA_EXTRA = True"
         in (workdir / "vllm" / "model_executor" / "models" / "utils.py").read_text()
     )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git unavailable")
+@pytest.mark.parametrize("final", ["backport\n", "alpha\n"])
+def test_sync_files_keeps_musa_patch_below_backport(
+    ms, tmp_path, monkeypatch, capsys, final
+):
+    workdir = tmp_path / "workdir"
+    pin = _init_repo(workdir)
+    target = workdir / "value.txt"
+    lower = ms.manifest.musa_series_path_for_file(target.name)
+    upper = "99-upstream/backport.patch"
+    # A backport can even restore the pinned contents, leaving no net diff.
+    for path, text in [(lower, "adapted\n"), (upper, final)]:
+        target.write_text(text)
+        _git(workdir, "commit", "-qam", f"change\n\nMusa-Series: {path}")
+
+    series = tmp_path / "series"
+    series.mkdir()
+    (series / "series").write_text("")
+    monkeypatch.setattr(ms, "WORKDIR", workdir)
+    monkeypatch.setattr(ms, "SERIES_DIR", series)
+    monkeypatch.setattr(ms, "_default_target", lambda: pin)
+    monkeypatch.setattr(ms, "_metadata_errors", lambda _m: False)
+    assert ms.main(["regen"]) == 0
+    original = {p: (series / p).read_bytes() for p in (lower, upper)}
+
+    other = workdir / "worker.py"
+    other.write_text("WORKER = 2\n")
+    assert ms.main(["sync-files"]) == 0
+    assert target.read_text() == final
+    assert other.read_text() == "WORKER = 2\n"
+    for path, data in original.items():
+        assert (series / path).read_bytes() == data
+
+    # An actual edit to the shared path must still fail without losing it.
+    target.write_text("local edit\n")
+    assert ms.main(["sync-files"]) == 1
+    assert "FAIL (upstream-owned)" in capsys.readouterr().out
+    assert target.read_text() == "local edit\n"

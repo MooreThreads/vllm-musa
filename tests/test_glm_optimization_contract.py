@@ -59,6 +59,26 @@ def _config(
     )
 
 
+@pytest.mark.parametrize(
+    "ep,tp,dp,eplb,expected",
+    [
+        (True, 8, 1, False, True),
+        (False, 8, 1, False, False),
+        (True, 4, 1, False, True),
+        (True, 8, 2, False, True),
+        (True, 8, 1, True, False),
+    ],
+)
+def test_packed_routes_require_ep_without_eplb(ep, tp, dp, eplb, expected):
+    config = _config()
+    config.parallel_config.enable_expert_parallel = ep
+    config.parallel_config.tensor_parallel_size = tp
+    config.parallel_config.data_parallel_size = dp
+    config.parallel_config.enable_eplb = eplb
+    contract = resolve_optimization_contract(config)
+    assert contract.prefers(OptimizationFeature.MOE_PACKED_ROUTES) is expected
+
+
 def test_glm_contract_prefers_expected_features() -> None:
     contract = resolve_optimization_contract(_config())
     assert contract.prefers(OptimizationFeature.GLM5_PER_EXPERT_FP8_GEMM)
@@ -201,6 +221,25 @@ def test_per_expert_threshold_requires_eligible_layer(
     }.items():
         monkeypatch.setitem(sys.modules, module, SimpleNamespace(**attrs))
     assert per_expert_fp8_gemm_token_threshold() == expected
+
+
+@pytest.mark.parametrize(
+    "enabled,threshold,expected",
+    [(False, 0, False), (True, None, False), (True, 512, True)],
+)
+def test_route_packing_switch(monkeypatch, enabled, threshold, expected):
+    from vllm_musa.optimization_contract.policy import use_packed_routes
+
+    config = _config()
+    config.parallel_config.enable_expert_parallel = True
+    config.kernel_config = SimpleNamespace(enable_moe_packed_routes=enabled)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.config",
+        SimpleNamespace(get_current_vllm_config=lambda: config),
+    )
+    layer = SimpleNamespace(per_expert_gemm_token_threshold=threshold)
+    assert use_packed_routes(layer) is expected
 
 
 @pytest.mark.parametrize("dcp", [1, 2])
