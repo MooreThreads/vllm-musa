@@ -135,8 +135,11 @@ def get_flash_attn_version(
 
 
 def flash_attn_supports_fp8() -> bool:
-    # MATE FMHA supports e4m3 Q/K/V with per-(batch, KV-head) descales.
-    return True
+    # MATE FMHA supports e4m3 Q/K/V with per-(batch, KV-head) descales on
+    # FP8-capable MUSA GPUs (e.g., S5000 / mp_31). Non-FP8 GPUs such as
+    # S4000 / mp_22 must return False so FlashAttention rejects fp8 KV cache
+    # cleanly instead of failing inside the MATE FP8 FMHA kernel.
+    return current_platform.supports_fp8()
 
 
 def flash_attn_supports_sinks() -> bool:
