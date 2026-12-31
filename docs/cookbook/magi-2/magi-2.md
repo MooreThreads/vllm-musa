@@ -29,8 +29,7 @@ Generate video with stereo audio from a text prompt using the BF16
 
 ## Launching the server
 
-For quantized checkpoints, see [FP8](magi-2-fp8.md) or
-[W4A16](magi-2-w4a16.md).
+For quantized checkpoints, see the [FP8 recipe](magi-2-fp8.md).
 
 For the [prebuilt image](#prebuilt-image), set the environment variables and
 change the pipeline class as described there before starting the server.
