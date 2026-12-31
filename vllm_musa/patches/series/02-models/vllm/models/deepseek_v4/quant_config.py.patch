@@ -97,7 +97,7 @@ index f3aaf72d9b..3e07d5f047 100644
                      )
 +                from vllm.platforms import current_platform
 +
-+                if current_platform.is_musa():
++                if current_platform.is_musa() and current_platform.supports_fp8():
 +                    from vllm_musa.model_executor.layers.quantization.mxfp4 import (
 +                        MusaMxfp4MoEMethod,
 +                    )
