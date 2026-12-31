@@ -238,9 +238,10 @@ MUSA_RUNTIME_VERSION=5.2 MUSA_APT_SOURCE=<5.2-apt-repo> bash docker/build_image.
 
 The prebuilt MUSA Mooncake wheel is installed after the torch and vLLM stacks.
 It provides both the Transfer Engine (`mooncake.engine`) and the Store bindings
-(`mooncake.store`); the image stage checks both imports. Pin a different
-published build with `MOONCAKE_VERSION`; the image does not clone or compile
-Mooncake source.
+(`mooncake.store`); the driverless build checks the installed distribution
+metadata only, and runtime smoke validates the native imports after host driver
+injection. Pin a different published build with `MOONCAKE_VERSION`; the image
+does not clone or compile Mooncake source.
 
 **Skip the Rust frontend:**
 
@@ -248,9 +249,8 @@ Mooncake source.
 BUILD_VLLM_RS=0 bash docker/build_image.sh
 ```
 
-**Build only up to the dependency layer** (installs the wheels, skips the vLLM
-compile and the import verify — handy for verifying the pip install offline of a
-GPU):
+**Build only up to the dependency layer** (installs the wheels and skips the vLLM
+compile; handy for verifying the pip install offline on a GPU):
 
 ```bash
 bash docker/build_image.sh --target vllm_musa_deps
@@ -258,9 +258,9 @@ bash docker/build_image.sh --target vllm_musa_deps
 
 ## GPU access during the build
 
-The build uses the MUSA SDK and disables device injection. Build-time checks
-verify versions for packages that initialize a MUSA device at import time.
-The final image enables device visibility after these checks.
+The build uses the MUSA SDK and disables device injection. It does not install
+`libmthreads-compute` or load `libmusa.so`; `setup.py` uses a build-only
+`torch_musa` shim. The final image relies on the host runtime for `libmusa.so`.
 
 ## Verify the built image
 
@@ -300,8 +300,8 @@ for the documented container shape and host-runtime prerequisite.
    routes MUSA-owned dependencies through the Moore Threads index and ordinary
    dependencies through public PyPI. MUBIN artifacts are downloaded and verified
    by MATE's build backend, with `MATE_MUBIN_SOURCE_DIR` available for a local cache.
-6. **vllm_musa_installed** — copies the source, builds `vllm-musa` + vendored
-   vLLM in editable mode, and verifies the installed dependencies.
+6. **vllm_musa_installed** — copies the source and builds `vllm-musa` + vendored
+   vLLM in editable mode without loading the MUSA driver.
 7. **vllm_rs_build** — optionally builds the `vllm-rs` executable
    (`BUILD_VLLM_RS`) without carrying the Rust toolchain into the final image.
 8. **vllm_wheel** — packages the patched vLLM source and prepared native
@@ -315,7 +315,7 @@ for the documented container shape and host-runtime prerequisite.
 10. **test** — exposes the source-bearing editable installation.
 11. **mooncake** — installs the pinned `mooncake-transfer-engine-musa` wheel on
    top of the torch/vLLM stack.
-12. **final** — verifies wheel ownership and dependencies, enables MUSA device
+12. **final** — checks Python dependency consistency, enables MUSA device
     visibility, and opens a shell by default.
 13. **vllm-openai** — the default serving target, with `vllm serve` as its
    entrypoint.
