@@ -6,11 +6,11 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py.patch
 ---
- .../linear/mixed_precision/triton_w4a16.py    | 146 +++++++++++++++++-
- 1 file changed, 145 insertions(+), 1 deletion(-)
+ .../linear/mixed_precision/triton_w4a16.py    | 151 +++++++++++++++++-
+ 1 file changed, 150 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py b/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
-index 47df5bc37b..736530205c 100644
+index 47df5bc37b..e0b3f4cd69 100644
 --- a/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
 +++ b/vllm/model_executor/kernels/linear/mixed_precision/triton_w4a16.py
 @@ -38,6 +38,93 @@ TRITON_W4A16_SUPPORTED_QUANT_TYPES = [
@@ -124,7 +124,7 @@ index 47df5bc37b..736530205c 100644
          from vllm.platforms.rocm import on_gfx1x, on_gfx950
  
          if on_gfx950():
-@@ -334,6 +429,55 @@ def _triton_w4a16_gemm_impl(
+@@ -334,6 +429,60 @@ def _triton_w4a16_gemm_impl(
          BLOCK_K = group_size
      SPLIT_K = min(SPLIT_K, triton.cdiv(K, BLOCK_K))
  
@@ -151,6 +151,11 @@ index 47df5bc37b..736530205c 100644
 +        tiles_n = triton.cdiv(N, BLOCK_N)
 +        while SPLIT < 8 and tiles_n * SPLIT < 256:
 +            SPLIT *= 2
++        # The kernel rounds each slice up to whole quantization groups.
++        # Drop trailing empty slices without changing the groups per slice.
++        if SPLIT > 1:
++            groups = triton.cdiv(K, group_size)
++            SPLIT = triton.cdiv(groups, triton.cdiv(groups, SPLIT))
 +
 +    if callable(_is_musa) and _is_musa() and bits == 4 and M <= 64:
 +        # The split kernel's 3-D reshape unpack is ~2.5x cheaper than the main
