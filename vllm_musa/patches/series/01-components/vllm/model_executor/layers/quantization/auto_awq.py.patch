@@ -6,11 +6,11 @@ Subject: [PATCH] MUSA: adapt
 
 Musa-Series: 01-components/vllm/model_executor/layers/quantization/auto_awq.py.patch
 ---
- .../layers/quantization/auto_awq.py           | 31 ++++++++++++++-----
- 1 file changed, 24 insertions(+), 7 deletions(-)
+ .../layers/quantization/auto_awq.py           | 36 +++++++++++++++----
+ 1 file changed, 29 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/model_executor/layers/quantization/auto_awq.py b/vllm/model_executor/layers/quantization/auto_awq.py
-index 9aee06fc9f..14e6288e6c 100644
+index 9aee06fc9f..9e1baa9173 100644
 --- a/vllm/model_executor/layers/quantization/auto_awq.py
 +++ b/vllm/model_executor/layers/quantization/auto_awq.py
 @@ -248,7 +248,12 @@ class AutoAWQConfig(QuantizationConfig):
@@ -68,3 +68,15 @@ index 9aee06fc9f..14e6288e6c 100644
              verify_marlin_supported(
                  quant_type=self.quant_config.quant_type,
                  group_size=self.quant_config.group_size,
+@@ -531,6 +548,11 @@ class AutoAWQMarlinLinearMethod(LinearMethodBase):
+                     "FP16 or BF16 activations"
+                 )
+             return
++        if getattr(current_platform, "is_musa", lambda: False)():
++            from vllm_musa.kernels.triton_w4a16 import try_load_awq
++
++            if try_load_awq(layer, self.kernel, _REVERSE_AWQ_PACK_ORDER):
++                return
+         # AWQ checkpoints use a non-standard packing order and pack qweight
+         # along the output dimension. Convert to the standard format
+         # (GPTQ-like: standard bit order, qweight packed along input dim)
