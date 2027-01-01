@@ -731,16 +731,18 @@
 
      @classmethod
      def supports_sink(cls) -> bool:
-@@ -451,7 +374,7 @@
+@@ -451,7 +374,9 @@
 
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
 -        return capability >= DeviceCapability(8, 0)
-+        return True
++        # MATE's paged FMHA requires TME, which MP22 lacks. Let the
++        # platform validate the next backend (Triton) for this device.
++        return capability != DeviceCapability(2, 2)
 
      @classmethod
      def supports_combination(
-@@ -466,46 +389,11 @@
+@@ -466,46 +391,11 @@
          use_mm_prefix: bool,
          device_capability: DeviceCapability,
      ) -> str | None:
@@ -790,7 +792,7 @@
          return None
 
 
-@@ -527,69 +415,62 @@
+@@ -527,69 +417,62 @@
      block_table: torch.Tensor
      slot_mapping: torch.Tensor
 
@@ -899,7 +901,7 @@
 
 
  class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetadata]):
-@@ -618,18 +499,147 @@
+@@ -618,18 +501,147 @@
      )
      supports_update_block_table: bool = True
 
@@ -1050,7 +1052,7 @@
          batch_size: int,
          cu_query_lens: torch.Tensor,
          max_query_len: int,
-@@ -638,12 +648,16 @@
+@@ -638,12 +650,16 @@
          causal: bool | torch.Tensor,
          max_num_splits: int,
      ) -> torch.Tensor | None:
@@ -1073,7 +1075,7 @@
          else:
              qkv_dtype = self.kv_cache_dtype
          return get_scheduler_metadata(
-@@ -658,153 +672,9 @@
+@@ -658,153 +674,9 @@
              cu_seqlens_q=cu_query_lens,
              page_size=self.block_size,
              causal=causal,
@@ -1228,7 +1230,7 @@
 
      def build(
          self,
-@@ -812,7 +682,8 @@
+@@ -812,7 +684,8 @@
          common_attn_metadata: CommonAttentionMetadata,
          fast_build: bool = False,
      ) -> FlashAttentionMetadata:
@@ -1238,7 +1240,7 @@
          iterations i.e. spec-decode
          """
          num_reqs = common_attn_metadata.num_reqs
-@@ -825,11 +696,37 @@
+@@ -825,11 +698,37 @@
          slot_mapping = common_attn_metadata.slot_mapping
          causal = common_attn_metadata.causal
 
@@ -1281,7 +1283,7 @@
 
          if self.aot_sliding_window is None:
              self.aot_sliding_window = (-1, -1)
-@@ -857,100 +754,253 @@
+@@ -857,100 +756,253 @@
              # usage, because the intermediate buffers of size [num_splits,
              # num_heads, num_tokens, head_size] are allocated. Therefore,
              # we only set num_splits when using cuda graphs.
@@ -1609,7 +1611,7 @@
 
          attn_metadata = FlashAttentionMetadata(
              num_actual_tokens=num_actual_tokens,
-@@ -958,63 +1008,87 @@
+@@ -958,63 +1010,87 @@
              query_start_loc=query_start_loc,
              max_seq_len=max_seq_len,
              seq_lens=seq_lens,
@@ -1745,7 +1747,7 @@
 
      def update_block_table(
          self,
-@@ -1024,34 +1098,20 @@
+@@ -1024,34 +1100,20 @@
      ) -> FlashAttentionMetadata:
          new_metadata = copy.copy(metadata)
          new_metadata.block_table = blk_table
@@ -1787,7 +1789,7 @@
 
      def __init__(
          self,
-@@ -1090,51 +1150,21 @@
+@@ -1090,51 +1152,21 @@
          self.num_queries_per_kv = self.num_heads // self.num_kv_heads
 
          self.attn_type = attn_type
@@ -1843,7 +1845,7 @@
              )
 
          self.sinks = sinks
-@@ -1147,32 +1177,30 @@
+@@ -1147,32 +1179,30 @@
                  "heads in the layer"
              )
 
@@ -1895,7 +1897,7 @@
 
      def forward(
          self,
-@@ -1182,33 +1210,28 @@
+@@ -1182,33 +1212,28 @@
          value: torch.Tensor,
          kv_cache: torch.Tensor,
          attn_metadata: FlashAttentionMetadata,
@@ -1934,7 +1936,7 @@
          assert self.vllm_flash_attn_version is not None, (
              "FlashAttention version not detected."
          )
-@@ -1248,181 +1271,696 @@
+@@ -1248,181 +1273,696 @@
                  layer,
              )
 
@@ -2799,7 +2801,7 @@
 
      def do_kv_cache_update(
          self,
-@@ -1437,9 +1975,7 @@
+@@ -1437,9 +1977,7 @@
              # we use direct Q, K, V tensors without caching
              return
 
@@ -2810,7 +2812,7 @@
          key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 
          # Reshape the input keys and values and store them in the cache.
-@@ -1460,182 +1996,6 @@
+@@ -1460,182 +1998,6 @@
              layer._v_scale,
          )
 
@@ -2993,7 +2995,7 @@
      def _forward_encoder_attention(
          self,
          query: torch.Tensor,
-@@ -1654,14 +2014,13 @@
+@@ -1654,14 +2016,13 @@
              output: shape = [num_encoder_tokens, num_heads, head_size]
              attn_metadata: Encoder attention metadata
              layer: The attention layer
@@ -3009,7 +3011,7 @@
              raise NotImplementedError(
                  "quantization is not supported for encoder attention"
              )
-@@ -1672,203 +2031,198 @@
+@@ -1672,203 +2033,198 @@
          max_seqlen_q = attn_metadata.max_query_len
          max_seqlen_k = attn_metadata.max_query_len
 

@@ -100,15 +100,13 @@ def test_check_device_arch_refuses_another_arch(monkeypatch):
     message = str(excinfo.value)
     assert "built for [mp_31]" in message
     assert "musa:1 is mp_22" in message
-    assert "builds only for [mp_31]" in message
-    assert "MTGPU_TARGET" not in message
+    assert "Rebuild vllm-musa with MTGPU_TARGET=mp_22" in message
 
 
-def test_check_device_arch_suggests_a_rebuild_for_a_table_arch(monkeypatch):
-    monkeypatch.setattr(musa_arch, "ARCHS", (musa_arch.MusaArch(2, 2), MP31))
+def test_check_device_arch_reports_targets_for_unsupported_device(monkeypatch):
     monkeypatch.setattr(native_arch, "built_archs", lambda: (MP31,))
-    monkeypatch.setattr(torch.musa, "get_device_capability", _device_capability((2, 2)))
-    with pytest.raises(RuntimeError, match="Rebuild vllm-musa with MTGPU_TARGET=mp_22"):
+    monkeypatch.setattr(torch.musa, "get_device_capability", _device_capability((2, 1)))
+    with pytest.raises(RuntimeError, match=r"vllm-musa builds for \[mp_31, mp_22\]"):
         native_arch.check_device_arch(torch.device("musa:1"))
 
 
@@ -143,3 +141,10 @@ def test_worker_checks_its_device_after_init_device(monkeypatch):
     worker = object.__new__(musa_worker.MTGPUWorker)
     worker.init_device()
     assert calls == ["init_device", ("check", torch.device("musa:0"))]
+
+
+def test_check_device_arch_rejects_unknown_target(monkeypatch):
+    monkeypatch.setattr(native_arch, "built_archs", lambda: (MP31,))
+    monkeypatch.setattr(torch.musa, "get_device_capability", _device_capability((3, 2)))
+    with pytest.raises(RuntimeError, match=r"builds for \[mp_31, mp_22\]"):
+        native_arch.check_device_arch(torch.device("musa:0"))

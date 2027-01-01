@@ -374,7 +374,9 @@ class MUSAFlashAttentionBackend(AttentionBackend):
 
     @classmethod
     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
-        return True
+        # MATE's paged FMHA requires TME, which MP22 lacks. Let the
+        # platform validate the next backend (Triton) for this device.
+        return capability != DeviceCapability(2, 2)
 
     @classmethod
     def supports_combination(
