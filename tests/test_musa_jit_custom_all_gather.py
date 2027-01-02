@@ -30,6 +30,14 @@ def _impl() -> custom_ar._MusaJitCustomAllreduceImpl:
     return impl
 
 
+def test_sequence_parallel_collectives_fall_back_without_gathering_logits():
+    communicator = object.__new__(custom_ar.MusaJitCustomAllreduce)
+    communicator._jit_comm = _impl()
+    shard = torch.empty((4, 32), dtype=torch.bfloat16)
+    assert communicator.custom_all_gather(shard) is None
+    assert communicator.custom_reduce_scatter(shard) is None
+
+
 def test_custom_all_gather_gate_accepts_only_last_dim_packed_2d():
     impl = _impl()
     accepted = torch.empty((4, 32), dtype=torch.bfloat16)

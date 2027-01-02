@@ -5,11 +5,11 @@ Subject: [PATCH] MUSA: adapt vllm/utils/deep_gemm.py
 
 Musa-Series: 01-components/vllm/utils/deep_gemm.py.patch
 ---
- vllm/utils/deep_gemm.py | 41 +++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 39 insertions(+), 2 deletions(-)
+ vllm/utils/deep_gemm.py | 73 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 70 insertions(+), 3 deletions(-)
 
 diff --git a/vllm/utils/deep_gemm.py b/vllm/utils/deep_gemm.py
-index 2e453f8a39..69bba7684a 100644
+index 2e453f8a39..a00c9e55cc 100644
 --- a/vllm/utils/deep_gemm.py
 +++ b/vllm/utils/deep_gemm.py
 @@ -95,6 +95,13 @@ class DeepGemmQuantScaleFMT(Enum):
@@ -89,7 +89,53 @@ index 2e453f8a39..69bba7684a 100644
  
  
  @contextlib.contextmanager
-@@ -659,6 +690,8 @@ def m_grouped_fp8_gemm_nt_contiguous(*args, **kwargs):
+@@ -550,7 +581,7 @@ def bf16_mega_gate(
+     image_token_mask: torch.Tensor | None = None,
+     fix_routing_mask: torch.Tensor | None = None,
+     unmapped_topk_idx: torch.Tensor | None = None,
+-) -> tuple[torch.Tensor, torch.Tensor]:
++) -> tuple[torch.Tensor, torch.Tensor] | None:
+     """Run DeepGEMM Mega Gate.
+ 
+     The output order follows vLLM's router contract: weights, then indices.
+@@ -558,6 +589,36 @@ def bf16_mega_gate(
+     graph capture.
+     """
+     _lazy_init()
++    if current_platform.is_musa():
++        # None tells the model to keep fused_topk_bias. Raising here would
++        # abort the forward after MegaGate has already been selected.
++        try:
++            from mate import mega_gate
++
++            indices, weights = mega_gate(
++                x=x,
++                weight=weight,
++                num_topk=num_topk,
++                use_shared_as_routed=False,
++                num_shared_experts=0,
++                routed_scaling_factor=routed_scaling_factor,
++                ep_rank=ep_rank,
++                scoring_func=scoring_func,
++                bias=bias,
++                image_bias=image_bias,
++                image_token_mask=image_token_mask,
++                fix_routing_mask=fix_routing_mask,
++                unmapped_topk_idx=unmapped_topk_idx,
++            )
++        except (
++            ImportError,
++            OSError,
++            NotImplementedError,
++            RuntimeError,
++            ValueError,
++        ):
++            return None
++        return weights, indices
+     if _bf16_mega_gate_impl is None:
+         raise RuntimeError(
+             "DeepGEMM MegaMoE requires a DeepGEMM build with bf16_mega_gate."
+@@ -659,6 +720,8 @@ def m_grouped_fp8_gemm_nt_contiguous(*args, **kwargs):
      _lazy_init()
      if _grouped_impl is None:
          return _missing(*args, **kwargs)
@@ -98,7 +144,7 @@ index 2e453f8a39..69bba7684a 100644
      return _grouped_impl(
          *args, disable_ue8m0_cast=not is_deep_gemm_e8m0_used(), **kwargs
      )
-@@ -668,6 +701,8 @@ def m_grouped_fp8_fp4_gemm_nt_contiguous(*args, **kwargs):
+@@ -668,6 +731,8 @@ def m_grouped_fp8_fp4_gemm_nt_contiguous(*args, **kwargs):
      _lazy_init()
      if _grouped_fp4_impl is None:
          return _missing(*args, **kwargs)
@@ -107,7 +153,7 @@ index 2e453f8a39..69bba7684a 100644
      return _grouped_fp4_impl(
          *args, disable_ue8m0_cast=not is_deep_gemm_e8m0_used(), **kwargs
      )
-@@ -677,6 +712,8 @@ def fp8_m_grouped_gemm_nt_masked(*args, **kwargs):
+@@ -677,6 +742,8 @@ def fp8_m_grouped_gemm_nt_masked(*args, **kwargs):
      _lazy_init()
      if _grouped_masked_impl is None:
          return _missing(*args, **kwargs)

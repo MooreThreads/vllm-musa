@@ -206,6 +206,8 @@ jobs:
             tests/test_deepseek_ocr_tokenizer_registry.py \
             tests/test_w4afp8_quantization.py \
             tests/test_qwen4_exp_qsa_warmup_gate.py
+          python -m pytest -q tests/test_dsv41_mate_mega_mhc.py \
+            tests/test_dsv41_mate_mega_moe.py
       - name: Test ShardQ mixed batches and Gloo exchange on CPU
         env:
           PYTHONPATH: third_party/vllm
